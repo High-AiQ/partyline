@@ -50,12 +50,27 @@ class PartylineClient:
         except (UnicodeError, ValueError) as exc:
             raise ApiError("Partyline returned an invalid JSON response") from exc
 
+    # Set by the MCP server: the revision its pushed stream vouches for, or None when it cannot.
+    watch_version = None
+
     def capabilities(self, conv_id: str | None = None) -> dict:
+        """Capabilities as the server states them; another line's are kept for one revision."""
+        version = self.watch_version() if conv_id and self.watch_version else None
+        kept = self.__dict__.setdefault("_line_states", {})
+        if version is not None and (hit := kept.get(conv_id)) and hit[0] == version:
+            return dict(hit[1])
         path = "/api/capabilities"
         if conv_id:
             path += "?conv_id=" + quote(conv_id, safe="")
         result = self.request("GET", path)
-        return result if isinstance(result, dict) else {}
+        result = result if isinstance(result, dict) else {}
+        # Only an id is kept: a ref (tag, handle, name) can start naming another line unannounced.
+        if version is not None and result.get("capability_version") == version \
+                and result.get("target_conv_id") == conv_id:
+            if len(kept) > 64:
+                kept.clear()
+            kept[conv_id] = (version, result)
+        return dict(result)
 
     def capability_stream(self):
         """Yield each capability revision the server pushes, the current one first.

@@ -46,6 +46,13 @@ class ReviewEnvFlowTest(TaskFixture):
         with self.assertRaisesRegex(Exception, '403'):
             await operate(self.runtime, reviewer, 'root', body)
 
+    async def test_a_sub_captain_cannot_manage_the_instance_wide_environments(self):
+        await self.create()
+        self.db.create_conversation('outer', 'Outer')
+        self.db._exec("UPDATE conversations SET parent_id='outer' WHERE id='root'")
+        with self.assertRaisesRegex(Exception, 'only the root captain'):
+            await operate(self.runtime, self.captain, 'root', ReviewEnvOperation(operation='list'))
+
     async def test_brief_lists_test_command_and_failure_precedes_wake(self):
         await self.create()
         cwd = self.db.get_conversation(self.conv_id)['cwd']

@@ -120,6 +120,19 @@ class HierarchyApiTest(unittest.TestCase):
                 human = self.client.post(path, json={'attachment_id': 'candidate'}, headers=self.human)
                 self.assertEqual(human.status_code, 200, human.text)
 
+    def test_a_sub_captain_retires_only_a_direct_child(self):
+        for ident, parent in (("mid", "parent"), ("leaf", "mid"), ("grand", "leaf")):
+            self.db.create_conversation(ident, ident.title())
+            self.db._exec("UPDATE conversations SET parent_id=? WHERE id=?", (parent, ident))
+        self.db.add_attachment("mid-att", "mid", "mid", "fake", ["fake"], "/tmp")
+        self.db._exec("UPDATE attachments SET is_lead=1 WHERE id='mid-att'")
+        mid = {"Authorization": "Bearer " + auth_store.ensure_api_token(self.db, "mid-att")}
+        refused = self.client.delete("/api/conversations/grand", headers=mid)
+        self.assertEqual(refused.status_code, 403, refused.text)
+        self.assertIn("direct child", refused.text)
+        direct = self.client.delete("/api/conversations/leaf", headers=mid)
+        self.assertNotIn("direct child", direct.text)
+
     def test_appointment_broadcasts_captain_change(self):
         from unittest.mock import AsyncMock, patch
         with patch.object(self.runtime, "broadcast", new_callable=AsyncMock) as broadcast:

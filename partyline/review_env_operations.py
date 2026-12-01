@@ -26,7 +26,9 @@ class ReviewEnvOperation(BaseModel):
 async def operate(runtime, actor, root_id, body):
     db = runtime.db
     require_root(db, actor, root_id)
-    if actor.kind != 'machine' or not actor.is_lead or actor.conv_id != root_id:
+    home = db.get_conversation(root_id)
+    if (actor.kind != 'machine' or not actor.is_lead or actor.conv_id != root_id
+            or home is None or home['parent_id'] is not None):
         raise HTTPException(403, 'only the root captain may manage review environments')
     if body.operation == 'list':
         return {'entries': [dict(row) for row in db._exec('SELECT * FROM review_environments').fetchall()]}
