@@ -10,6 +10,8 @@ import threading
 logger = logging.getLogger(__name__)
 _ADDING = {}
 _ADDING_LOCK = threading.RLock()
+_WARNED_ROOTS = set()
+_WARNING_LOCK = threading.Lock()
 _AUX_NAME = re.compile(r'(?:[0-9a-f]{40}(?:-onto-[0-9a-f]{40})?|task-[\w-]+)')
 
 
@@ -17,7 +19,8 @@ def registrations(root):
     from .line_worktree import _git
     done = _git('worktree', 'list', '--porcelain', '-z', cwd=root)
     if done.returncode:
-        raise OSError('cannot inspect worktree registrations')
+        reason = ' '.join(done.stderr.split()) or 'git exited without an error message'
+        raise OSError(f'cannot inspect worktree registrations: {reason}')
     rows = []
     for record in done.stdout.split('\0\0'):
         row = dict(field.partition(' ')[::2] for field in record.split('\0') if field)
@@ -118,6 +121,14 @@ def _owners(db, path, conversations):
     return owners
 
 
+def _warn_once(root, error):
+    with _WARNING_LOCK:
+        if root in _WARNED_ROOTS:
+            return
+        _WARNED_ROOTS.add(root)
+    logger.warning('worktree recovery failed in %s: %s', root, error)
+
+
 def heal_repository(db, root, conversations):
     """Remove only missing, initializing, managed registrations without a live owner."""
     try:
@@ -139,8 +150,21 @@ def heal_repository(db, root, conversations):
                     continue  # a concurrent add has not recorded its line ownership yet
                 if remove_registration(root, path):
                     logger.info('worktree recovery: removed initializing registration %s in %s', path, root)
-    except (OSError, subprocess.SubprocessError):
-        logger.exception('worktree recovery failed in %s', root)
+    except (OSError, subprocess.SubprocessError) as error:
+        _warn_once(root, error)
+
+
+def _git_marker_root(path):
+    """Find a repository Git cannot resolve, including a cwd below its root."""
+    path = os.path.abspath(path)
+    while os.path.isdir(path):
+        if os.path.lexists(os.path.join(path, '.git')):
+            return path
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return None
 
 
 def heal_initializing(db):
@@ -155,6 +179,7 @@ def heal_initializing(db):
         "SELECT DISTINCT cwd FROM attachments WHERE cwd IS NOT NULL AND cwd != ''").fetchall())
     roots = {row['repository'] for row in db._exec('SELECT repository FROM task_workspaces').fetchall()}
     for base in {managed_root(path) or path for path in paths}:
+        roots.add(base)
         if os.path.isdir(base):
             roots.update(repositories_under(base))
         if root := repo_root(base):
@@ -163,6 +188,16 @@ def heal_initializing(db):
         roots.update(os.path.normpath(row['path'].replace(os.sep, '/').split(marker, 1)[0])
                      for row in db._exec(f'SELECT path FROM {table}').fetchall()
                      if marker in row['path'].replace(os.sep, '/'))
-    for root in sorted(roots):
-        if os.path.isdir(root):
-            heal_repository(db, root, conversations)
+    resolved = set()
+    for candidate in sorted(roots):
+        root = repo_root(candidate)
+        if root:
+            resolved.add(root)
+        elif os.path.isdir(candidate) and (marker_root := _git_marker_root(candidate)):
+            # Git may refuse even rev-parse (for example, dubious ownership).
+            try:
+                registrations(marker_root)
+            except (OSError, subprocess.SubprocessError) as error:
+                _warn_once(marker_root, error)
+    for root in sorted(resolved):
+        heal_repository(db, root, conversations)

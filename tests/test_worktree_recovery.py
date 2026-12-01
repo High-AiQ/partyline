@@ -14,7 +14,7 @@ from partyline.line_subtree import archive_line
 from partyline.task_workspaces import WorkspaceUnavailable, place_task, workspaces
 from partyline.worktree_lifecycle import archive_worktree_if_safe, sweep_orphaned_worktrees
 from partyline.worktree_recovery import (
-    add_worktree, heal_initializing, registrations, remove_registration,
+    add_worktree, heal_initializing, locked_paths, registrations, remove_registration,
 )
 
 
@@ -57,6 +57,50 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
 
     def paths(self, repo):
         return {row['worktree'] for row in registrations(str(repo))}
+
+    def test_stale_recorded_roots_are_quiet(self):
+        plain = self.base / 'plain'
+        plain.mkdir()
+        missing = self.base / 'missing'
+        removed = self.make_repo('removed')
+        shutil.rmtree(removed / '.git')
+        for index, root in enumerate((plain, missing, removed)):
+            self.db._exec('INSERT INTO task_workspaces(conv_id,repository,path,branch,base_sha) '
+                          'VALUES(?,?,?,?,?)', ('kid', str(root), str(root / f'path-{index}'),
+                                                'line/kid', 'abc'))
+        with self.assertNoLogs('partyline.worktree_recovery', level='WARNING'):
+            heal_initializing(self.db)
+            heal_initializing(self.db)
+
+    def test_git_refusal_warns_once_and_preserves_locked_paths_failure(self):
+        def refuse(*args, cwd):
+            if args[:2] == ('worktree', 'list'):
+                return subprocess.CompletedProcess(args, 128, '', 'inspection denied')
+            return _git(*args, cwd=cwd)
+
+        with patch('partyline.line_worktree._git', side_effect=refuse):
+            with self.assertRaisesRegex(OSError, 'inspection denied'):
+                locked_paths(str(self.repo))
+            with self.assertLogs('partyline.worktree_recovery', level='WARNING') as logs:
+                heal_initializing(self.db)
+                heal_initializing(self.db)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(str(self.repo), logs.output[0])
+        self.assertIn('inspection denied', logs.output[0])
+        self.assertIsNone(logs.records[0].exc_info)
+
+    def test_rev_parse_refusal_warns_once(self):
+        def refuse(*args, cwd):
+            if cwd == str(self.repo):
+                return subprocess.CompletedProcess(args, 128, '', 'dubious ownership')
+            return _git(*args, cwd=cwd)
+
+        with patch('partyline.line_worktree._git', side_effect=refuse):
+            with self.assertLogs('partyline.worktree_recovery', level='WARNING') as logs:
+                heal_initializing(self.db)
+                heal_initializing(self.db)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn('dubious ownership', logs.output[0])
 
     def test_git_prune_and_single_force_skip_initializing_locks(self):
         path = self.interrupted(self.repo, self.repo / '.partyline-worktrees' / 'orphan')

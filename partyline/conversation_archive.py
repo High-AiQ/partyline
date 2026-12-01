@@ -77,6 +77,11 @@ def register_archive_route(app: FastAPI, presence):
         db = runtime.db
         principal = request_principal(request)
         deny_unless(db, principal, conv_id, "archive")
+        home = None if is_human(principal) else db.get_conversation(principal.conv_id)
+        target = db.get_conversation(conv_id)
+        if (home and home["parent_id"] is not None and target and conv_id != home["id"]
+                and target["parent_id"] != home["id"]):
+            raise HTTPException(403, "a sub-captain retires only a direct child line")
         from .orchestrator_store import task_not_retirable_by
         if not is_human(principal) and task_not_retirable_by(db, principal, conv_id, include_children):
             raise HTTPException(403, "only a person or the task's root captain may archive task lines")

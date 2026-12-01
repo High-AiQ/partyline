@@ -8,6 +8,7 @@ def for_request(runtime, db, request, conv_id, capability_resolver):
         return capability_resolver(db, principal, conv_id)
     version = versions.current(principal.attachment_id)
     while True:
+        principal = live_principal(db, principal)  # the middleware's copy may predate a handover
         state = capability_resolver(db, principal, conv_id)
         state = for_attachment(runtime, principal, conv_id, state)
         current = versions.current(principal.attachment_id)
@@ -15,6 +16,15 @@ def for_request(runtime, db, request, conv_id, capability_resolver):
             state["capability_version"] = current
             return state
         version = current
+
+
+def live_principal(db, principal):
+    """The caller as the database has it now: role-bearing fields come from its attachment row."""
+    from dataclasses import replace
+    att = db.get_attachment(principal.attachment_id)
+    if att is None:
+        return principal
+    return replace(principal, name=att["name"], conv_id=att["conv_id"], is_lead=bool(att["is_lead"]))
 
 
 def for_attachment(runtime, principal, conv_id, state):

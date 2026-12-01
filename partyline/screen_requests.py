@@ -19,10 +19,12 @@ def active(hub, share) -> bool:
 
 def end_share(hub, share) -> None:
     """Forget the share before yielding, and cancel its outstanding captures."""
-    from .capability_versions import bump_runtime
-    bump_runtime(hub.runtime)
+    was_active = share.status == "active"  # a share still waiting grants no screen access
     hub.shares.pop(share.conv_id, None)
     share.status = "stopped"
+    if was_active:  # publish after the change, so a read at the new revision sees it
+        from .capability_scope import bump_lines
+        bump_lines(hub.runtime, [share.conv_id])
     share.frames.clear()
     share.attached.clear()
     for request_id, (owner, future) in list(hub.snap_waiters.items()):

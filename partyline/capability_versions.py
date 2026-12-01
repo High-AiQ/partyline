@@ -20,6 +20,7 @@ class CapabilityVersions:
         self._versions = {}
         self._waiters = {}
         self._closed = False
+        self._db = db
         self._tables = {"attachments", "conversations", "conversation_write_grants",
                         "task_reviews", "screen_line_window_grants", "line_bridges"}
         if db is not None:
@@ -54,6 +55,7 @@ class CapabilityVersions:
             columns = {"attachments": ("is_lead", "is_successor", "status", "conv_id", "adapter"),
                        "conversation_write_grants": ("path",),
                        "conversations": ("parent_id", "archived_at"),
+                       "task_reviews": ("status", "reviewer_id"),  # the task tools and role follow them
                        "line_bridges": ("closed_at",)}.get(table, ())
             clause = assignments[1].split(" where ", 1)[0]
             if not any(re.search(rf"\b{column}\s*=", clause) for column in columns):
@@ -61,10 +63,27 @@ class CapabilityVersions:
         self.bump_all()
 
     def bump_all(self):
+        self._bump(None)
+
+    def bump_lines(self, conv_ids):
+        """Advance only the attachments on these lines (all of them without a database)."""
+        conv_ids = sorted({ident for ident in conv_ids if ident})
+        if self._db is None:
+            return self.bump_all()
+        if not conv_ids:
+            return
+        marks = ",".join("?" * len(conv_ids))
+        rows = self._db._exec(f"SELECT id FROM attachments WHERE conv_id IN ({marks})", conv_ids).fetchall()
+        self._bump({row["id"] for row in rows})
+
+    def _bump(self, attachment_ids):
+        """Advance the given attachments' revisions (None: every one) and wake their streams."""
         with self._lock:
-            for attachment_id in self._versions:
+            chosen = self._versions if attachment_ids is None else [
+                ident for ident in attachment_ids if ident in self._versions]
+            for attachment_id in chosen:
                 self._versions[attachment_id] += 1
-            waiters = [waiter for entries in self._waiters.values() for waiter in entries]
+            waiters = [waiter for ident in chosen for waiter in self._waiters.get(ident, ())]
         self._wake(waiters)
 
     @staticmethod

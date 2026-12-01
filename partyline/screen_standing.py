@@ -13,9 +13,11 @@ async def update_mirror(hub, device, message):
     hub.runtime.db._exec("INSERT INTO screen_device_window_access(device_id,enabled) VALUES(?,?) "
                          "ON CONFLICT(device_id) DO UPDATE SET enabled=excluded.enabled",
                          (device["id"], int(state.enabled)))
+    changed = bool(device.get("window_access_enabled")) != state.enabled
     device["window_access_enabled"] = state.enabled
-    from .capability_versions import bump_runtime
-    bump_runtime(hub.runtime)
+    if changed:
+        from .capability_scope import bump_lines, device_lines
+        bump_lines(hub.runtime, device_lines(hub, device))
     if not state.enabled:
         from .screen_audit import reset_window_access_notices
         reset_window_access_notices(hub.runtime, device["id"])

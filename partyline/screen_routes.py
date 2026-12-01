@@ -130,9 +130,12 @@ def register_screen_routes(app, runtime, store: MediaStore) -> ScreenHub:
         ).fetchone()
         if not row:
             raise HTTPException(404, "computer not found")
+        from .capability_scope import bump_lines, device_lines
+        lines = device_lines(hub, {"id": device_id, "owner_id": principal.user_id})  # before it is revoked
         runtime.db._exec("UPDATE screen_devices SET revoked_at=? WHERE id=?",
                          (time.time(), device_id))
         await revoke_device(hub, device_id)
+        bump_lines(runtime, lines)
         await hub._device_event({"id": device_id, "owner_id": principal.user_id}, False)
         return {"ok": True}
 

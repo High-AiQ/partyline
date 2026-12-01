@@ -14,6 +14,7 @@ from .client import ApiError, PartylineClient
 from .render import render
 from . import catalog
 from .failures import LOCAL_FAILURE, network_failure, tool_failure_message
+from .capability_state import CapabilityState
 from .telemetry import ScreenMedia, Telemetry, record
 
 logger = logging.getLogger(__name__)
@@ -23,7 +24,7 @@ MAX_LINE = 1_000_000
 MAX_NESTING = 1_000
 
 
-class MCPServer:
+class MCPServer(CapabilityState):
     def __init__(self, client: PartylineClient, output=None):
         self.client = client
         self.output = output or sys.stdout
@@ -35,6 +36,11 @@ class MCPServer:
         self._revoked = False
         self._dynamic_screen_tools = None
         self._capability_version = None
+        self._pushed_version = None  # the newest revision the capability stream delivered
+        self._stream_live = False
+        self._read_lock = threading.Lock()
+        self._fetch_lock = threading.Lock()
+        client.watch_version = self._valid_version
         self._watch_ready = threading.Event()
         self._poll_stop = threading.Event()
         self._poll_thread = None
@@ -53,42 +59,14 @@ class MCPServer:
             message["result"] = result or {}
         self.send(message)
 
-    def _state(self):
-        if self._revoked:
-            raise ApiError("attachment credential is no longer valid")
-        self._last_state = self.client.capabilities()
-        return self._last_state
-
-    @staticmethod
-    def _signature(state):
-        screen_state = ((bool(state.get("screen_read")), bool(state.get("screen_control")),
-                         bool(state.get("screen_windows")), bool(state.get("window_access")))
-                        if state.get("dynamic_screen_tools") else ())
-        screen_state += (bool(state.get("bridge_open")),)
-        return (state.get("kind"), state.get("role"), state.get("conv_id"),
-                state.get("attachment_id"), bool(state.get("is_lead")),
-                tuple(sorted(state.get("actions", []))), screen_state)
-
-    def _refresh_signature(self):
-        """Fetch capabilities after the server reports a version change."""
-        try:
-            state = self._state()
-        except (ApiError, OSError) as exc:
-            self._revoked = self._revoked or "HTTP 401" in str(exc)
-            return False
-        signature = self._signature(state)
-        if self._state_signature is not None and signature != self._state_signature:
-            self.send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
-        self._state_signature = signature
-        self._capability_version = state.get("capability_version", self._capability_version)
-        return True
-
     def _follow_stream(self):
         """Apply each pushed revision; True once the stream delivered at least one."""
         delivered = False
         try:
             for version in self.client.capability_stream():
-                # A refresh records the revision its capabilities were read at.
+                with self._read_lock:
+                    self._pushed_version, self._stream_live = version, True
+                # A read records the revision its capabilities were read at.
                 if version != self._capability_version and not self._refresh_signature():
                     return False
                 delivered = True
@@ -97,6 +75,8 @@ class MCPServer:
             if not (self._poll_stop.is_set() or self._revoked):
                 logger.warning("MCP capability stream failed; it will reconnect", exc_info=True)
             return False
+        finally:
+            self._stream_live = False  # until a reconnect delivers, each call asks the server
         return delivered
 
     def _poll_capabilities(self):
@@ -140,7 +120,6 @@ class MCPServer:
                 state = self._state()
                 self._dynamic_screen_tools = bool(state.get("dynamic_screen_tools"))
                 self._state_signature = self._signature(state)
-                self._capability_version = state.get("capability_version")
                 if self._dynamic_screen_tools:
                     self._watch_ready.set()
                 tools = catalog.listed(state)
@@ -211,6 +190,7 @@ class MCPServer:
         except (ApiError, ValueError, KeyError, TypeError, OSError, http.client.HTTPException) as exc:
             self._revoked = self._revoked or (
                 isinstance(exc, ApiError) and "HTTP 401" in str(exc))
+            self._distrust(exc)
             message = tool_failure_message(exc, name, args, reached=reached)
             if message is None:
                 message = str(exc) if isinstance(exc, (ApiError, ValueError)) else LOCAL_FAILURE

@@ -14,7 +14,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from .screen_connections import device_valid
 from .local_tools import TOOL_MESSAGES, LocalTools
 from .screen_control import CONTROL_MESSAGES, ControlHub
-from .capability_versions import bump_runtime
+from .capability_scope import bump_lines, device_moved
 from .screen_frames import BufferedFrame, ShareBuffer
 from .screen_share_frames import add_frame
 from .screen_share_stop import stop_share as stop_screen_share
@@ -106,7 +106,7 @@ class ScreenHub:
             self.runtime.db._exec("INSERT INTO screen_device_window_access(device_id,enabled) VALUES(?,?) "
                                   "ON CONFLICT(device_id) DO UPDATE SET enabled=excluded.enabled",
                                   (ident, int(hello.window_access)))
-            bump_runtime(self.runtime)
+            device_moved(self, current, old)
             self.pending_sockets.get(ident, set()).discard(ws)
             await self.updates.connected(current, hello)
             await self._device_event(current, True)
@@ -160,7 +160,7 @@ class ScreenHub:
                     share = self._share(result.share_id, ident)
                     if share and share.status == "waiting":
                         share.status = "active"
-                        bump_runtime(self.runtime)
+                        bump_lines(self.runtime, [share.conv_id])
                         await self._line_event(share.conv_id, self._share_view(share, current))
                 elif kind in ("share_declined", "share_stopped"):
                     result = ShareEnded.model_validate(message)
@@ -199,6 +199,7 @@ class ScreenHub:
                     self.pending_sockets.pop(ident, None)
             if self.devices.get(ident, {}).get("socket") is ws:
                 self.devices.pop(ident, None)
+                device_moved(self, device)
                 await self.window_grants.disconnected(ident)
                 await self._device_event(device, False)
                 await self.tools.end_device(ident, "the computer disconnected")

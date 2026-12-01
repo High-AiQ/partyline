@@ -83,8 +83,9 @@ def router_for(runtime, hub):
                              (device_id, ident))
         reset_window_access_notices(runtime, device_id)
         await hub.window_grants.revoke_standing(device_id, tell_helper=True, lines=affected)
-        from .capability_versions import bump_runtime
-        bump_runtime(runtime)
+        from .capability_scope import bump_lines, with_subtrees
+        if previous != selected:
+            bump_lines(runtime, with_subtrees(runtime.db, previous | selected))
         await hub._device_event(device, device_id in hub.devices)
         return {"ok": True}
 
