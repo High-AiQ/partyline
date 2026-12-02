@@ -2,12 +2,14 @@
 
 import asyncio
 import io
+import json
 import queue
 import socket
 import tempfile
 import threading
 import unittest
 import unittest.mock
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import uvicorn
@@ -293,13 +295,10 @@ class CapabilityStreamRoundtripTests(unittest.TestCase):
         following = self.follow(self.client(self.token))
         first = following()
         self.assertEqual(first, self.versions.current("att-a"))
-        self.versions.bump_all()
+        self.db._exec("UPDATE attachments SET is_lead=1 WHERE id='att-a'")
         second = following()
         self.assertEqual(second, self.versions.current("att-a"))
         self.assertNotEqual(second, first)
-        # A row the tool list depends on changes: the database trace pushes it.
-        self.db.create_conversation("another", "Another")
-        self.assertNotEqual(following(), second)
         self.stop()  # the stream is still open; shutdown must end it, not wait on it
         while (line := following()) is not StopIteration:
             self.assertIsInstance(line, str)  # a revision pushed before the stop
@@ -328,6 +327,121 @@ class CapabilityStreamRoundtripTests(unittest.TestCase):
         outcome = self.follow(self.client(token))()
         self.assertIsInstance(outcome, ApiError)
         self.assertIn("403", str(outcome))
+
+
+class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
+    """Streams publish only when the matching capabilities endpoint changes."""
+
+    async def asyncSetUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.db = Db(f"{self.directory.name}/dedupe.db")
+        self.runtime = ChatRuntime(self.db)
+        self.versions = self.runtime.capability_versions
+        self.db.create_conversation("root", "Root")
+        self.db.create_conversation("alpha", "Alpha")
+        self.db._exec("UPDATE conversations SET parent_id='root' WHERE id='alpha'")
+        self.db.create_conversation("beta", "Beta")
+        self.db.add_attachment("captain", "alpha", "captain", "fake", ["fake"],
+                               self.directory.name, "owner")
+        self.db._exec("UPDATE attachments SET is_lead=1 WHERE id='captain'")
+        self.db.add_attachment("observer", "alpha", "observer", "fake", ["fake"],
+                               self.directory.name, "owner", successor=True)
+        self.db.add_attachment("unrelated", "beta", "unrelated", "fake", ["fake"],
+                               self.directory.name, "owner")
+        self._endpoint = router_for(self.runtime).routes[0].endpoint
+        self.streams = {}
+
+    async def asyncTearDown(self):
+        self.versions.close()
+        self.db.close()
+        self.directory.cleanup()
+
+    async def open_stream(self, attachment_id, line):
+        from partyline.auth_guard import Principal
+        request = SimpleNamespace(state=SimpleNamespace(principal=Principal(
+            kind="machine", name=attachment_id, conv_id=line,
+            attachment_id=attachment_id, is_lead=attachment_id == "captain")))
+        response = await self._endpoint(request)
+        iterator = response.body_iterator
+        first = await anext(iterator)
+        self.streams[attachment_id] = iterator
+        return json.loads(first)["version"]
+
+    async def test_starting_worker_pushes_only_to_capabilities_that_change(self):
+        first = {ident: await self.open_stream(ident, line) for ident, line in (
+            ("captain", "alpha"), ("observer", "alpha"), ("unrelated", "beta"))}
+        reads = {ident: asyncio.create_task(anext(stream))
+                 for ident, stream in self.streams.items()}
+
+        self.db.add_attachment("worker", "alpha", "worker", "fake", ["fake"],
+                               self.directory.name, "owner")
+
+        captain_line = json.loads(await reads["captain"])
+        self.assertNotEqual(captain_line["version"], first["captain"])
+        await asyncio.sleep(0)  # let no-op streams consume the bump and re-arm
+        self.assertFalse(reads["observer"].done())
+        self.assertFalse(reads["unrelated"].done())
+        reads["observer"].cancel()
+        reads["unrelated"].cancel()
+        await asyncio.gather(reads["observer"], reads["unrelated"], return_exceptions=True)
+
+    async def test_detach_reaches_the_affected_captain_but_not_unrelated_lines(self):
+        self.db.add_attachment("worker", "alpha", "worker", "fake", ["fake"],
+                               self.directory.name, "owner")
+        await self.open_stream("captain", "alpha")
+        await self.open_stream("worker", "alpha")
+        await self.open_stream("unrelated", "beta")
+        captain_next = asyncio.create_task(anext(self.streams["captain"]))
+        worker_next = asyncio.create_task(anext(self.streams["worker"]))
+        unrelated_next = asyncio.create_task(anext(self.streams["unrelated"]))
+
+        self.db.set_attachment_status("worker", "detached", "owner")
+        captain = json.loads(await captain_next)
+        self.assertEqual(captain["version"], self.versions.current("captain"))
+        await asyncio.sleep(0)
+        with self.assertRaises(StopAsyncIteration):
+            await worker_next
+        self.assertFalse(unrelated_next.done())
+        unrelated_next.cancel()
+        await asyncio.gather(unrelated_next, return_exceptions=True)
+
+    async def test_captain_role_change_reaches_that_attachment(self):
+        before = await self.open_stream("unrelated", "beta")
+        waiting = asyncio.create_task(anext(self.streams["unrelated"]))
+        self.db._exec("UPDATE attachments SET is_lead=1 WHERE id='unrelated'")
+        pushed = json.loads(await waiting)
+        self.assertNotEqual(pushed["version"], before)
+
+    async def test_task_review_status_change_reaches_the_implementer(self):
+        self.db.add_attachment("implementer", "alpha", "implementer", "fake", ["fake"],
+                               self.directory.name, "owner")
+        self.db._exec(
+            "INSERT INTO task_reviews(conv_id,root_id,implementer_id,implementer_preset,policy,created_at) "
+            "VALUES('alpha','root','implementer','fake','captain',0)")
+        await self.open_stream("implementer", "alpha")
+        waiting = asyncio.create_task(anext(self.streams["implementer"]))
+        self.db._exec("UPDATE task_reviews SET status='in_review' WHERE conv_id='alpha'")
+        pushed = json.loads(await waiting)
+        self.assertEqual(pushed["version"], self.versions.current("implementer"))
+
+    async def test_open_bridge_change_reaches_its_ambassador(self):
+        await self.open_stream("unrelated", "beta")
+        waiting = asyncio.create_task(anext(self.streams["unrelated"]))
+        self.db._exec(
+            "INSERT INTO line_bridges(id,a_conv_id,a_attachment_id,b_conv_id,b_attachment_id,"
+            "opened_at,opened_by) VALUES('bridge','alpha','captain','beta','unrelated',0,'owner')")
+        pushed = json.loads(await waiting)
+        self.assertEqual(pushed["version"], self.versions.current("unrelated"))
+
+    async def test_write_grant_noop_is_filtered_from_capability_stream(self):
+        await self.open_stream("unrelated", "beta")
+        waiting = asyncio.create_task(anext(self.streams["unrelated"]))
+        self.db._exec("INSERT INTO conversation_write_grants(conv_id,path,granted_by,granted_at) "
+                      "VALUES('beta','/tmp','owner',0)")
+        await asyncio.sleep(0)
+        self.assertFalse(waiting.done())  # the endpoint response does not include filesystem grants
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
 
 
 if __name__ == "__main__":

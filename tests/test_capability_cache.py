@@ -250,6 +250,35 @@ class LineScopedBumpTests(WindowGrantFixture, unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(after["a"], before["a"])
         waiting["b"].cancel()
 
+    async def test_attachment_insert_scopes_to_its_line_and_ancestor_lines(self):
+        self.db._exec("UPDATE conversations SET parent_id='paired' WHERE id='alpha'")
+        self.db.add_attachment("parent", "paired", "parent", "raw", ["shell"], "/tmp", "activation-parent")
+        before = {**self.revisions(), "parent": self.runtime.capability_versions.current("parent")}
+        self.db.add_attachment("new", "alpha", "new", "raw", ["shell"], "/tmp", "activation-new")
+        after = {**self.revisions(), "parent": self.runtime.capability_versions.current("parent")}
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["peer"], before["peer"])
+        self.assertNotEqual(after["parent"], before["parent"])
+        self.assertEqual(after["b"], before["b"])
+
+    async def test_conversation_insert_scopes_to_the_parent_subtree(self):
+        before = self.revisions()
+        self.db._exec("INSERT INTO conversations(id,name,created_at,parent_id) "
+                      "VALUES('child','Child',0,'alpha')")
+        after = self.revisions()
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["peer"], before["peer"])
+        self.assertEqual(after["b"], before["b"])
+
+    async def test_write_grant_change_scopes_to_its_line(self):
+        before = self.revisions()
+        self.db._exec("INSERT INTO conversation_write_grants(conv_id,path,granted_by,granted_at) "
+                      "VALUES('alpha','/tmp','owner',0)")
+        after = self.revisions()
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["peer"], before["peer"])
+        self.assertEqual(after["b"], before["b"])
+
     async def test_the_share_is_gone_before_its_revision_is_published(self):
         from unittest.mock import patch
         seen = []

@@ -8,6 +8,43 @@ import threading
 WINDOW_PRESS_VERSION = 1  # helper hello: element-scoped enter/tab/escape via window messages
 
 
+def _split_sql_values(source):
+    """Split a VALUES list without treating quoted or nested commas as separators."""
+    values, start, depth, quote = [], 0, 0, None
+    index = 0
+    while index < len(source):
+        char = source[index]
+        if quote:
+            if char == quote:
+                if index + 1 < len(source) and source[index + 1] == quote:
+                    index += 1
+                else:
+                    quote = None
+        elif char in "'\"`":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "," and depth == 0:
+            values.append(source[start:index].strip())
+            start = index + 1
+        index += 1
+    values.append(source[start:].strip())
+    return values
+
+
+def _sql_literal(value):
+    value = value.strip()
+    if value.upper() == "NULL":
+        return None
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        return value[1:-1].replace(value[0] * 2, value[0])
+    if re.fullmatch(r"[A-Za-z0-9_.:-]+", value):
+        return value
+    return None
+
+
 def bump_runtime(runtime):
     if versions := getattr(runtime, "capability_versions", None):
         versions.bump_all()
@@ -19,6 +56,8 @@ class CapabilityVersions:
         self._lock = threading.Lock()
         self._versions = {}
         self._waiters = {}
+        self._attachment_to_line = {}
+        self._line_ancestors = {}
         self._closed = False
         self._db = db
         self._tables = {"attachments", "conversations", "conversation_write_grants",
@@ -29,7 +68,22 @@ class CapabilityVersions:
     def current(self, attachment_id):
         with self._lock:
             value = self._versions.setdefault(attachment_id, 0)
-            return f"{self.epoch}:{value}"
+            version = f"{self.epoch}:{value}"
+        self._remember_attachment(attachment_id)
+        return version
+
+    def _remember_attachment(self, attachment_id):
+        if self._db is None:
+            return
+        row = self._db.get_attachment(attachment_id)
+        if row is None:
+            return
+        conv_id = row["conv_id"]
+        from .hierarchy import ancestors
+        line_ancestors = set(ancestors(self._db, conv_id))
+        with self._lock:
+            self._attachment_to_line[attachment_id] = conv_id
+            self._line_ancestors[conv_id] = line_ancestors
 
     def changed_by_sql(self, statement):
         words = statement.strip().lower().split()
@@ -60,13 +114,89 @@ class CapabilityVersions:
             clause = assignments[1].split(" where ", 1)[0]
             if not any(re.search(rf"\b{column}\s*=", clause) for column in columns):
                 return
+        if table == "attachments":
+            lines = self._attachment_mutation_lines(operation, statement)
+            if lines is not None:
+                return self.bump_lines(self._line_and_ancestors(lines), known_only=True)
+        if table == "conversation_write_grants":
+            conv_id = (self._insert_value(statement, table, "conv_id") if operation == "insert"
+                       else self._where_literal(statement, "conv_id"))
+            if conv_id:
+                return self.bump_lines({conv_id}, known_only=True)
+        if table == "conversations" and operation == "insert":
+            parent = self._insert_value(statement, "conversations", "parent_id")
+            if parent:
+                with self._lock:
+                    affected = {line for line, ancestors in self._line_ancestors.items()
+                                if line == parent or parent in ancestors}
+                return self.bump_lines(affected, known_only=True)
         self.bump_all()
+
+    def _attachment_mutation_lines(self, operation, statement):
+        """Resolve only row-addressed attachment writes; ambiguity stays global."""
+        if self._db is None:
+            return None
+        if operation == "insert":
+            conv_id = self._insert_value(statement, "attachments", "conv_id")
+            return {conv_id} if conv_id else None
+        if operation not in ("update", "delete"):
+            return None
+        if operation == "update" and re.search(r"\bset\s+[^;]*\bconv_id\s*=", statement, re.I):
+            return None  # both old and new trees matter
+        match = re.search(r"\bwhere\s+id\s*=\s*('(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|[^\s;,]+)",
+                          statement, re.I)
+        if not match:
+            return None
+        attachment_id = _sql_literal(match.group(1))
+        if attachment_id is None:
+            return None
+        with self._lock:
+            conv_id = self._attachment_to_line.get(attachment_id)
+        return {conv_id} if conv_id else None
+
+    def _line_and_ancestors(self, lines):
+        result = set(lines)
+        with self._lock:
+            for conv_id in lines:
+                result.update(self._line_ancestors.get(conv_id, ()))
+        return result
+
+    def _bump_known_lines(self, conv_ids):
+        with self._lock:
+            attachment_ids = {ident for ident, line in self._attachment_to_line.items()
+                              if line in conv_ids}
+        self._bump(attachment_ids)
+
+    @staticmethod
+    def _where_literal(statement, column):
+        match = re.search(
+            rf"\bwhere\s+[^;]*?\b{column}\s*=\s*('(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|[^\s;,]+)",
+            statement, re.I)
+        return _sql_literal(match.group(1)) if match else None
+
+    @staticmethod
+    def _insert_value(statement, table, column):
+        match = re.search(
+            rf"\binsert(?:\s+or\s+\w+)?\s+into\s+['\"`\[]?{table}['\"`\]]?\s*"
+            r"\(([^)]*)\)\s*values\s*\((.*)\)", statement, re.I | re.S)
+        if not match:
+            return None
+        columns = [part.strip().strip('"`[]').lower() for part in match.group(1).split(",")]
+        if column not in columns:
+            return None
+        values = _split_sql_values(match.group(2))
+        index = columns.index(column)
+        if index >= len(values):
+            return None
+        return _sql_literal(values[index])
 
     def bump_all(self):
         self._bump(None)
 
-    def bump_lines(self, conv_ids):
+    def bump_lines(self, conv_ids, *, known_only=False):
         """Advance only the attachments on these lines (all of them without a database)."""
+        if known_only:
+            return self._bump_known_lines(conv_ids)
         conv_ids = sorted({ident for ident in conv_ids if ident})
         if self._db is None:
             return self.bump_all()
