@@ -188,6 +188,68 @@ class BridgeCacheTests(unittest.TestCase):
         client.capabilities("task-tag")
         self.assertEqual(len(asked), 2)
 
+    def test_a_server_epoch_change_drops_other_line_cache_entries(self):
+        client = PartylineClient.__new__(PartylineClient)
+        client.connection = {"conversation_id": "home"}
+        epoch = ["old"]
+        target_versions = {}
+        target_requests = []
+        old_state = {"capability_version": "old:denial", "target_conv_id": "child", "actions": []}
+        new_state = {"capability_version": "new:grant", "target_conv_id": "child", "actions": ["read"]}
+        home_state = {"capability_version": "new:home", "target_conv_id": "home", "actions": []}
+
+        def request(method, path, payload=None, timeout=30):
+            if "conv_id=child" in path:
+                target_requests.append(path)
+                return old_state if epoch[0] == "old" else new_state
+            return {**home_state, "capability_version": f"{epoch[0]}:home"}
+
+        client.request = request
+        def watch_version(conv_id=None):
+            return target_versions.get(conv_id) if conv_id else f"{epoch[0]}:home"
+        client.watch_version = watch_version
+        client.watch_live = lambda: True
+        client.watch_epoch = lambda: epoch[0]
+        bridge = MCPServer(client, io.StringIO())
+        bridge._capability_version = "old:home"
+        self.assertTrue(bridge._accept_capability_update({"version": "old:home", "targets": {}}))
+        self.assertEqual(client.capabilities("child")["actions"], [])
+        for _ in range(2):
+            client.capabilities("child")
+        self.assertEqual(len(target_requests), 1)
+
+        epoch[0] = "new"
+        self.assertTrue(bridge._accept_capability_update({"version": "new:home", "targets": {}}))
+        self.assertEqual(client.capabilities("child")["actions"], ["read"])
+        for _ in range(2):
+            client.capabilities("child")
+        self.assertEqual(len(target_requests), 2)
+
+    def test_a_target_response_in_flight_across_epoch_change_is_not_cached(self):
+        client = PartylineClient.__new__(PartylineClient)
+        client.connection = {"conversation_id": "home"}
+        epoch = ["old"]
+        target_requests = []
+        old_state = {"capability_version": "old:denial", "target_conv_id": "child", "actions": []}
+        new_state = {"capability_version": "new:grant", "target_conv_id": "child", "actions": ["read"]}
+
+        def request(method, path, payload=None, timeout=30):
+            target_requests.append(path)
+            if len(target_requests) == 1:
+                epoch[0] = "new"  # reconnect while the old target GET is returning
+                return old_state
+            return new_state
+
+        client.request = request
+        client.watch_version = lambda _conv=None: None
+        client.watch_live = lambda: True
+        client.watch_epoch = lambda: epoch[0]
+        stale = client.capabilities("child")
+        self.assertEqual(stale["actions"], [])
+        self.assertEqual(client.capabilities("child")["actions"], ["read"])
+        self.assertEqual(client.capabilities("child")["actions"], ["read"])
+        self.assertEqual(len(target_requests), 2)
+
 
 class SnapshotTests(unittest.TestCase):
     def test_a_read_labels_the_live_role_not_the_one_the_middleware_saw(self):

@@ -21,6 +21,30 @@ class CapabilityState:
         with self._read_lock:
             return self._stream_live and self._target_versions_supported
 
+    def _stream_epoch(self):
+        with self._read_lock:
+            return self._pushed_epoch if self._stream_live and self._target_versions_supported else None
+
+    def _accept_capability_update(self, update):
+        if isinstance(update, dict):
+            version, targets = update.get("version"), update.get("targets", {})
+            supports_targets = isinstance(update.get("targets"), dict)
+        else:
+            version, targets, supports_targets = update, {}, False
+        if not isinstance(version, str) or not isinstance(targets, dict) or any(
+                not isinstance(target, str) or not isinstance(token, str)
+                for target, token in targets.items()):
+            return False
+        with self._read_lock:
+            epoch = version.partition(":")[0]
+            changed_epoch = self._pushed_epoch != epoch
+            self._pushed_version, self._pushed_targets = version, targets
+            self._pushed_epoch, self._target_versions_supported = epoch, supports_targets
+            self._stream_live = True
+        if changed_epoch and (reset := getattr(self.client, "set_capability_epoch", None)):
+            reset(epoch)
+        return version == self._capability_version or self._refresh_signature()
+
     def _state(self):
         """Capabilities: the last read while the pushed stream says nothing changed since.
 
