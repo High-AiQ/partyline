@@ -1,5 +1,13 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-02 — Inotify instances are process-wide scarce resources
+
+The false assumption was that one inotify instance per watcher was cheap. Many transcript
+watchers in one process can exhaust the host's per-user instance limit even when each watcher
+holds only a few paths. Share the descriptor per event loop, retain per-subscriber path filters,
+and wake every subscriber on queue overflow so owners rescan. `tests/test_file_notifications.py`
+covers shared setup, release and overflow fan-out.
+
 ## 2026-11-23 — OpenCode assistant content can move into part rows
 
 The false assumption was that a completed assistant row always held its text inline.

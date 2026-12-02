@@ -33,6 +33,27 @@ class QuietLoop:
             callback()
 
 
+class FakeInotify:
+    def __init__(self):
+        self.init_calls = 0
+        self.add_calls = []
+        self.remove_calls = []
+        self.fd = None
+
+    def inotify_init1(self, flags):
+        self.init_calls += 1
+        self.fd = os.open(os.devnull, os.O_RDONLY)
+        return self.fd
+
+    def inotify_add_watch(self, fd, raw_path, mask):
+        self.add_calls.append((fd, os.fsdecode(raw_path), mask))
+        return 41
+
+    def inotify_rm_watch(self, fd, descriptor):
+        self.remove_calls.append((fd, descriptor))
+        return 0
+
+
 @unittest.skipUnless(sys.platform == 'linux', 'native Linux descriptor')
 class NativeLinuxTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -54,9 +75,10 @@ class NativeLinuxTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_reader_registration_failure_closes_the_native_descriptor(self):
         loop = Mock(add_reader=Mock(side_effect=OSError('no reader')))
+        api = FakeInotify()
         with patch('partyline.file_notify_linux.os.close', wraps=os.close) as close:
             with self.assertRaisesRegex(OSError, 'no reader'):
-                LinuxNotify(loop, Mock(), Mock())
+                LinuxNotify(loop, Mock(), Mock(), api)
             close.assert_called_once()
 
     async def test_idle_virtual_hour_schedules_no_work_and_reads_nothing(self):
@@ -176,13 +198,67 @@ class NativeLinuxTests(unittest.IsolatedAsyncioTestCase):
             await events.wait()
             self.assertFalse(any('node_modules' in path.parts for path in events.watcher.watches))
 
-    async def test_kernel_overflow_fails_consumers_instead_of_silent_loss(self):
+    async def test_kernel_overflow_wakes_consumer_to_rescan(self):
         async with FileEvents(self.root / 'file', backend=self.backend) as events:
             overflow = struct.pack('iIII', -1, 0x4000, 0, 0)
-            with patch('partyline.file_notify_linux.os.read', return_value=overflow):
-                events.watcher.readable()
-            with self.assertRaisesRegex(OSError, 'overflow'):
-                await events.wait()
+            events.watcher.multiplexer._dispatch(overflow)
+            self.assertEqual(events.changes.version, 1)
+            await events.wait()
+
+    async def test_file_events_share_instance_and_refcount_overlapping_watches(self):
+        api = FakeInotify()
+        target = self.root / 'file'
+
+        def backend(loop, changed, failed):
+            return LinuxNotify(self.loop, changed, failed, api)
+
+        first = FileEvents(target, backend=backend)
+        second = FileEvents(self.root / 'other', backend=backend)
+        await first.__aenter__()
+        await second.__aenter__()
+        self.assertEqual(api.init_calls, 1)
+        self.assertEqual(first.watcher.fd, second.watcher.fd)
+        self.assertEqual(len(first.watcher.watches), 1)
+        self.assertEqual(len(second.watcher.watches), 1)
+        self.assertEqual(len(api.add_calls), 2)
+        self.assertEqual(api.add_calls[0][2], api.add_calls[1][2])
+        shared_path = self.root
+        wd = first.watcher.watches[shared_path][0]
+        first.watcher.multiplexer._dispatch(struct.pack('iIII', wd, 0x2, 0, 5) +
+                                           b'file\0')
+        self.assertEqual(first.changes.version, 1)
+        self.assertEqual(second.changes.version, 0)
+
+        await first.__aexit__()
+        self.assertEqual(api.remove_calls, [])
+        first.watcher.multiplexer._dispatch(struct.pack('iIII', wd, 0x2, 0, 6) +
+                                            b'other\0')
+        self.assertEqual(second.changes.version, 1)
+        await second.__aexit__()
+        self.assertEqual(api.remove_calls, [(api.fd, wd)])
+        self.assertEqual(self.loop.readers, {})
+
+    async def test_overflow_wakes_every_shared_instance_subscriber(self):
+        api = FakeInotify()
+
+        def backend(loop, changed, failed):
+            return LinuxNotify(self.loop, changed, failed, api)
+
+        first = FileEvents(self.root / 'first', backend=backend)
+        second = FileEvents(self.root / 'second', backend=backend)
+        await first.__aenter__()
+        await second.__aenter__()
+        overflow = struct.pack('iIII', -1, 0x4000, 0, 0)
+        first.watcher.multiplexer._dispatch(overflow)
+        self.assertEqual(first.changes.version, 1)
+        self.assertEqual(second.changes.version, 1)
+        wd = first.watcher.watches[self.root][0]
+        ignored = struct.pack('iIII', wd, 0x8000, 0, 0)
+        first.watcher.multiplexer._dispatch(ignored)
+        self.assertEqual(first.changes.version, 2)
+        self.assertEqual(second.changes.version, 2)
+        await first.__aexit__()
+        await second.__aexit__()
 
 
 class PlanningTests(unittest.IsolatedAsyncioTestCase):
