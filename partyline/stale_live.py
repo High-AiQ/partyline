@@ -55,22 +55,32 @@ async def clear_stale_live(runtime, att: dict, source: str) -> None:
         await asyncio.to_thread(record, att_id, adapter)  # any await first: liveness is read last
     except Exception:
         logger.exception("recording temp ownership of stale adapter %s failed", att_id)
-    stopped = False
-    if alive is None or alive():  # no await until stop() has sent its first signal
-        stopped = True
-        try:
-            direct_stop(att_id, source)
-            with ordered_detach(runtime, att_id):
-                await asyncio.wait_for(adapter.stop(), STOP_TIMEOUT)
-        except Exception as exc:
-            logger.exception("stopping stale adapter %s failed", att_id)
-            if alive is None:
-                raise HTTPException(409, f"@{att['name']} is marked {att['status']} but its "
-                                    "leftover process would not stop; restart Partyline to clear it") from exc
-    else:
+    sent = False
+
+    async def stop_while_leading():
+        # Read in the task that signals: nothing yields between this check and stop().
+        nonlocal sent
+        if alive is not None and not alive():
+            return
+        sent = True
+        direct_stop(att_id, source)
+        await adapter.stop()
+
+    try:
+        with ordered_detach(runtime, att_id):
+            await asyncio.wait_for(stop_while_leading(), STOP_TIMEOUT)
+    except Exception as exc:
+        logger.exception("stopping stale adapter %s failed", att_id)
+        if alive is None:
+            raise HTTPException(409, f"@{att['name']} is marked {att['status']} but its "
+                                "leftover process would not stop; restart Partyline to clear it") from exc
+    if not sent:
         from .process_exit import release_scope
         await asyncio.to_thread(release_scope, getattr(adapter, "memory_scope", None))
-    if stopped and ((alive is not None and alive()) or _group_alive(adapter, pid)):
+    # Survivors confirmed once stay tracked on the adapter until a retry sees them gone.
+    if (sent or getattr(adapter, "_stale_survivors", False)) and (
+            (alive is not None and alive()) or _group_alive(adapter, pid)):
+        adapter._stale_survivors = True
         raise HTTPException(
             409,
             f"@{att['name']} is marked {att['status']} but its process"

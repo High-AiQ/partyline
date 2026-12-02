@@ -126,6 +126,37 @@ class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(leftover.stopped, 0)
         self.assertIsNot(self.runtime.live["emit"], leftover)
 
+    async def test_survivors_stay_tracked_across_a_retry_until_they_are_gone(self):
+        leftover = self.stale(alive=True)
+        self.group_alive = True
+        for _ in range(2):  # the leader dies on the first stop; the second try must not forget the group
+            with self.assertRaises(HTTPException):
+                await resume_adapter("emit", None, **self.arguments())
+            self.assertIs(self.runtime.live["emit"], leftover)
+        self.assertEqual(leftover.stopped, 1)
+        self.group_alive = False
+        await resume_adapter("emit", None, **self.arguments())
+        self.assertIsNot(self.runtime.live["emit"], leftover)
+
+    async def test_a_leader_that_exits_before_the_stop_task_runs_gets_no_signal(self):
+        leftover = self.stale(alive=True)
+        real_stop = leftover.stop
+
+        async def late_stop():
+            await real_stop()
+
+        leftover.stop = late_stop
+        with patch("partyline.stale_live.asyncio.wait_for", side_effect=self.exit_then_run(leftover)):
+            await resume_adapter("emit", None, **self.arguments())
+        self.assertEqual(leftover.stopped, 0)
+
+    @staticmethod
+    def exit_then_run(leftover):
+        async def wait_for(awaitable, timeout):
+            leftover._alive = False  # the leader exits after the check, before the stop task starts
+            return await awaitable
+        return wait_for
+
     async def test_a_leader_that_exits_while_ownership_is_recorded_gets_no_signal(self):
         leftover = self.stale(alive=True)
 
