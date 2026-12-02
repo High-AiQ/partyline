@@ -4,9 +4,9 @@
 
 The false assumption was that one inotify instance per watcher was cheap. Many transcript
 watchers in one process can exhaust the host's per-user instance limit even when each watcher
-holds only a few paths. Share the descriptor per event loop, retain per-subscriber path filters,
-and wake every subscriber on queue overflow so owners rescan. `tests/test_file_notifications.py`
-covers shared setup, release and overflow fan-out.
+holds only a few paths. Share the descriptor per event loop, route by inode descriptor while
+retaining every path alias and subscriber, and wake every subscriber on queue overflow so owners
+rescan. `tests/test_file_notifications.py` covers shared setup, alias release and overflow fan-out.
 
 ## 2026-11-23 — OpenCode assistant content can move into part rows
 

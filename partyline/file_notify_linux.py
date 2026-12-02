@@ -44,8 +44,8 @@ class _Multiplexer:
         if self.fd < 0:
             raise OSError(ctypes.get_errno(), 'inotify_init1')
         self.subscribers = set()
-        self.paths = {}  # path -> (watch descriptor, identity, subscriber -> mask)
-        self.descriptors = {}  # watch descriptor -> path
+        self.paths = {}  # path -> (watch descriptor, inode entry)
+        self.descriptors = {}  # watch descriptor -> path -> inode entry
         try:
             loop.add_reader(self.fd, self.readable)
         except BaseException:
@@ -61,21 +61,19 @@ class _Multiplexer:
         current = subscriber.watches.get(path)
         if current and current[1] == identity:
             return
-        if current:
-            self.remove(subscriber, path)
+        previous = self.paths.get(path)
+        if previous and previous[1]['identity'] == identity:
+            entry = previous[1]
+            entry['subscribers'][subscriber] = MASK
+            subscriber.watches[path] = (previous[0], identity)
+            return
 
-        shared = self.paths.get(path)
-        if shared and shared[1] != identity:
-            # A replaced directory invalidates the old registration for all users.
-            masks = dict(shared[2])
-            self._forget(path, shared[0])
-            self.api.inotify_rm_watch(self.fd, shared[0])
-            shared = None
-        else:
-            masks = dict(shared[2]) if shared else {}
-        masks[subscriber] = MASK
+        # A replacement path carries all subscribers onto the new inode. Add it before
+        # retiring the old route, so a transient ENOENT leaves peers' old watch intact.
+        subscribers = dict(previous[1]['subscribers']) if previous else {}
+        subscribers[subscriber] = MASK
         mask = 0
-        for registered_mask in masks.values():
+        for registered_mask in subscribers.values():
             mask |= registered_mask
         descriptor = self.api.inotify_add_watch(self.fd, os.fsencode(path), mask)
         if descriptor < 0:
@@ -83,11 +81,16 @@ class _Multiplexer:
             if error == errno.ENOENT:
                 raise FileNotFoundError(error, 'inotify_add_watch', str(path))
             raise OSError(error, f'inotify_add_watch: {path}')
-        if shared and shared[0] != descriptor:
-            self.descriptors.pop(shared[0], None)
-        self.paths[path] = (descriptor, identity, masks)
-        self.descriptors[descriptor] = path
-        for owner in masks:
+        if previous:
+            self._retire_path(path, previous[0], remove_watch=previous[0] != descriptor)
+        entry = self.descriptors.get(descriptor, {}).get(path)
+        if entry is None or entry['identity'] != identity:
+            entry = {'identity': identity, 'subscribers': subscribers}
+            self.descriptors.setdefault(descriptor, {})[path] = entry
+        else:
+            entry['subscribers'].update(subscribers)
+        self.paths[path] = (descriptor, entry)
+        for owner in entry['subscribers']:
             owner.watches[path] = (descriptor, identity)
 
     def remove(self, subscriber, path):
@@ -95,39 +98,25 @@ class _Multiplexer:
         if registration is None:
             return
         descriptor, _ = registration
-        shared = self.paths.get(path)
-        if shared is None or shared[0] != descriptor:
+        current = self.paths.get(path)
+        if current is None or current[0] != descriptor:
             return
-        masks = dict(shared[2])
-        masks.pop(subscriber, None)
-        if not masks:
-            self._forget(path, descriptor)
-            self.api.inotify_rm_watch(self.fd, descriptor)
-            return
-        mask = 0
-        for registered_mask in masks.values():
-            mask |= registered_mask
-        replacement = self.api.inotify_add_watch(self.fd, os.fsencode(path), mask)
-        if replacement < 0:
-            error = ctypes.get_errno()
-            self._forget(path, descriptor)
-            for owner in masks:
-                owner.watches.pop(path, None)
-                owner.failed(OSError(error, f'inotify_add_watch: {path}'))
-            return
-        self.paths[path] = (replacement, shared[1], masks)
-        if replacement != descriptor:
-            self.descriptors.pop(descriptor, None)
-        self.descriptors[replacement] = path
-        for owner in masks:
-            owner.watches[path] = (replacement, shared[1])
+        current[1]['subscribers'].pop(subscriber, None)
+        if not current[1]['subscribers']:
+            self._retire_path(path, descriptor, remove_watch=True)
 
-    def _forget(self, path, descriptor):
-        shared = self.paths.pop(path, None)
-        if shared is not None:
-            self.descriptors.pop(descriptor, None)
-            for owner in shared[2]:
+    def _retire_path(self, path, descriptor, remove_watch):
+        current = self.paths.pop(path, None)
+        entries = self.descriptors.get(descriptor)
+        if current is not None:
+            for owner in current[1]['subscribers']:
                 owner.watches.pop(path, None)
+        if entries is not None:
+            entries.pop(path, None)
+            if not entries:
+                self.descriptors.pop(descriptor, None)
+                if remove_watch:
+                    self.api.inotify_rm_watch(self.fd, descriptor)
 
     def release(self, subscriber):
         for path in list(subscriber.watches):
@@ -143,6 +132,7 @@ class _Multiplexer:
             self.remove(subscriber, path)
 
     def readable(self):
+        batch = {}
         try:
             while True:
                 try:
@@ -151,12 +141,15 @@ class _Multiplexer:
                     break
                 if not data:
                     raise OSError('inotify descriptor closed unexpectedly')
-                self._dispatch(data)
+                self._dispatch(data, batch)
         except Exception as exc:
             for subscriber in list(self.subscribers):
                 subscriber.failed(exc)
+            return
+        for subscriber, paths in batch.items():
+            subscriber.changed(paths)
 
-    def _dispatch(self, data):
+    def _dispatch(self, data, batch):
         offset = 0
         while offset + HEADER.size <= len(data):
             descriptor, mask, _, length = HEADER.unpack_from(data, offset)
@@ -164,23 +157,27 @@ class _Multiplexer:
             name = os.fsdecode(raw.split(b'\0')[0])
             offset += HEADER.size + length
             if mask & IN_Q_OVERFLOW:
-                # An overflow loses arbitrary events: wake every subscriber so its owner
-                # performs its ordinary authoritative rescan, including when paths vanished.
+                # None is an unconditional rescan pulse, even for a subscriber with no paths.
                 for subscriber in list(self.subscribers):
-                    subscriber.changed(set(subscriber.watches))
+                    batch[subscriber] = None
                 continue
-            path = self.descriptors.get(descriptor)
-            if path is None:
+            entries = self.descriptors.get(descriptor)
+            if entries is None:
                 continue
-            shared = self.paths.get(path)
-            if shared is None:
-                continue
-            owners = list(shared[2])
-            changed_path = path / name if name else path
             if mask & IN_IGNORED:
-                self._forget(path, descriptor)
-            for subscriber in owners:
-                subscriber.changed({changed_path})
+                for path, entry in list(entries.items()):
+                    for subscriber in entry['subscribers']:
+                        batch.setdefault(subscriber, set())
+                        if batch[subscriber] is not None:
+                            batch[subscriber].add(path)
+                    self._retire_path(path, descriptor, remove_watch=False)
+                continue
+            for path, entry in entries.items():
+                changed_path = path / name if name else path
+                for subscriber in entry['subscribers']:
+                    batch.setdefault(subscriber, set())
+                    if batch[subscriber] is not None:
+                        batch[subscriber].add(changed_path)
 
 
 class LinuxNotify:

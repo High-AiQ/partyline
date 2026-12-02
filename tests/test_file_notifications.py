@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from partyline.file_events import FileEvents
-from partyline.file_notify_linux import LinuxNotify
+from partyline.file_notify_linux import LinuxNotify, MASK
 from partyline.file_watch_paths import normalize, plan
 
 
@@ -38,6 +38,7 @@ class FakeInotify:
         self.init_calls = 0
         self.add_calls = []
         self.remove_calls = []
+        self.descriptors = {}
         self.fd = None
 
     def inotify_init1(self, flags):
@@ -46,11 +47,20 @@ class FakeInotify:
         return self.fd
 
     def inotify_add_watch(self, fd, raw_path, mask):
-        self.add_calls.append((fd, os.fsdecode(raw_path), mask))
-        return 41
+        path = os.fsdecode(raw_path)
+        status = os.stat(path)
+        identity = (status.st_dev, status.st_ino)
+        descriptor = next((wd for wd, watched in self.descriptors.items()
+                           if watched == identity), None)
+        if descriptor is None:
+            descriptor = max(self.descriptors, default=40) + 1
+            self.descriptors[descriptor] = identity
+        self.add_calls.append((fd, path, mask, descriptor))
+        return descriptor
 
     def inotify_rm_watch(self, fd, descriptor):
         self.remove_calls.append((fd, descriptor))
+        self.descriptors.pop(descriptor, None)
         return 0
 
 
@@ -201,7 +211,9 @@ class NativeLinuxTests(unittest.IsolatedAsyncioTestCase):
     async def test_kernel_overflow_wakes_consumer_to_rescan(self):
         async with FileEvents(self.root / 'file', backend=self.backend) as events:
             overflow = struct.pack('iIII', -1, 0x4000, 0, 0)
-            events.watcher.multiplexer._dispatch(overflow)
+            with patch('partyline.file_notify_linux.os.read',
+                       side_effect=[overflow, BlockingIOError]):
+                events.watcher.readable()
             self.assertEqual(events.changes.version, 1)
             await events.wait()
 
@@ -220,19 +232,22 @@ class NativeLinuxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first.watcher.fd, second.watcher.fd)
         self.assertEqual(len(first.watcher.watches), 1)
         self.assertEqual(len(second.watcher.watches), 1)
-        self.assertEqual(len(api.add_calls), 2)
-        self.assertEqual(api.add_calls[0][2], api.add_calls[1][2])
+        self.assertEqual(len(api.add_calls), 1)
+        self.assertEqual(api.add_calls[0][2], MASK)
         shared_path = self.root
         wd = first.watcher.watches[shared_path][0]
-        first.watcher.multiplexer._dispatch(struct.pack('iIII', wd, 0x2, 0, 5) +
-                                           b'file\0')
+        with patch('partyline.file_notify_linux.os.read', side_effect=[
+                struct.pack('iIII', wd, 0x2, 0, 5) + b'file\0', BlockingIOError]):
+            first.watcher.readable()
         self.assertEqual(first.changes.version, 1)
         self.assertEqual(second.changes.version, 0)
 
         await first.__aexit__()
         self.assertEqual(api.remove_calls, [])
-        first.watcher.multiplexer._dispatch(struct.pack('iIII', wd, 0x2, 0, 6) +
-                                            b'other\0')
+        self.assertEqual(len(api.add_calls), 1)  # releasing a peer never re-adds the watch
+        with patch('partyline.file_notify_linux.os.read', side_effect=[
+                struct.pack('iIII', wd, 0x2, 0, 6) + b'other\0', BlockingIOError]):
+            second.watcher.readable()
         self.assertEqual(second.changes.version, 1)
         await second.__aexit__()
         self.assertEqual(api.remove_calls, [(api.fd, wd)])
@@ -249,16 +264,103 @@ class NativeLinuxTests(unittest.IsolatedAsyncioTestCase):
         await first.__aenter__()
         await second.__aenter__()
         overflow = struct.pack('iIII', -1, 0x4000, 0, 0)
-        first.watcher.multiplexer._dispatch(overflow)
+        with patch('partyline.file_notify_linux.os.read',
+                   side_effect=[overflow, BlockingIOError]):
+            first.watcher.readable()
         self.assertEqual(first.changes.version, 1)
         self.assertEqual(second.changes.version, 1)
         wd = first.watcher.watches[self.root][0]
         ignored = struct.pack('iIII', wd, 0x8000, 0, 0)
-        first.watcher.multiplexer._dispatch(ignored)
+        with patch('partyline.file_notify_linux.os.read',
+                   side_effect=[ignored, BlockingIOError]):
+            first.watcher.readable()
         self.assertEqual(first.changes.version, 2)
         self.assertEqual(second.changes.version, 2)
         await first.__aexit__()
         await second.__aexit__()
+
+    async def test_inode_aliases_keep_separate_routes_until_both_release(self):
+        api = FakeInotify()
+        alias = self.root / 'alias'
+        alias.symlink_to(self.root, target_is_directory=True)
+        changed_one, changed_two = Mock(), Mock()
+        first = LinuxNotify(self.loop, changed_one, Mock(), api)
+        second = LinuxNotify(self.loop, changed_two, Mock(), api)
+        first.add(self.root)
+        second.add(alias)
+        descriptor = first.watches[self.root][0]
+        self.assertEqual(second.watches[alias][0], descriptor)
+
+        first.remove(self.root)
+        self.assertEqual(api.remove_calls, [])
+        self.assertNotIn(self.root, first.watches)
+        self.assertIn(alias, second.watches)
+        with patch('partyline.file_notify_linux.os.read', side_effect=[
+                struct.pack('iIII', descriptor, 0x2, 0, 6) + b'child\0',
+                BlockingIOError]):
+            second.readable()
+        changed_one.assert_not_called()
+        changed_two.assert_called_once_with({alias / 'child'})
+
+        await first.close()
+        await second.close()
+        self.assertEqual(api.remove_calls, [(api.fd, descriptor)])
+
+    async def test_replaced_directory_moves_all_subscribers_and_retires_old_inode(self):
+        api = FakeInotify()
+        first = LinuxNotify(self.loop, Mock(), Mock(), api)
+        second = LinuxNotify(self.loop, Mock(), Mock(), api)
+        first.add(self.root)
+        second.add(self.root)
+        old_descriptor = first.watches[self.root][0]
+        moved = self.root.with_name(self.root.name + '-moved')
+        self.root.rename(moved)
+        with self.assertRaises(FileNotFoundError):
+            first.add(self.root)
+        self.assertEqual(second.watches[self.root][0], old_descriptor)
+        self.root.mkdir()
+
+        first.add(self.root)
+        new_descriptor = first.watches[self.root][0]
+        self.assertNotEqual(new_descriptor, old_descriptor)
+        self.assertEqual(second.watches[self.root][0], new_descriptor)
+        self.assertIn((api.fd, old_descriptor), api.remove_calls)
+
+        await first.close()
+        self.assertNotIn((api.fd, new_descriptor), api.remove_calls)
+        await second.close()
+        self.assertIn((api.fd, new_descriptor), api.remove_calls)
+
+    async def test_events_in_one_read_drain_are_batched_per_subscriber(self):
+        api = FakeInotify()
+        changed = Mock()
+        watcher = LinuxNotify(self.loop, changed, Mock(), api)
+        watcher.add(self.root)
+        descriptor = watcher.watches[self.root][0]
+        events = (struct.pack('iIII', descriptor, 0x2, 0, 6) + b'first\0' +
+                  struct.pack('iIII', descriptor, 0x2, 0, 7) + b'second\0')
+        with patch('partyline.file_notify_linux.os.read',
+                   side_effect=[events, BlockingIOError]):
+            watcher.readable()
+        changed.assert_called_once_with({self.root / 'first', self.root / 'second'})
+        await watcher.close()
+
+    async def test_overflow_is_unconditional_even_without_registered_paths(self):
+        api = FakeInotify()
+
+        def backend(loop, changed, failed):
+            return LinuxNotify(self.loop, changed, failed, api)
+
+        async with FileEvents(self.root / 'file', backend=backend) as events:
+            watcher = events.watcher
+            watcher.retain(set())
+            self.assertEqual(watcher.watches, {})
+            overflow = struct.pack('iIII', -1, 0x4000, 0, 0)
+            with patch('partyline.file_notify_linux.os.read',
+                       side_effect=[overflow, BlockingIOError]):
+                watcher.readable()
+            self.assertEqual(events.changes.version, 1)
+            self.assertEqual(set(watcher.watches), {self.root})
 
 
 class PlanningTests(unittest.IsolatedAsyncioTestCase):
