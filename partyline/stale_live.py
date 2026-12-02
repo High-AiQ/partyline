@@ -12,6 +12,8 @@ import logging
 
 from fastapi import HTTPException
 
+from .adapters.process_shutdown import process_group_alive
+
 LIVE = ("starting", "running")
 STOP_TIMEOUT = 2.5
 logger = logging.getLogger(__name__)
@@ -23,38 +25,47 @@ def row_still_live(runtime, att_id: str, owner: str | None) -> bool:
     return row is not None and row["runtime_owner"] == owner and row["status"] in LIVE
 
 
-def _gone(adapter) -> bool:
-    """Confirmed gone: the adapter says so itself. No ``alive`` means unconfirmed."""
-    alive = getattr(adapter, "alive", None)
-    return alive is not None and not alive()
+def _group_alive(adapter, pid) -> bool:
+    return pid is not None and process_group_alive(pid)
 
 
 async def clear_stale_live(runtime, att: dict, source: str) -> None:
-    """Stop and drop a lingering adapter whose row is not live; raise if it will not stop."""
+    """Drop a lingering adapter whose row is not live; raise if its process may still run.
+
+    A leader that is still running is ours, so it is stopped by the ordinary stop. A
+    leader that already exited is never signalled: its group id may have been reused.
+    Either way the entry stays, with an actionable error, while the group still exists.
+    """
     att_id = att["id"]
     adapter = runtime.live.get(att_id)
     if adapter is None or att["status"] in LIVE:
         return
     pid = getattr(getattr(adapter, "proc", None), "pid", None)
-    logger.warning("stale live adapter attachment=%s row=%s pid=%s source=%s",
-                   att_id, att["status"], pid, source)
-    try:
-        from .attachment_stop_audit import direct_stop
-        from .orchestrator_revive import ordered_detach
-        from .tmp_owners import record
+    alive = getattr(adapter, "alive", None)
+    leader_running = alive is None or alive()
+    logger.warning("stale live adapter attachment=%s row=%s pid=%s leader_running=%s source=%s",
+                   att_id, att["status"], pid, leader_running, source)
+    if leader_running:
+        try:
+            from .attachment_stop_audit import direct_stop
+            from .orchestrator_revive import ordered_detach
+            from .tmp_owners import record
 
-        await asyncio.to_thread(record, att_id, adapter)
-        direct_stop(att_id, source)
-        with ordered_detach(runtime, att_id):
-            await asyncio.wait_for(adapter.stop(), STOP_TIMEOUT)
-    except Exception:
-        logger.exception("stopping stale adapter %s failed", att_id)
-    if not _gone(adapter) and getattr(adapter, "alive", None) is not None:
-        where = f" (pid {pid})" if pid else ""
+            await asyncio.to_thread(record, att_id, adapter)
+            direct_stop(att_id, source)
+            with ordered_detach(runtime, att_id):
+                await asyncio.wait_for(adapter.stop(), STOP_TIMEOUT)
+        except Exception as exc:
+            logger.exception("stopping stale adapter %s failed", att_id)
+            if alive is None:
+                raise HTTPException(409, f"@{att['name']} is marked {att['status']} but its "
+                                    "leftover process would not stop; restart Partyline to clear it") from exc
+    if (alive is not None and alive()) or _group_alive(adapter, pid):
+        where = f"group {pid}" if pid else "process"
         raise HTTPException(
             409,
-            f"@{att['name']} is marked {att['status']} but its process{where} is still running "
-            "and would not stop; end that process by hand, then try again",
+            f"@{att['name']} is marked {att['status']} but its {where} still has running "
+            "processes that Partyline cannot stop; end them by hand, then try again",
         )
     if runtime.live.get(att_id) is adapter:
         runtime.live.pop(att_id, None)

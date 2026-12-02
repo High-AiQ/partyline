@@ -65,6 +65,10 @@ class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
                      return_value=Host(cpus=8, ram_bytes=8 * GIB))
         host.start()
         self.addCleanup(host.stop)
+        self.group_alive = False  # fake group liveness: no test signals a real group
+        group = patch("partyline.stale_live.process_group_alive", side_effect=lambda _pid: self.group_alive)
+        group.start()
+        self.addCleanup(group.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.db = Db(f"{self.directory.name}/partyline.db")
@@ -93,7 +97,7 @@ class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
     async def test_restart_replaces_a_dead_leftover_instead_of_refusing(self):
         leftover = self.stale(alive=False)
         result = await resume_adapter("emit", None, **self.arguments())
-        self.assertEqual(leftover.stopped, 1)
+        self.assertEqual(leftover.stopped, 0)  # a dead leader's group id may be reused: no signal
         self.assertIs(self.runtime.live["emit"], result.adapter)
         self.assertEqual(self.db.get_attachment("emit")["status"], "running")
 
@@ -108,8 +112,25 @@ class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as caught:
             await resume_adapter("emit", None, **self.arguments())
         self.assertEqual(caught.exception.status_code, 409)
-        self.assertIn("pid 4242", caught.exception.detail)
-        self.assertIn("end that process by hand", caught.exception.detail)
+        self.assertIn("group 4242", caught.exception.detail)
+        self.assertIn("end them by hand", caught.exception.detail)
+        self.assertIs(self.runtime.live["emit"], leftover)
+
+    async def test_restart_keeps_the_entry_when_children_outlive_the_leader(self):
+        leftover = self.stale(alive=False)
+        self.group_alive = True
+        with self.assertRaises(HTTPException) as caught:
+            await resume_adapter("emit", None, **self.arguments())
+        self.assertIn("group 4242", caught.exception.detail)
+        self.assertEqual(leftover.stopped, 0)  # never signal a group that may not be ours
+        self.assertIs(self.runtime.live["emit"], leftover)
+
+    async def test_restart_keeps_the_entry_when_stop_leaves_the_group_running(self):
+        leftover = self.stale(alive=True)
+        self.group_alive = True
+        with self.assertRaises(HTTPException):
+            await resume_adapter("emit", None, **self.arguments())
+        self.assertEqual(leftover.stopped, 1)
         self.assertIs(self.runtime.live["emit"], leftover)
 
     async def test_a_live_row_with_a_live_adapter_is_still_refused(self):
@@ -126,15 +147,21 @@ class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
     async def test_detach_clears_the_leftover_of_an_exited_row(self):
         leftover = self.stale(alive=False)
         self.assertEqual(await detach_attachment(self.runtime, "emit", survivors=False), {"ok": True})
-        self.assertEqual(leftover.stopped, 1)
+        self.assertEqual(leftover.stopped, 0)
         self.assertNotIn("emit", self.runtime.live)
         self.assertEqual(self.db.get_attachment("emit")["status"], "detached")
+
+    async def test_detach_stops_a_running_leftover_of_an_exited_row(self):
+        leftover = self.stale(alive=True)
+        await detach_attachment(self.runtime, "emit", survivors=False)
+        self.assertEqual(leftover.stopped, 1)
+        self.assertNotIn("emit", self.runtime.live)
 
     async def test_detach_reports_a_leftover_that_will_not_stop(self):
         self.stale(alive=True, stops=False)
         with self.assertRaises(HTTPException) as caught:
             await detach_attachment(self.runtime, "emit", survivors=False)
-        self.assertIn("still running", caught.exception.detail)
+        self.assertIn("by hand", caught.exception.detail)
         self.assertIn("emit", self.runtime.live)
 
     async def test_a_process_that_exits_during_resume_is_not_left_in_live(self):
