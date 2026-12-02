@@ -1,7 +1,6 @@
 """Authenticated stream of MCP tool-list revisions, pushed as they change."""
 
 import asyncio
-import hashlib
 import json
 
 from fastapi import APIRouter, HTTPException, Request
@@ -12,19 +11,25 @@ from .orchestrator_handles import capabilities_for
 from .screen_capabilities import for_request
 
 
-def _fingerprint(state):
-    """The capability response excluding its invalidation token."""
-    value = {key: item for key, item in state.items() if key != "capability_version"}
-    packed = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(packed.encode()).digest()
-
-
 def _capability_snapshot(runtime, request):
-    """Read both liveness and capabilities off the event loop."""
-    current = runtime.db.get_attachment(request.state.principal.attachment_id)
+    """Read liveness and all canonical target capabilities off the event loop."""
+    principal = request.state.principal
+    versions = runtime.capability_versions
+    versions._remember_attachment(principal.attachment_id)
+    current = runtime.db.get_attachment(principal.attachment_id)
     if current is None or current["status"] not in ("starting", "running"):
         return None
-    return for_request(runtime, runtime.db, request, None, capabilities_for)
+    while True:
+        generation = versions.generation(principal.attachment_id)
+        targets = [row["id"] for row in runtime.db._exec(
+            "SELECT id FROM conversations ORDER BY id").fetchall()]
+        states = {}
+        for target in targets:
+            state = for_request(runtime, runtime.db, request, target, capabilities_for,
+                                observe=False, remember=False)
+            states[target] = versions._state_fingerprint(state)
+        if generation == versions.generation(principal.attachment_id):
+            return states, generation
 
 
 def router_for(runtime):
@@ -40,17 +45,19 @@ def router_for(runtime):
         versions = runtime.capability_versions
 
         async def lines():
-            last_fingerprint = None
+            first = True
             async for _version in versions.changes(principal.attachment_id):
-                state = await asyncio.to_thread(_capability_snapshot, runtime, request)
-                if state is None:
+                snapshot = await asyncio.to_thread(_capability_snapshot, runtime, request)
+                if snapshot is None:
                     return  # its credential died with it; the bridge's next request gets the 401
-                fingerprint = _fingerprint(state)
-                if last_fingerprint is None or fingerprint != last_fingerprint:
-                    last_fingerprint = fingerprint
-                    # Use the stable revision paired with this state. A later write during
-                    # computation is observed by for_request or by the next stream wake.
-                    yield json.dumps({"version": state["capability_version"]}) + "\n"
+                states, generation = snapshot
+                version, changed = versions.observe_snapshot(
+                    principal.attachment_id, states, generation)
+                if version is None:
+                    continue  # a later bump is already queued by the generation check
+                if first or changed:
+                    yield json.dumps({"version": version}) + "\n"
+                first = False
 
         return StreamingResponse(lines(), media_type="application/x-ndjson",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

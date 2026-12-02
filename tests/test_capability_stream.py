@@ -65,6 +65,28 @@ class CapabilityVersionsTests(unittest.IsolatedAsyncioTestCase):
             await waiting
         self.assertEqual(versions._waiters, {})
 
+    async def test_waking_a_waiter_never_reads_the_database_on_its_event_loop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Db(f"{directory}/waiter.db")
+            db.create_conversation("line", "Line")
+            db.add_attachment("att", "line", "worker", "fake", ["fake"], directory, "owner")
+            versions = CapabilityVersions(db)
+            loop_thread = threading.get_ident()
+            get_attachment = db.get_attachment
+
+            def off_loop(attachment_id):
+                if threading.get_ident() == loop_thread:
+                    raise AssertionError("SQLite read ran on the event loop")
+                return get_attachment(attachment_id)
+
+            db.get_attachment = off_loop
+            since = versions.generation("att")
+            waiting = asyncio.create_task(versions.wait_for_change("att", since))
+            await asyncio.sleep(0)
+            versions.bump_all()
+            self.assertNotEqual(await waiting, since)
+            db.close()
+
 
 class StreamFollowerTests(unittest.TestCase):
     """The bridge's side: apply pushed revisions, reconnect only after a break."""
@@ -344,6 +366,9 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         self.db.add_attachment("captain", "alpha", "captain", "fake", ["fake"],
                                self.directory.name, "owner")
         self.db._exec("UPDATE attachments SET is_lead=1 WHERE id='captain'")
+        self.db.add_attachment("root-captain", "root", "root-captain", "fake", ["fake"],
+                               self.directory.name, "owner")
+        self.db._exec("UPDATE attachments SET is_lead=1 WHERE id='root-captain'")
         self.db.add_attachment("observer", "alpha", "observer", "fake", ["fake"],
                                self.directory.name, "owner", successor=True)
         self.db.add_attachment("unrelated", "beta", "unrelated", "fake", ["fake"],
@@ -360,7 +385,8 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         from partyline.auth_guard import Principal
         request = SimpleNamespace(state=SimpleNamespace(principal=Principal(
             kind="machine", name=attachment_id, conv_id=line,
-            attachment_id=attachment_id, is_lead=attachment_id == "captain")))
+            attachment_id=attachment_id,
+            is_lead=attachment_id in {"captain", "root-captain"})))
         response = await self._endpoint(request)
         iterator = response.body_iterator
         first = await anext(iterator)
@@ -442,6 +468,54 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(waiting.done())  # the endpoint response does not include filesystem grants
         waiting.cancel()
         await asyncio.gather(waiting, return_exceptions=True)
+
+    async def test_target_line_permission_change_reaches_home_stream(self):
+        from partyline.auth_guard import Principal
+        from partyline.orchestrator_handles import capabilities_for
+        from partyline.screen_capabilities import for_request
+        request = SimpleNamespace(state=SimpleNamespace(principal=Principal(
+            kind="machine", name="root-captain", conv_id="root",
+            attachment_id="root-captain", is_lead=True)))
+        before = for_request(self.runtime, self.db, request, "beta", capabilities_for)
+        self.assertNotIn("read", before["actions"])
+        await self.open_stream("root-captain", "root")
+        waiting = asyncio.create_task(anext(self.streams["root-captain"]))
+
+        self.db._exec("UPDATE conversations SET parent_id='root' WHERE id='beta'")
+
+        pushed = json.loads(await waiting)
+        after = for_request(self.runtime, self.db, request, "beta", capabilities_for)
+        self.assertIn("read", after["actions"])
+        self.assertEqual(after["capability_version"], pushed["version"])
+
+    async def test_noop_bump_between_push_and_fetch_keeps_the_pushed_token(self):
+        from partyline.auth_guard import Principal
+        from partyline.orchestrator_handles import capabilities_for
+        from partyline.screen_capabilities import for_request
+        first = await self.open_stream("captain", "alpha")
+        waiting = asyncio.create_task(anext(self.streams["captain"]))
+        self.db.add_attachment("worker", "alpha", "worker", "fake", ["fake"],
+                               self.directory.name, "owner")
+        pushed = json.loads(await waiting)["version"]
+        self.assertNotEqual(pushed, first)
+
+        self.versions.bump_all()  # a second SQL invalidation with no capability change
+        request = SimpleNamespace(state=SimpleNamespace(principal=Principal(
+            kind="machine", name="captain", conv_id="alpha",
+            attachment_id="captain", is_lead=True)))
+        fetched = await asyncio.to_thread(
+            for_request, self.runtime, self.db, request, None, capabilities_for)
+        self.assertEqual(fetched["capability_version"], pushed)
+        target_state = await asyncio.to_thread(
+            for_request, self.runtime, self.db, request, "beta", capabilities_for)
+        requests = []
+        client = PartylineClient.__new__(PartylineClient)
+        client.connection = {"conversation_id": "alpha"}
+        client.watch_version = lambda: target_state["capability_version"]
+        client.request = lambda method, path: requests.append(path) or target_state
+        for _ in range(4):
+            client.capabilities("beta")
+        self.assertEqual(len(requests), 1)
 
 
 if __name__ == "__main__":

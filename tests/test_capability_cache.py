@@ -227,7 +227,9 @@ class RevisionTests(unittest.TestCase):
 class LineScopedBumpTests(WindowGrantFixture, unittest.IsolatedAsyncioTestCase):
     def revisions(self):
         versions = self.runtime.capability_versions
-        return {ident: versions.current(ident) for ident in ("a", "peer", "b")}
+        for ident in ("a", "peer", "b"):
+            versions._remember_attachment(ident)
+        return {ident: versions.generation(ident) for ident in ("a", "peer", "b")}
 
     def active_share(self, conv_id):
         share = ShareBuffer("share-" + conv_id, conv_id, self.device["id"], self.owner["id"], "person",
@@ -253,9 +255,10 @@ class LineScopedBumpTests(WindowGrantFixture, unittest.IsolatedAsyncioTestCase):
     async def test_attachment_insert_scopes_to_its_line_and_ancestor_lines(self):
         self.db._exec("UPDATE conversations SET parent_id='paired' WHERE id='alpha'")
         self.db.add_attachment("parent", "paired", "parent", "raw", ["shell"], "/tmp", "activation-parent")
-        before = {**self.revisions(), "parent": self.runtime.capability_versions.current("parent")}
+        self.runtime.capability_versions._remember_attachment("parent")
+        before = {**self.revisions(), "parent": self.runtime.capability_versions.generation("parent")}
         self.db.add_attachment("new", "alpha", "new", "raw", ["shell"], "/tmp", "activation-new")
-        after = {**self.revisions(), "parent": self.runtime.capability_versions.current("parent")}
+        after = {**self.revisions(), "parent": self.runtime.capability_versions.generation("parent")}
         self.assertNotEqual(after["a"], before["a"])
         self.assertNotEqual(after["peer"], before["peer"])
         self.assertNotEqual(after["parent"], before["parent"])
@@ -278,6 +281,16 @@ class LineScopedBumpTests(WindowGrantFixture, unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(after["a"], before["a"])
         self.assertNotEqual(after["peer"], before["peer"])
         self.assertEqual(after["b"], before["b"])
+
+    async def test_or_scoped_attachment_update_bumps_every_affected_attachment(self):
+        versions = self.runtime.capability_versions
+        versions._remember_attachment("a")
+        versions._remember_attachment("b")
+        before = {ident: versions.generation(ident) for ident in ("a", "b")}
+        self.db._exec("UPDATE attachments SET is_lead=1 WHERE id='a' OR id='b'")
+        after = {ident: versions.generation(ident) for ident in ("a", "b")}
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["b"], before["b"])
 
     async def test_the_share_is_gone_before_its_revision_is_published(self):
         from unittest.mock import patch
