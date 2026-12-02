@@ -26,15 +26,18 @@ def row_still_live(runtime, att_id: str, owner: str | None) -> bool:
 
 
 def _group_alive(adapter, pid) -> bool:
-    return pid is not None and process_group_alive(pid)
+    """POSIX only: a native Windows console has no process group to ask."""
+    return (pid is not None and getattr(adapter, "_windows", None) is None
+            and process_group_alive(pid))
 
 
 async def clear_stale_live(runtime, att: dict, source: str) -> None:
-    """Drop a lingering adapter whose row is not live; raise if its process may still run.
+    """Drop a lingering adapter whose row is not live; raise if its process still runs.
 
-    A leader that is still running is ours, so it is stopped by the ordinary stop. A
-    leader that already exited is never signalled: its group id may have been reused.
-    Either way the entry stays, with an actionable error, while the group still exists.
+    Only a leader that is still running when stop is about to be sent is ours to stop.
+    A leader that already exited is never signalled (its group id may belong to someone
+    else now); its own memory scope, named for this activation alone, is released for
+    stragglers. After a stop we sent, a surviving leader or group keeps the entry.
     """
     att_id = att["id"]
     adapter = runtime.live.get(att_id)
@@ -42,16 +45,20 @@ async def clear_stale_live(runtime, att: dict, source: str) -> None:
         return
     pid = getattr(getattr(adapter, "proc", None), "pid", None)
     alive = getattr(adapter, "alive", None)
-    leader_running = alive is None or alive()
-    logger.warning("stale live adapter attachment=%s row=%s pid=%s leader_running=%s source=%s",
-                   att_id, att["status"], pid, leader_running, source)
-    if leader_running:
-        try:
-            from .attachment_stop_audit import direct_stop
-            from .orchestrator_revive import ordered_detach
-            from .tmp_owners import record
+    logger.warning("stale live adapter attachment=%s row=%s pid=%s source=%s",
+                   att_id, att["status"], pid, source)
+    from .attachment_stop_audit import direct_stop
+    from .orchestrator_revive import ordered_detach
+    from .tmp_owners import record
 
-            await asyncio.to_thread(record, att_id, adapter)
+    try:
+        await asyncio.to_thread(record, att_id, adapter)  # any await first: liveness is read last
+    except Exception:
+        logger.exception("recording temp ownership of stale adapter %s failed", att_id)
+    stopped = False
+    if alive is None or alive():  # no await until stop() has sent its first signal
+        stopped = True
+        try:
             direct_stop(att_id, source)
             with ordered_detach(runtime, att_id):
                 await asyncio.wait_for(adapter.stop(), STOP_TIMEOUT)
@@ -60,12 +67,15 @@ async def clear_stale_live(runtime, att: dict, source: str) -> None:
             if alive is None:
                 raise HTTPException(409, f"@{att['name']} is marked {att['status']} but its "
                                     "leftover process would not stop; restart Partyline to clear it") from exc
-    if (alive is not None and alive()) or _group_alive(adapter, pid):
-        where = f"group {pid}" if pid else "process"
+    else:
+        from .process_exit import release_scope
+        await asyncio.to_thread(release_scope, getattr(adapter, "memory_scope", None))
+    if stopped and ((alive is not None and alive()) or _group_alive(adapter, pid)):
         raise HTTPException(
             409,
-            f"@{att['name']} is marked {att['status']} but its {where} still has running "
-            "processes that Partyline cannot stop; end them by hand, then try again",
+            f"@{att['name']} is marked {att['status']} but its process"
+            f"{f' (pid {pid})' if pid else ''} is still running and would not stop; "
+            "end it by hand, then try again",
         )
     if runtime.live.get(att_id) is adapter:
         runtime.live.pop(att_id, None)

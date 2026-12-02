@@ -112,18 +112,45 @@ class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as caught:
             await resume_adapter("emit", None, **self.arguments())
         self.assertEqual(caught.exception.status_code, 409)
-        self.assertIn("group 4242", caught.exception.detail)
-        self.assertIn("end them by hand", caught.exception.detail)
+        self.assertIn("pid 4242", caught.exception.detail)
+        self.assertIn("end it by hand", caught.exception.detail)
         self.assertIs(self.runtime.live["emit"], leftover)
 
-    async def test_restart_keeps_the_entry_when_children_outlive_the_leader(self):
+    async def test_a_dead_leader_is_never_signalled_even_if_its_group_id_exists(self):
         leftover = self.stale(alive=False)
-        self.group_alive = True
-        with self.assertRaises(HTTPException) as caught:
+        leftover.memory_scope = "partyline-process-" + "a" * 32 + ".scope"
+        self.group_alive = True  # a reused group id: not evidence that it is ours
+        with patch("partyline.process_exit.release_scope") as release:
             await resume_adapter("emit", None, **self.arguments())
-        self.assertIn("group 4242", caught.exception.detail)
-        self.assertEqual(leftover.stopped, 0)  # never signal a group that may not be ours
-        self.assertIs(self.runtime.live["emit"], leftover)
+        release.assert_called_once_with(leftover.memory_scope)
+        self.assertEqual(leftover.stopped, 0)
+        self.assertIsNot(self.runtime.live["emit"], leftover)
+
+    async def test_a_leader_that_exits_while_ownership_is_recorded_gets_no_signal(self):
+        leftover = self.stale(alive=True)
+
+        def exits_while_recording(*_args):
+            leftover._alive = False
+
+        with patch("partyline.tmp_owners.record", side_effect=exits_while_recording):
+            await resume_adapter("emit", None, **self.arguments())
+        self.assertEqual(leftover.stopped, 0)
+
+    async def test_a_closed_windows_job_needs_no_process_group(self):
+        leftover = self.stale(alive=False)
+        leftover._windows = SimpleNamespace()
+        with patch("partyline.stale_live.process_group_alive", side_effect=AttributeError("killpg")) as group:
+            await resume_adapter("emit", None, **self.arguments())
+        group.assert_not_called()
+        self.assertEqual(leftover.stopped, 0)
+
+    async def test_a_running_windows_console_is_stopped_by_its_own_close(self):
+        leftover = self.stale(alive=True)
+        leftover._windows = SimpleNamespace()
+        with patch("partyline.stale_live.process_group_alive", side_effect=AttributeError("killpg")) as group:
+            await resume_adapter("emit", None, **self.arguments())
+        group.assert_not_called()
+        self.assertEqual(leftover.stopped, 1)
 
     async def test_restart_keeps_the_entry_when_stop_leaves_the_group_running(self):
         leftover = self.stale(alive=True)
