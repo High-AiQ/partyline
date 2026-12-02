@@ -69,6 +69,10 @@ async def start_attachment(att, *, runtime, presence, make_adapter, hook_url,
 
         mark_pending(runtime, ident)
         await adapter.start()
+        if runtime.live.get(ident) is not adapter:  # it exited while starting: do not re-register it
+            runtime.first_hello_pending.discard(ident)
+            return attach_memory_usage(
+                await attachment_response(runtime.db.get_attachment(ident)), None)
         runtime.live[ident] = presence.watch(
             adapter, conv_id, ident, adapter_completion(att["adapter"]),
             *runtime.held_wake_hooks(conv_id, ident, att["name"]),

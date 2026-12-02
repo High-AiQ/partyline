@@ -1,0 +1,160 @@
+"""A row that says exited can always be restarted and detached, whatever memory still holds."""
+
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from fastapi import HTTPException
+
+from partyline.attachment_resume import resume_adapter
+from partyline.attachment_start import start_attachment
+from partyline.db import Db
+from partyline.line_process_routes import detach_attachment
+from partyline.resource_budget import GIB, Host
+from partyline.runtime import ChatRuntime
+from tests.test_server import FakeAdapter
+
+WIRING = ("bind_role_delivery", "bind_connection_hint", "provision_connection")
+
+
+class Leftover:
+    """An earlier activation's adapter: fake liveness, a stop that may fail."""
+
+    def __init__(self, owner, *, alive=True, stops=True):
+        self.att = {"runtime_owner": owner}
+        self.proc = SimpleNamespace(pid=4242)
+        self._alive, self.stops, self.stopped = alive, stops, 0
+
+    def alive(self):
+        return self._alive
+
+    async def stop(self):
+        self.stopped += 1
+        if not self.stops:
+            raise RuntimeError("will not stop")
+        self._alive = False
+
+
+class Presence:
+    def watch(self, adapter, *_args):
+        return adapter
+
+    def posting(self, *_args):
+        return lambda *_body: None
+
+    def statusing(self, _conv, _att, callback, name=""):
+        return callback
+
+
+class Exiting(FakeAdapter):
+    """A short-lived emitter that is gone before start() returns."""
+
+    async def start(self):
+        await self.on_status("running")
+        await self.on_status("exited")
+
+
+class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        for name in WIRING:
+            patcher = patch(f"partyline.attachment_wiring.{name}")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        host = patch("partyline.resource_budget.host_resources",
+                     return_value=Host(cpus=8, ram_bytes=8 * GIB))
+        host.start()
+        self.addCleanup(host.stop)
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.db = Db(f"{self.directory.name}/partyline.db")
+        self.addCleanup(self.db.close)
+        self.runtime = ChatRuntime(self.db)
+        self.db.create_conversation("line", "Line")
+        self.db.add_attachment("emit", "line", "idle-check", "raw", ["sh"], self.directory.name,
+                               "old-owner")
+        self.db.set_attachment_status("emit", "exited", "old-owner")
+        self.adapter_class = FakeAdapter
+
+    def make(self, _adapter, att, _post, status, **_kwargs):
+        return self.adapter_class(att=att, on_status=status)
+
+    def arguments(self):
+        emitter = {"raw": {"capabilities": {"listens": False, "resume": False}}}
+        return dict(runtime=self.runtime, adapter_metadata=emitter, make_adapter=self.make,
+                    presence=Presence(), hook_url=lambda *_args: "hook")
+
+    def stale(self, **kwargs):
+        # The row's owner is not the leftover's: the exit callback could never match it.
+        leftover = Leftover("another-owner", **kwargs)
+        self.runtime.live["emit"] = leftover
+        return leftover
+
+    async def test_restart_replaces_a_dead_leftover_instead_of_refusing(self):
+        leftover = self.stale(alive=False)
+        result = await resume_adapter("emit", None, **self.arguments())
+        self.assertEqual(leftover.stopped, 1)
+        self.assertIs(self.runtime.live["emit"], result.adapter)
+        self.assertEqual(self.db.get_attachment("emit")["status"], "running")
+
+    async def test_restart_stops_a_still_running_leftover_by_its_own_stop(self):
+        leftover = self.stale(alive=True)
+        await resume_adapter("emit", None, **self.arguments())
+        self.assertEqual(leftover.stopped, 1)
+        self.assertIsNot(self.runtime.live["emit"], leftover)
+
+    async def test_restart_names_the_pid_when_the_leftover_will_not_stop(self):
+        leftover = self.stale(alive=True, stops=False)
+        with self.assertRaises(HTTPException) as caught:
+            await resume_adapter("emit", None, **self.arguments())
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertIn("pid 4242", caught.exception.detail)
+        self.assertIn("end that process by hand", caught.exception.detail)
+        self.assertIs(self.runtime.live["emit"], leftover)
+
+    async def test_a_live_row_with_a_live_adapter_is_still_refused(self):
+        self.db.set_attachment_status("emit", "running", "old-owner")
+        leftover = Leftover("old-owner")
+        self.runtime.live["emit"] = leftover
+        with self.assertRaises(HTTPException) as caught:
+            await resume_adapter("emit", None, **self.arguments())
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertIn("is already live; nothing to resume", caught.exception.detail)
+        self.assertEqual(leftover.stopped, 0)
+        self.assertIs(self.runtime.live["emit"], leftover)
+
+    async def test_detach_clears_the_leftover_of_an_exited_row(self):
+        leftover = self.stale(alive=False)
+        self.assertEqual(await detach_attachment(self.runtime, "emit", survivors=False), {"ok": True})
+        self.assertEqual(leftover.stopped, 1)
+        self.assertNotIn("emit", self.runtime.live)
+        self.assertEqual(self.db.get_attachment("emit")["status"], "detached")
+
+    async def test_detach_reports_a_leftover_that_will_not_stop(self):
+        self.stale(alive=True, stops=False)
+        with self.assertRaises(HTTPException) as caught:
+            await detach_attachment(self.runtime, "emit", survivors=False)
+        self.assertIn("still running", caught.exception.detail)
+        self.assertIn("emit", self.runtime.live)
+
+    async def test_a_process_that_exits_during_resume_is_not_left_in_live(self):
+        self.adapter_class = Exiting
+        await resume_adapter("emit", None, **self.arguments())
+        self.assertNotIn("emit", self.runtime.live)
+        self.assertEqual(self.db.get_attachment("emit")["status"], "exited")
+        await resume_adapter("emit", None, **self.arguments())  # restartable, not "already live"
+
+    async def test_a_process_that_exits_during_first_start_is_not_left_in_live(self):
+        self.adapter_class = Exiting
+        self.db.set_attachment_status("emit", "starting", "old-owner")
+        att = self.db.get_attachment("emit")
+        with patch("partyline.attachment_start.prepare_attachment"), \
+             patch("partyline.attachment_start.attachment_response", new=AsyncMock(return_value={})), \
+             patch("partyline.attachment_start.attach_memory_usage", side_effect=lambda r, _u: r), \
+             patch("partyline.context_epoch.start_fresh_context"), \
+             patch("partyline.screen_workflow_skills.prepare_attachment", new=AsyncMock()):
+            await start_attachment(att, runtime=self.runtime, presence=Presence(),
+                                   make_adapter=self.make, hook_url=lambda *_args: "hook")
+        self.assertNotIn("emit", self.runtime.live)
+        self.assertEqual(self.db.get_attachment("emit")["status"], "exited")
+        await detach_attachment(self.runtime, "emit", survivors=False)
