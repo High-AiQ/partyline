@@ -22,6 +22,7 @@ from .fence import FenceUnavailable
 from .hierarchy import tree_live_name_conflict
 from .reattach import ResumedAttachment
 from .resume_folder import ensure_resume_folder
+from .stale_live import clear_stale_live, row_still_live
 from .restart_capabilities import adapter_can_restart, adapter_can_resume, resume_needs_session
 from .transcript_delivery import TranscriptDeliveryRecord
 from .resource_budget import cap_bytes, claim_resume, format_limit, settings
@@ -185,6 +186,8 @@ async def _resume_adapter_locked(
         raise HTTPException(404)
     ensure_handover_detached(runtime.db, att_id)
     conv = runtime.db.get_conversation(att["conv_id"])
+    if att["status"] not in ("starting", "running") and att_id in runtime.live:
+        await clear_stale_live(runtime, att, "attachment.resume")  # a leftover of an exited row
     if att["status"] in ("starting", "running") or att_id in runtime.live:
         raise HTTPException(409, already_live_detail(runtime, att))
     capabilities = adapter_metadata.get(att["adapter"], {})
@@ -266,6 +269,8 @@ async def _resume_adapter_locked(
         logger.exception("resume of %s failed", att_id)
         await runtime.db.set_attachment_status_async(att_id, "exited", runtime_owner)
         raise HTTPException(500, f"failed to resume: {exc}") from exc
+    if not row_still_live(runtime, att_id, runtime_owner):
+        return ResumedAttachment(adapter, startup_staged)  # it already exited; never re-register it
     runtime.live[att_id] = presence.watch(
         adapter, att["conv_id"], att_id, adapter_completion(att["adapter"]),
         *runtime.held_wake_hooks(att["conv_id"], att_id, att["name"]),

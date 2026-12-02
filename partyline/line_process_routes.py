@@ -19,6 +19,7 @@ from .resource_leases import release_attachment_leases
 from .attachment_tmp import reap_tmp_dir
 from .attachment_stop_audit import actor, direct_stop
 from .self_detach import asked_self_detach as asked_self_detach, own
+from .stale_live import adapter_for_detach
 
 LIVE = ("starting", "running")
 DETACH_STOP_TIMEOUT = 2.5
@@ -87,7 +88,7 @@ async def detach_attachment(runtime, att_id: str, *, survivors: bool = True, hin
         att = runtime.db.get_attachment(att_id)
         if not att:
             raise HTTPException(404)
-        adapter = runtime.live.get(att_id)
+        adapter = await adapter_for_detach(runtime, att, source)
         if adapter is None and att["status"] in LIVE:
             # A stop that popped its adapter may not have written the row yet.
             def settled():

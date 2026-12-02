@@ -13,6 +13,7 @@ import threading
 from urllib.parse import quote, urlsplit
 
 from ..agent_client import load_connection
+from .target_capability_cache import TargetCapabilityCache, parse_stream_update
 
 MAX_RESPONSE = 2 * 1024 * 1024
 MAX_UPLOAD = 20 * 1024 * 1024
@@ -34,6 +35,7 @@ class PartylineClient:
         self._active_lock = threading.Lock()
         self._active_connections = set()
         self._interrupted = False
+        self._target_cache = TargetCapabilityCache()
 
     @property
     def home(self) -> str:
@@ -50,26 +52,37 @@ class PartylineClient:
         except (UnicodeError, ValueError) as exc:
             raise ApiError("Partyline returned an invalid JSON response") from exc
 
-    # Set by the MCP server: the revision its pushed stream vouches for, or None when it cannot.
+    # Set by the MCP server: revisions and live-stream state for the MCP capability cache.
     watch_version = None
+    watch_live = None
+    watch_epoch = None
+
+    def set_capability_epoch(self, epoch):
+        self.__dict__.setdefault("_target_cache", TargetCapabilityCache()).set_epoch(epoch)
 
     def capabilities(self, conv_id: str | None = None) -> dict:
-        """Capabilities as the server states them; another line's are kept for one revision."""
-        version = self.watch_version() if conv_id and self.watch_version else None
-        kept = self.__dict__.setdefault("_line_states", {})
-        if version is not None and (hit := kept.get(conv_id)) and hit[0] == version:
-            return dict(hit[1])
+        """Capabilities as the server states them; target reads are cached per target revision."""
+        version = self.watch_version(conv_id) if conv_id and self.watch_version else None
+        live = bool(self.watch_live and self.watch_live())
+        epoch = self.watch_epoch() if live and self.watch_epoch else ("legacy" if live else None)
+        cache = self.__dict__.setdefault("_target_cache", TargetCapabilityCache())
+        if epoch is not None:
+            cache.set_epoch(epoch)
+        if conv_id and (hit := cache.get(conv_id, epoch, version, live)) is not None:
+            return hit
         path = "/api/capabilities"
         if conv_id:
             path += "?conv_id=" + quote(conv_id, safe="")
         result = self.request("GET", path)
         result = result if isinstance(result, dict) else {}
         # Only an id is kept: a ref (tag, handle, name) can start naming another line unannounced.
-        if version is not None and result.get("capability_version") == version \
-                and result.get("target_conv_id") == conv_id:
-            if len(kept) > 64:
-                kept.clear()
-            kept[conv_id] = (version, result)
+        live = bool(self.watch_live and self.watch_live())
+        current_epoch = self.watch_epoch() if live and self.watch_epoch else ("legacy" if live else None)
+        current_version = self.watch_version(conv_id) if conv_id and self.watch_version else None
+        if current_epoch is not None:
+            cache.set_epoch(current_epoch)
+        if conv_id:
+            cache.put(conv_id, result, current_epoch, current_version, live)
         return dict(result)
 
     def capability_stream(self):
@@ -92,14 +105,11 @@ class PartylineClient:
             response = connection.getresponse()
             if response.status < 200 or response.status >= 300:
                 raise self._error(response.status, response.read(32 * 1024))
-            while line := response.readline(4096):
+            while line := response.readline(MAX_RESPONSE + 1):
                 try:
-                    version = json.loads(line).get("version")
-                except (ValueError, AttributeError):
-                    version = None
-                if not isinstance(version, str):
-                    raise ApiError("Partyline returned an invalid capability version")
-                yield version
+                    yield parse_stream_update(line)
+                except ValueError as exc:
+                    raise ApiError(f"Partyline returned an {exc}") from exc
         finally:
             with self._active_lock:
                 self._active_connections.discard(connection)

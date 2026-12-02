@@ -37,10 +37,15 @@ class MCPServer(CapabilityState):
         self._dynamic_screen_tools = None
         self._capability_version = None
         self._pushed_version = None  # the newest revision the capability stream delivered
+        self._pushed_targets = {}
+        self._pushed_epoch = None
+        self._target_versions_supported = False
         self._stream_live = False
         self._read_lock = threading.Lock()
         self._fetch_lock = threading.Lock()
         client.watch_version = self._valid_version
+        client.watch_live = self._stream_is_live
+        client.watch_epoch = self._stream_epoch
         self._watch_ready = threading.Event()
         self._poll_stop = threading.Event()
         self._poll_thread = None
@@ -63,11 +68,8 @@ class MCPServer(CapabilityState):
         """Apply each pushed revision; True once the stream delivered at least one."""
         delivered = False
         try:
-            for version in self.client.capability_stream():
-                with self._read_lock:
-                    self._pushed_version, self._stream_live = version, True
-                # A read records the revision its capabilities were read at.
-                if version != self._capability_version and not self._refresh_signature():
+            for update in self.client.capability_stream():
+                if not self._accept_capability_update(update):
                     return False
                 delivered = True
         except Exception as exc:

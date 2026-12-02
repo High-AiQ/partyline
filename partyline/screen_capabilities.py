@@ -1,21 +1,32 @@
 """Screen access flags included with an attachment's MCP capabilities."""
 
-def for_request(runtime, db, request, conv_id, capability_resolver):
+def for_request(runtime, db, request, conv_id, capability_resolver, *, observe=True, remember=True):
     from .auth_guard import request_principal
     principal = request_principal(request)
     versions = getattr(runtime, "capability_versions", None)
     if principal.kind != "machine" or versions is None:
         return capability_resolver(db, principal, conv_id)
-    version = versions.current(principal.attachment_id)
+    if remember:
+        versions._remember_attachment(principal.attachment_id)
+    generation = versions.generation(principal.attachment_id)
     while True:
         principal = live_principal(db, principal)  # the middleware's copy may predate a handover
         state = capability_resolver(db, principal, conv_id)
         state = for_attachment(runtime, principal, conv_id, state)
-        current = versions.current(principal.attachment_id)
-        if current == version:
-            state["capability_version"] = current
-            return state
-        version = current
+        current_generation = versions.generation(principal.attachment_id)
+        if current_generation != generation:
+            generation = current_generation
+            continue
+        if observe:
+            version = versions.observe_state(
+                principal.attachment_id, state.get("target_conv_id"), state, generation)
+            if version is None:
+                generation = versions.generation(principal.attachment_id)
+                continue
+        else:
+            version = versions.current(principal.attachment_id)
+        state["capability_version"] = version
+        return state
 
 
 def live_principal(db, principal):

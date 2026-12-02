@@ -160,14 +160,16 @@ class BridgeCacheTests(unittest.TestCase):
             asked.append(path)
             return {"capability_version": version[0], "target_conv_id": "child", "actions": ["read"]}
 
-        client.request, client.watch_version = request, lambda: version[0]
+        client.request, client.watch_version = request, lambda _conv=None: version[0]
+        client.watch_live = lambda: True
         for _ in range(3):
             self.assertEqual(client.capabilities("child")["actions"], ["read"])
         self.assertEqual(len(asked), 1)
         version[0] = "e:2"
         client.capabilities("child")
         self.assertEqual(len(asked), 2)
-        client.watch_version = lambda: None  # no live stream: never trusted
+        client.watch_version = lambda _conv=None: None  # no live stream: never trusted
+        client.watch_live = lambda: False
         client.capabilities("child")
         client.capabilities("child")
         self.assertEqual(len(asked), 4)
@@ -181,10 +183,72 @@ class BridgeCacheTests(unittest.TestCase):
             asked.append(path)
             return {"capability_version": "e:1", "target_conv_id": "line-id", "actions": []}
 
-        client.request, client.watch_version = request, lambda: "e:1"
+        client.request, client.watch_version = request, lambda _conv=None: "e:1"
         client.capabilities("task-tag")
         client.capabilities("task-tag")
         self.assertEqual(len(asked), 2)
+
+    def test_a_server_epoch_change_drops_other_line_cache_entries(self):
+        client = PartylineClient.__new__(PartylineClient)
+        client.connection = {"conversation_id": "home"}
+        epoch = ["old"]
+        target_versions = {}
+        target_requests = []
+        old_state = {"capability_version": "old:denial", "target_conv_id": "child", "actions": []}
+        new_state = {"capability_version": "new:grant", "target_conv_id": "child", "actions": ["read"]}
+        home_state = {"capability_version": "new:home", "target_conv_id": "home", "actions": []}
+
+        def request(method, path, payload=None, timeout=30):
+            if "conv_id=child" in path:
+                target_requests.append(path)
+                return old_state if epoch[0] == "old" else new_state
+            return {**home_state, "capability_version": f"{epoch[0]}:home"}
+
+        client.request = request
+        def watch_version(conv_id=None):
+            return target_versions.get(conv_id) if conv_id else f"{epoch[0]}:home"
+        client.watch_version = watch_version
+        client.watch_live = lambda: True
+        client.watch_epoch = lambda: epoch[0]
+        bridge = MCPServer(client, io.StringIO())
+        bridge._capability_version = "old:home"
+        self.assertTrue(bridge._accept_capability_update({"version": "old:home", "targets": {}}))
+        self.assertEqual(client.capabilities("child")["actions"], [])
+        for _ in range(2):
+            client.capabilities("child")
+        self.assertEqual(len(target_requests), 1)
+
+        epoch[0] = "new"
+        self.assertTrue(bridge._accept_capability_update({"version": "new:home", "targets": {}}))
+        self.assertEqual(client.capabilities("child")["actions"], ["read"])
+        for _ in range(2):
+            client.capabilities("child")
+        self.assertEqual(len(target_requests), 2)
+
+    def test_a_target_response_in_flight_across_epoch_change_is_not_cached(self):
+        client = PartylineClient.__new__(PartylineClient)
+        client.connection = {"conversation_id": "home"}
+        epoch = ["old"]
+        target_requests = []
+        old_state = {"capability_version": "old:denial", "target_conv_id": "child", "actions": []}
+        new_state = {"capability_version": "new:grant", "target_conv_id": "child", "actions": ["read"]}
+
+        def request(method, path, payload=None, timeout=30):
+            target_requests.append(path)
+            if len(target_requests) == 1:
+                epoch[0] = "new"  # reconnect while the old target GET is returning
+                return old_state
+            return new_state
+
+        client.request = request
+        client.watch_version = lambda _conv=None: None
+        client.watch_live = lambda: True
+        client.watch_epoch = lambda: epoch[0]
+        stale = client.capabilities("child")
+        self.assertEqual(stale["actions"], [])
+        self.assertEqual(client.capabilities("child")["actions"], ["read"])
+        self.assertEqual(client.capabilities("child")["actions"], ["read"])
+        self.assertEqual(len(target_requests), 2)
 
 
 class SnapshotTests(unittest.TestCase):
@@ -227,7 +291,9 @@ class RevisionTests(unittest.TestCase):
 class LineScopedBumpTests(WindowGrantFixture, unittest.IsolatedAsyncioTestCase):
     def revisions(self):
         versions = self.runtime.capability_versions
-        return {ident: versions.current(ident) for ident in ("a", "peer", "b")}
+        for ident in ("a", "peer", "b"):
+            versions._remember_attachment(ident)
+        return {ident: versions.generation(ident) for ident in ("a", "peer", "b")}
 
     def active_share(self, conv_id):
         share = ShareBuffer("share-" + conv_id, conv_id, self.device["id"], self.owner["id"], "person",
@@ -249,6 +315,66 @@ class LineScopedBumpTests(WindowGrantFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after["b"], before["b"])
         self.assertNotEqual(after["a"], before["a"])
         waiting["b"].cancel()
+
+    async def test_attachment_insert_scopes_to_its_line_and_ancestor_lines(self):
+        self.db._exec("UPDATE conversations SET parent_id='paired' WHERE id='alpha'")
+        self.db.add_attachment("parent", "paired", "parent", "raw", ["shell"], "/tmp", "activation-parent")
+        self.runtime.capability_versions._remember_attachment("parent")
+        before = {**self.revisions(), "parent": self.runtime.capability_versions.generation("parent")}
+        self.db.add_attachment("new", "alpha", "new", "raw", ["shell"], "/tmp", "activation-new")
+        after = {**self.revisions(), "parent": self.runtime.capability_versions.generation("parent")}
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["peer"], before["peer"])
+        self.assertNotEqual(after["parent"], before["parent"])
+        self.assertEqual(after["b"], before["b"])
+
+    async def test_conversation_insert_scopes_to_the_parent_subtree(self):
+        before = self.revisions()
+        self.db._exec("INSERT INTO conversations(id,name,created_at,parent_id) "
+                      "VALUES('child','Child',0,'alpha')")
+        after = self.revisions()
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["peer"], before["peer"])
+        self.assertEqual(after["b"], before["b"])
+
+    async def test_write_grant_change_scopes_to_its_line(self):
+        before = self.revisions()
+        self.db._exec("INSERT INTO conversation_write_grants(conv_id,path,granted_by,granted_at) "
+                      "VALUES('alpha','/tmp','owner',0)")
+        after = self.revisions()
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["peer"], before["peer"])
+        self.assertEqual(after["b"], before["b"])
+
+    async def test_or_scoped_attachment_update_bumps_every_affected_attachment(self):
+        versions = self.runtime.capability_versions
+        versions._remember_attachment("a")
+        versions._remember_attachment("b")
+        before = {ident: versions.generation(ident) for ident in ("a", "b")}
+        self.db._exec("UPDATE attachments SET is_lead=1 WHERE id='a' OR id='b'")
+        after = {ident: versions.generation(ident) for ident in ("a", "b")}
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["b"], before["b"])
+
+    async def test_multirow_attachment_insert_bumps_every_affected_line(self):
+        before = self.revisions()
+        self.db._exec(
+            "INSERT INTO attachments(id,conv_id,name,adapter,command,cwd,status,runtime_owner,"
+            "last_seen,created_at) VALUES('new-a','alpha','new-a','raw','[]','/tmp','starting','a',0,0),"
+            "('new-b','beta','new-b','raw','[]','/tmp','starting','b',0,0)")
+        after = self.revisions()
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["b"], before["b"])
+
+    async def test_attachment_upsert_bumps_broadly_when_it_can_move_lines(self):
+        before = self.revisions()
+        self.db._exec(
+            "INSERT INTO attachments(id,conv_id,name,adapter,command,cwd,status,runtime_owner,"
+            "last_seen,created_at) VALUES('a','beta','a','fake','[]','/tmp','running','owner',0,0) "
+            "ON CONFLICT(id) DO UPDATE SET conv_id=excluded.conv_id")
+        after = self.revisions()
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["b"], before["b"])
 
     async def test_the_share_is_gone_before_its_revision_is_published(self):
         from unittest.mock import patch
