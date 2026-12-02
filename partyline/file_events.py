@@ -145,7 +145,7 @@ class FileEvents:
         return not self.starved
 
     def changed(self, paths):
-        if self.closed or not (self.starved or any(
+        if self.closed or not (paths is None or self.starved or any(
                 relevant(spec, path) for spec in self.paths for path in paths)):
             return
         try:
