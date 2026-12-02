@@ -58,5 +58,7 @@ def insert_value(statement, table, column):
     if column not in columns:
         return None
     values = _split_values(match.group(2))
+    if len(values) != len(columns):  # multi-row VALUES or an ambiguous expression
+        return None
     index = columns.index(column)
     return literal(values[index]) if index < len(values) else None

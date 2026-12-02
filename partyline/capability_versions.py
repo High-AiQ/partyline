@@ -7,7 +7,7 @@ import re
 import secrets
 import threading
 
-from .capability_sql import insert_value, literal, where_value
+from .capability_sql import insert_value, literal
 
 WINDOW_PRESS_VERSION = 1  # helper hello: element-scoped enter/tab/escape via window messages
 
@@ -82,21 +82,38 @@ class CapabilityVersions:
             self._fetched_states.setdefault(attachment_id, {})[target_id] = fingerprint
             return f"{self.epoch}:{self._published.setdefault(attachment_id, 0)}"
 
-    def observe_snapshot(self, attachment_id, states, generation):
+    def targets_for_attachment(self, attachment_id, home):
+        """The home plus target lines this bridge has actually fetched or observed."""
+        with self._lock:
+            observed = self._observed_states.get(attachment_id, {})
+            fetched = self._fetched_states.get(attachment_id, {})
+            return {home, *observed, *fetched} - {None}
+
+    def observe_snapshot(self, attachment_id, states, generation, targets):
         """Reconcile all canonical target capabilities after a stream wake."""
         with self._lock:
             if generation != f"{self.epoch}:{self._versions.setdefault(attachment_id, 0)}":
                 return None, False
-            observed = self._observed_states.setdefault(attachment_id, {})
-            fetched = self._fetched_states.setdefault(attachment_id, {})
+            observed = self._observed_states.get(attachment_id, {})
+            fetched = self._fetched_states.get(attachment_id, {})
             known = {**observed, **fetched}
-            state_changed = any((target in states and states[target] != fingerprint)
-                                or target not in states for target, fingerprint in known.items())
+            state_changed = any(
+                (target in states and states[target] != fingerprint) or target not in states
+                for target, fingerprint in known.items() if target in targets)
             changed = attachment_id in self._push_pending or state_changed
             if changed:
                 self._published[attachment_id] = self._published.get(attachment_id, 0) + 1
-            self._observed_states[attachment_id] = dict(states)
-            self._fetched_states[attachment_id] = dict(states)
+            self._observed_states[attachment_id] = {
+                **{target: fingerprint for target, fingerprint in observed.items()
+                   if target not in targets},
+                **states,
+            }
+            self._fetched_states[attachment_id] = {
+                **{target: fingerprint for target, fingerprint in fetched.items()
+                   if target not in targets},
+                **{target: fingerprint for target, fingerprint in fetched.items()
+                   if target in states},
+            }
             self._push_pending.discard(attachment_id)
             return f"{self.epoch}:{self._published.setdefault(attachment_id, 0)}", changed
 
@@ -105,7 +122,7 @@ class CapabilityVersions:
         if len(words) < 3:
             return
         operation = words[0]
-        if operation == "insert" and "into" in words:
+        if operation in ("insert", "replace") and "into" in words:
             table = words[words.index("into") + 1]
         elif operation == "update":
             table = words[1]
@@ -134,8 +151,7 @@ class CapabilityVersions:
             if lines is not None:
                 return self.bump_lines(self._line_and_ancestors(lines), known_only=True)
         if table == "conversation_write_grants":
-            conv_id = (insert_value(statement, table, "conv_id") if operation == "insert"
-                       else where_value(statement, "conv_id"))
+            conv_id = insert_value(statement, table, "conv_id") if operation == "insert" else None
             if conv_id:
                 return self.bump_lines({conv_id}, known_only=True)
         if table == "conversations" and operation == "insert":
@@ -152,6 +168,8 @@ class CapabilityVersions:
         if self._db is None:
             return None
         if operation == "insert":
+            if re.match(r"\s*insert\s+or\s+replace\b", statement, re.I):
+                return None
             conv_id = insert_value(statement, "attachments", "conv_id")
             return {conv_id} if conv_id else None
         if operation not in ("update", "delete"):

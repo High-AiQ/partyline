@@ -381,7 +381,7 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         self.db.close()
         self.directory.cleanup()
 
-    async def open_stream(self, attachment_id, line):
+    async def open_stream(self, attachment_id, line, stream_key=None):
         from partyline.auth_guard import Principal
         request = SimpleNamespace(state=SimpleNamespace(principal=Principal(
             kind="machine", name=attachment_id, conv_id=line,
@@ -390,7 +390,7 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         response = await self._endpoint(request)
         iterator = response.body_iterator
         first = await anext(iterator)
-        self.streams[attachment_id] = iterator
+        self.streams[stream_key or attachment_id] = iterator
         return json.loads(first)["version"]
 
     async def test_starting_worker_pushes_only_to_capabilities_that_change(self):
@@ -516,6 +516,79 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         for _ in range(4):
             client.capabilities("beta")
         self.assertEqual(len(requests), 1)
+
+    async def test_each_stream_for_an_attachment_sends_a_real_change(self):
+        first = await self.open_stream("captain", "alpha", "captain-1")
+        second = await self.open_stream("captain", "alpha", "captain-2")
+        self.assertEqual(first, second)
+        waits = [asyncio.create_task(anext(self.streams[key]))
+                 for key in ("captain-1", "captain-2")]
+        self.db._exec("UPDATE attachments SET is_lead=0 WHERE id='captain'")
+        pushed = [json.loads(await task)["version"] for task in waits]
+        self.assertEqual(pushed[0], pushed[1])
+        self.assertNotEqual(pushed[0], first)
+
+    async def test_snapshot_ignores_archived_and_unfetched_lines(self):
+        for index in range(60):
+            ident = f"archived-{index}"
+            self.db.create_conversation(ident, ident)
+            self.db._exec("UPDATE conversations SET archived_at=1 WHERE id=?", (ident,))
+        self.db.create_conversation("unfetched", "Unfetched")
+        import partyline.capability_version_routes as routes
+        loop = asyncio.get_running_loop()
+        completed = asyncio.Event()
+        original_snapshot, original_exec = routes._capability_snapshot, self.db._exec
+        selects = []
+
+        def counted_exec(statement, *args, **kwargs):
+            if statement.lstrip().lower().startswith("select"):
+                selects.append(statement)
+            return original_exec(statement, *args, **kwargs)
+
+        def counted_snapshot(runtime, request):
+            result = original_snapshot(runtime, request)
+            loop.call_soon_threadsafe(completed.set)
+            return result
+
+        self.db._exec = counted_exec
+        with patch.object(routes, "_capability_snapshot", counted_snapshot):
+            await self.open_stream("captain", "alpha")
+            self.assertLess(len(selects), 250)
+            completed.clear()
+            waiting = asyncio.create_task(anext(self.streams["captain"]))
+            await asyncio.sleep(0)  # arm the stream waiter before the write
+            self.db._exec("DELETE FROM conversations WHERE id='unfetched'")
+            await completed.wait()
+            self.assertFalse(waiting.done())
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+
+    async def test_a_target_deleted_during_snapshot_is_reported_as_a_change(self):
+        from partyline.auth_guard import Principal
+        from partyline.orchestrator_handles import capabilities_for
+        from partyline.screen_capabilities import for_request
+        import partyline.capability_version_routes as routes
+
+        request = SimpleNamespace(state=SimpleNamespace(principal=Principal(
+            kind="machine", name="root-captain", conv_id="root",
+            attachment_id="root-captain", is_lead=True)))
+        for_request(self.runtime, self.db, request, "beta", capabilities_for)
+        before = await self.open_stream("root-captain", "root")
+        waiting = asyncio.create_task(anext(self.streams["root-captain"]))
+        resolver = routes.capabilities_for
+        removed = []
+
+        def delete_before_resolve(db, actor, target):
+            if target == "beta" and not removed:
+                removed.append(target)
+                self.db._exec("DELETE FROM conversations WHERE id='beta'")
+            return resolver(db, actor, target)
+
+        with patch.object(routes, "capabilities_for", delete_before_resolve):
+            self.versions.bump_all()
+            pushed = json.loads(await waiting)["version"]
+        self.assertEqual(removed, ["beta"])
+        self.assertNotEqual(pushed, before)
 
 
 if __name__ == "__main__":
