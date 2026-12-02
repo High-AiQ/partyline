@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from .auth_guard import request_principal
+from .capability_fingerprints import state_fingerprint
 from .orchestrator_handles import capabilities_for
 from .screen_capabilities import for_request
 
@@ -37,9 +38,9 @@ def _capability_snapshot(runtime, request):
                 if exc.status_code == 404:  # a cached target disappeared after enumeration
                     continue
                 raise
-            states[target] = versions._state_fingerprint(state)
+            states[target] = state_fingerprint(state)
         if generation == versions.generation(principal.attachment_id):
-            return states, generation, targets, fetch_marks
+            return states, generation, targets, current["conv_id"], fetch_marks
 
 
 def router_for(runtime):
@@ -55,19 +56,24 @@ def router_for(runtime):
         versions = runtime.capability_versions
 
         async def lines():
-            last_sent = None
+            last_home = None
+            last_targets = {}
             async for _version in versions.changes(principal.attachment_id):
                 snapshot = await asyncio.to_thread(_capability_snapshot, runtime, request)
                 if snapshot is None:
                     return  # its credential died with it; the bridge's next request gets the 401
-                states, generation, targets, fetch_marks = snapshot
-                version, _changed = versions.observe_snapshot(
-                    principal.attachment_id, states, generation, targets, fetch_marks)
-                if version is None:
+                states, generation, targets, home, fetch_marks = snapshot
+                home_version, target_versions, target_revisions = versions.observe_snapshot(
+                    principal.attachment_id, states, generation, targets, home, fetch_marks)
+                if home_version is None:
                     continue  # a later bump is already queued by the generation check
-                if version != last_sent:
-                    last_sent = version
-                    yield json.dumps({"version": version}) + "\n"
+                changed = (last_home is None or home_version != last_home or any(
+                    target_versions[target] != last_targets.get(target)
+                    and (target in last_targets or target_revisions[target] > 0)
+                    for target in target_versions))
+                last_home, last_targets = home_version, target_versions
+                if changed:
+                    yield json.dumps({"version": home_version, "targets": target_versions}) + "\n"
 
         return StreamingResponse(lines(), media_type="application/x-ndjson",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

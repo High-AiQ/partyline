@@ -229,6 +229,46 @@ class StreamParsingTests(unittest.TestCase):
             self.assertTrue(connection.closed)
             self.assertEqual(client._active_connections, set())
 
+    def test_a_target_revision_map_is_preserved_by_the_stream_client(self):
+        class Response:
+            status = 200
+
+            def __init__(self):
+                self.sent = False
+
+            def readline(self, _limit):
+                if self.sent:
+                    return b""
+                self.sent = True
+                return b'{"version":"home:1","targets":{"line:1":"target:2"}}\n'
+
+        class Connection:
+            def __init__(self):
+                self.sock, self.response = unittest.mock.Mock(), Response()
+
+            def connect(self):
+                pass
+
+            def request(self, *args, **kwargs):
+                pass
+
+            def getresponse(self):
+                return self.response
+
+            def close(self):
+                pass
+
+        client = PartylineClient.__new__(PartylineClient)
+        client.connection = {"api": "http://127.0.0.1:1", "token": "secret"}
+        client._active_lock, client._active_connections = threading.Lock(), set()
+        client._interrupted = False
+        connection = Connection()
+        client._origin = lambda: connection
+        stream = client.capability_stream()
+        self.assertEqual(next(stream), {"version": "home:1", "targets": {"line:1": "target:2"}})
+        stream.close()
+        self.assertEqual(client._active_connections, set())
+
 
 class CapabilityStreamRoundtripTests(unittest.TestCase):
     """The real bridge client against the real route, server and shutdown path."""
@@ -316,21 +356,21 @@ class CapabilityStreamRoundtripTests(unittest.TestCase):
     def test_revisions_are_pushed_and_a_stopping_server_ends_the_stream(self):
         following = self.follow(self.client(self.token))
         first = following()
-        self.assertEqual(first, self.versions.current("att-a"))
+        self.assertEqual(first["version"], self.versions.current("att-a"))
         self.db._exec("UPDATE attachments SET is_lead=1 WHERE id='att-a'")
         second = following()
-        self.assertEqual(second, self.versions.current("att-a"))
+        self.assertEqual(second["version"], self.versions.current("att-a"))
         self.assertNotEqual(second, first)
         self.stop()  # the stream is still open; shutdown must end it, not wait on it
         while (line := following()) is not StopIteration:
-            self.assertIsInstance(line, str)  # a revision pushed before the stop
+            self.assertIsInstance(line, dict)  # a revision pushed before the stop
 
     def test_the_stream_of_a_process_that_was_detached_ends(self):
         following = self.follow(self.client(self.token))
-        self.assertIsInstance(following(), str)
+        self.assertIsInstance(following(), dict)
         self.db.set_attachment_status("att-a", "detached", "owner")
         while (line := following()) is not StopIteration:
-            self.assertIsInstance(line, str)
+            self.assertIsInstance(line, dict)
         self.assertEqual(self.versions._waiters, {})
 
     def test_the_bridge_can_abandon_an_idle_stream(self):
@@ -375,6 +415,7 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
                                self.directory.name, "owner")
         self._endpoint = router_for(self.runtime).routes[0].endpoint
         self.streams = {}
+        self.initial_payloads = {}
 
     async def asyncTearDown(self):
         self.versions.close()
@@ -389,9 +430,15 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
             is_lead=attachment_id in {"captain", "root-captain"})))
         response = await self._endpoint(request)
         iterator = response.body_iterator
-        first = await anext(iterator)
-        self.streams[stream_key or attachment_id] = iterator
-        return json.loads(first)["version"]
+        key = stream_key or attachment_id
+        payload = json.loads(await anext(iterator))
+        self.streams[key] = iterator
+        self.initial_payloads[key] = payload
+        return payload["version"]
+
+    async def open_stream_payload(self, attachment_id, line, stream_key=None):
+        await self.open_stream(attachment_id, line, stream_key)
+        return self.initial_payloads[stream_key or attachment_id]
 
     async def test_starting_worker_pushes_only_to_capabilities_that_change(self):
         first = {ident: await self.open_stream(ident, line) for ident, line in (
@@ -486,58 +533,83 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         pushed = json.loads(await waiting)
         after = for_request(self.runtime, self.db, request, "beta", capabilities_for)
         self.assertIn("read", after["actions"])
-        self.assertEqual(after["capability_version"], pushed["version"])
+        self.assertEqual(after["capability_version"], pushed["targets"]["beta"])
 
-    async def test_target_change_reconciles_get_and_stream_fingerprints_once(self):
+    async def test_target_cache_uses_its_own_stream_revision(self):
         from partyline.auth_guard import Principal
+        from partyline.mcp.client import PartylineClient
+        from partyline.mcp.server import MCPServer
         from partyline.orchestrator_handles import capabilities_for
         from partyline.screen_capabilities import for_request
+        from urllib.parse import parse_qs, urlsplit
         import partyline.capability_version_routes as routes
 
         request = SimpleNamespace(state=SimpleNamespace(principal=Principal(
             kind="machine", name="root-captain", conv_id="root",
             attachment_id="root-captain", is_lead=True)))
-        initial_home = for_request(self.runtime, self.db, request, None, capabilities_for)
-        self.assertEqual(initial_home["target_conv_id"], "root")
-        initial_target = for_request(self.runtime, self.db, request, "beta", capabilities_for)
-        self.assertNotIn("read", initial_target["actions"])
-        first = await self.open_stream("root-captain", "root", "root-stream-1")
-        second = await self.open_stream("root-captain", "root", "root-stream-2")
+        home_state = for_request(self.runtime, self.db, request, None, capabilities_for)
+        first = await self.open_stream_payload("root-captain", "root", "root-stream-1")
+        second = await self.open_stream_payload("root-captain", "root", "root-stream-2")
         self.assertEqual(first, second)
-        waits = [asyncio.create_task(anext(self.streams[key]))
-                 for key in ("root-stream-1", "root-stream-2")]
-        self.db._exec("UPDATE conversations SET parent_id='root' WHERE id='beta'")
-        pushed = [json.loads(await task)["version"] for task in waits]
-        self.assertEqual(pushed[0], pushed[1])
-        self.assertNotEqual(pushed[0], first)
+        self.assertEqual(first["version"], home_state["capability_version"])
 
-        # The ordinary home GET and watcher now agree on one state-derived token.
-        current_home = await asyncio.to_thread(
-            for_request, self.runtime, self.db, request, None, capabilities_for)
-        self.assertEqual(current_home["capability_version"], pushed[0])
+        client = PartylineClient.__new__(PartylineClient)
+        client.connection = {"conversation_id": "root"}
+        requests = []
+
+        def fetch(method, path, payload=None, timeout=30):
+            requests.append(path)
+            conv_id = parse_qs(urlsplit(path).query).get("conv_id", [None])[0]
+            return for_request(self.runtime, self.db, request, conv_id, capabilities_for)
+
+        client.request = fetch
+        bridge = MCPServer(client, io.StringIO())
+        bridge._capability_version = home_state["capability_version"]
+        bridge._state_signature = bridge._signature(home_state)
+        self.assertTrue(bridge._accept_capability_update(first))
+        self.assertIsNone(client.watch_version("beta"))  # first lookup is not yet in the stream map
+
+        initial_target = client.capabilities("beta")
+        self.assertNotIn("read", initial_target["actions"])
+        for _ in range(3):
+            client.capabilities("beta")
+        self.assertEqual(len(requests), 1)  # four identical lookups, one HTTP request
+        self.assertEqual(self.versions.current("root-captain"), first["version"])
 
         loop = asyncio.get_running_loop()
-        snapshot_done = asyncio.Event()
+        snapshot_done = asyncio.Queue()
         original_snapshot = routes._capability_snapshot
 
         def counted_snapshot(*args):
             result = original_snapshot(*args)
-            loop.call_soon_threadsafe(snapshot_done.set)
+            loop.call_soon_threadsafe(snapshot_done.put_nowait, True)
             return result
 
         with patch.object(routes, "_capability_snapshot", counted_snapshot):
-            for index in range(3):
-                stream_key = f"noop-stream-{index}"
-                self.assertEqual(await self.open_stream("root-captain", "root", stream_key),
-                                 pushed[0])
-                snapshot_done.clear()
-                waiting = asyncio.create_task(anext(self.streams[stream_key]))
-                self.versions.bump_all()  # harmless wake after the target cache is current
-                await snapshot_done.wait()
-                await asyncio.sleep(0)
-                self.assertFalse(waiting.done())
-                waiting.cancel()
-                await asyncio.gather(waiting, return_exceptions=True)
+            waits = [asyncio.create_task(anext(self.streams[key]))
+                     for key in ("root-stream-1", "root-stream-2")]
+            await asyncio.sleep(0)
+            self.db._exec("INSERT INTO conversations(id,name,created_at,parent_id) "
+                          "VALUES('unrelated','Unrelated',0,NULL)")
+            await snapshot_done.get()
+            await snapshot_done.get()
+            await asyncio.sleep(0)
+            self.assertFalse(any(wait.done() for wait in waits))
+            for _ in range(3):
+                client.capabilities("beta")
+            self.assertEqual(len(requests), 1)
+
+            self.db._exec("UPDATE conversations SET parent_id='root' WHERE id='beta'")
+            updates = [json.loads(await wait) for wait in waits]
+        self.assertEqual(updates[0]["version"], first["version"])
+        self.assertEqual(updates[0]["targets"]["beta"], updates[1]["targets"]["beta"])
+        self.assertNotEqual(updates[0]["targets"]["beta"], initial_target["capability_version"])
+        self.assertTrue(bridge._accept_capability_update(updates[0]))
+        refreshed = client.capabilities("beta")
+        self.assertIn("read", refreshed["actions"])
+        self.assertEqual(len(requests), 2)
+        client.capabilities("beta")
+        self.assertEqual(len(requests), 2)
 
     async def test_noop_bump_between_push_and_fetch_keeps_the_pushed_token(self):
         from partyline.auth_guard import Principal
@@ -562,7 +634,8 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         requests = []
         client = PartylineClient.__new__(PartylineClient)
         client.connection = {"conversation_id": "alpha"}
-        client.watch_version = lambda: target_state["capability_version"]
+        client.watch_version = lambda _conv=None: target_state["capability_version"]
+        client.watch_live = lambda: True
         client.request = lambda method, path: requests.append(path) or target_state
         for _ in range(4):
             client.capabilities("beta")
@@ -624,7 +697,7 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
             kind="machine", name="root-captain", conv_id="root",
             attachment_id="root-captain", is_lead=True)))
         for_request(self.runtime, self.db, request, "beta", capabilities_for)
-        before = await self.open_stream("root-captain", "root")
+        await self.open_stream("root-captain", "root")
         waiting = asyncio.create_task(anext(self.streams["root-captain"]))
         resolver = routes.capabilities_for
         removed = []
@@ -637,9 +710,9 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(routes, "capabilities_for", delete_before_resolve):
             self.versions.bump_all()
-            pushed = json.loads(await waiting)["version"]
+            pushed = json.loads(await waiting)["targets"]["beta"]
         self.assertEqual(removed, ["beta"])
-        self.assertNotEqual(pushed, before)
+        self.assertNotEqual(pushed, self.initial_payloads["root-captain"]["targets"]["beta"])
 
 
 if __name__ == "__main__":

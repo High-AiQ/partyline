@@ -1,13 +1,12 @@
 """Event-driven capability revisions for MCP tool-list refresh."""
 
 import asyncio
-import hashlib
-import json
 import re
 import secrets
 import threading
 
 from .capability_sql import insert_value, literal
+from .capability_fingerprints import DELETED as _DELETED, state_fingerprint, target_token
 
 WINDOW_PRESS_VERSION = 1  # helper hello: element-scoped enter/tab/escape via window messages
 
@@ -26,6 +25,7 @@ class CapabilityVersions:
         self._observed_states = {}
         self._fetched_states = {}
         self._fetch_serials = {}
+        self._target_revisions = {}
         self._waiters = {}
         self._attachment_to_line = {}
         self._line_ancestors = {}
@@ -41,13 +41,6 @@ class CapabilityVersions:
             if self._db is None:
                 return f"{self.epoch}:{self._versions.setdefault(attachment_id, 0)}"
             return self._published.setdefault(attachment_id, f"{self.epoch}:0")
-
-    def _state_token_locked(self, attachment_id):
-        states = {**self._observed_states.get(attachment_id, {}),
-                  **self._fetched_states.get(attachment_id, {})}
-        packed = json.dumps(sorted((target, fingerprint.hex()) for target, fingerprint in states.items()),
-                            separators=(",", ":"))
-        return f"{self.epoch}:{hashlib.sha256(packed.encode()).hexdigest()}"
 
     def generation(self, attachment_id):
         """Internal mutation generation. This accessor never touches SQLite."""
@@ -67,25 +60,24 @@ class CapabilityVersions:
             self._attachment_to_line[attachment_id] = conv_id
             self._line_ancestors[conv_id] = line_ancestors
 
-    @staticmethod
-    def _state_fingerprint(state):
-        from .hierarchy_contracts import CapabilityState
-        response = CapabilityState.model_validate(state).model_dump(mode="json")
-        response.pop("capability_version", None)
-        packed = json.dumps(response, sort_keys=True, separators=(",", ":"), default=str)
-        return hashlib.sha256(packed.encode()).digest()
-
     def observe_state(self, attachment_id, target_id, state, generation):
         """Record one fetched target state, advancing only its public cache token."""
-        fingerprint = self._state_fingerprint(state)
+        fingerprint = state_fingerprint(state)
         with self._lock:
             if generation != f"{self.epoch}:{self._versions.setdefault(attachment_id, 0)}":
                 return None
+            observed = self._observed_states.get(attachment_id, {})
+            fetched = self._fetched_states.get(attachment_id, {})
+            previous = {**observed, **fetched}.get(target_id)
+            if previous is not None and previous != fingerprint:
+                revisions = self._target_revisions.setdefault(attachment_id, {})
+                revisions[target_id] = revisions.get(target_id, 0) + 1
             self._fetched_states.setdefault(attachment_id, {})[target_id] = fingerprint
             serials = self._fetch_serials.setdefault(attachment_id, {})
             serials[target_id] = serials.get(target_id, 0) + 1
-            version = self._state_token_locked(attachment_id)
-            self._published[attachment_id] = version
+            version = target_token(self.epoch, target_id, fingerprint)
+            if target_id == self._attachment_to_line.get(attachment_id):
+                self._published[attachment_id] = version
             return version
 
     def targets_for_attachment(self, attachment_id, home):
@@ -100,33 +92,38 @@ class CapabilityVersions:
             serials = self._fetch_serials.get(attachment_id, {})
             return {target: serials.get(target, 0) for target in targets}
 
-    def observe_snapshot(self, attachment_id, states, generation, targets, fetch_marks=None):
+    def observe_snapshot(self, attachment_id, states, generation, targets, home, fetch_marks=None):
         """Reconcile all canonical target capabilities after a stream wake."""
         with self._lock:
             if generation != f"{self.epoch}:{self._versions.setdefault(attachment_id, 0)}":
-                return None, False
+                return None, {}, set()
             observed = self._observed_states.get(attachment_id, {})
             fetched = self._fetched_states.get(attachment_id, {})
             known = {**observed, **fetched}
-            state_changed = any(
-                (target in states and states[target] != fingerprint) or target not in states
-                for target, fingerprint in known.items() if target in targets)
-            self._observed_states[attachment_id] = {
-                **{target: fingerprint for target, fingerprint in observed.items()
-                   if target not in targets},
-                **states,
-            }
             marks = fetch_marks or {}
             serials = self._fetch_serials.get(attachment_id, {})
+            revisions = self._target_revisions.setdefault(attachment_id, {})
+            for target in known.keys() & targets:
+                if (serials.get(target, 0) == marks.get(target, 0)
+                        and states.get(target, _DELETED) != known[target]):
+                    revisions[target] = revisions.get(target, 0) + 1
+            self._observed_states[attachment_id] = {
+                **{target: fingerprint for target, fingerprint in observed.items() if target not in targets},
+                **states,
+                **{target: _DELETED for target in targets - states.keys() if target in known},
+            }
             self._fetched_states[attachment_id] = {
-                **{target: fingerprint for target, fingerprint in fetched.items()
-                   if target not in targets},
+                **{target: fingerprint for target, fingerprint in fetched.items() if target not in targets},
                 **{target: fetched[target] if serials.get(target, 0) != marks.get(target, 0)
                    else states[target] for target in states},
             }
-            version = self._state_token_locked(attachment_id)
-            self._published[attachment_id] = version
-            return version, state_changed
+            current = {**self._observed_states[attachment_id], **self._fetched_states[attachment_id]}
+            home_version = target_token(self.epoch, home, current.get(home, _DELETED))
+            self._published[attachment_id] = home_version
+            target_versions = {target: target_token(self.epoch, target, current.get(target, _DELETED))
+                               for target in targets if target != home}
+            target_revisions = {target: revisions.get(target, 0) for target in target_versions}
+            return home_version, target_versions, target_revisions
 
     def changed_by_sql(self, statement):
         words = statement.strip().lower().split()
@@ -155,7 +152,7 @@ class CapabilityVersions:
             columns = {"attachments": ("is_lead", "is_successor", "status", "conv_id", "adapter"),
                        "conversation_write_grants": ("path",),
                        "conversations": ("parent_id", "archived_at"),
-                       "task_reviews": ("status", "reviewer_id"),  # the task tools and role follow them
+                       "task_reviews": ("status", "reviewer_id"),
                        "line_bridges": ("closed_at",)}.get(table, ())
             clause = assignments[1].split(" where ", 1)[0]
             if not any(re.search(rf"\b{column}\s*=", clause) for column in columns):
@@ -236,8 +233,8 @@ class CapabilityVersions:
     def _bump(self, attachment_ids):
         """Advance the given attachments' revisions (None: every one) and wake their streams."""
         with self._lock:
-            chosen = self._versions if attachment_ids is None else [
-                ident for ident in attachment_ids if ident in self._versions]
+            chosen = self._versions if attachment_ids is None else [ident for ident in attachment_ids
+                                                                     if ident in self._versions]
             for attachment_id in chosen:
                 self._versions[attachment_id] += 1
             waiters = [waiter for ident in chosen for waiter in self._waiters.get(ident, ())]

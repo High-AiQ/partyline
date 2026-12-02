@@ -6,13 +6,20 @@ from .client import ApiError
 class CapabilityState:
     """Mixin for MCPServer: it owns the cache, the revision bookkeeping and the tool-list signature."""
 
-    def _valid_version(self):
+    def _valid_version(self, conv_id=None):
         """The revision the last read is current at, while the live stream vouches for it."""
         with self._read_lock:
-            if self._stream_live and self._capability_version is not None \
-                    and self._capability_version == self._pushed_version:
-                return self._capability_version
+            if self._stream_live:
+                if conv_id:
+                    return self._pushed_targets.get(conv_id)
+                if self._capability_version is not None \
+                        and self._capability_version == self._pushed_version:
+                    return self._capability_version
         return None
+
+    def _stream_is_live(self):
+        with self._read_lock:
+            return self._stream_live and self._target_versions_supported
 
     def _state(self):
         """Capabilities: the last read while the pushed stream says nothing changed since.

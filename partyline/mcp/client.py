@@ -50,14 +50,17 @@ class PartylineClient:
         except (UnicodeError, ValueError) as exc:
             raise ApiError("Partyline returned an invalid JSON response") from exc
 
-    # Set by the MCP server: the revision its pushed stream vouches for, or None when it cannot.
+    # Set by the MCP server: revisions and live-stream state for the MCP capability cache.
     watch_version = None
+    watch_live = None
 
     def capabilities(self, conv_id: str | None = None) -> dict:
-        """Capabilities as the server states them; another line's are kept for one revision."""
-        version = self.watch_version() if conv_id and self.watch_version else None
+        """Capabilities as the server states them; target reads are cached per target revision."""
+        version = self.watch_version(conv_id) if conv_id and self.watch_version else None
+        live = bool(self.watch_live and self.watch_live())
         kept = self.__dict__.setdefault("_line_states", {})
-        if version is not None and (hit := kept.get(conv_id)) and hit[0] == version:
+        if conv_id and (hit := kept.get(conv_id)) and (
+                hit[0] == version if version is not None else live):
             return dict(hit[1])
         path = "/api/capabilities"
         if conv_id:
@@ -65,11 +68,11 @@ class PartylineClient:
         result = self.request("GET", path)
         result = result if isinstance(result, dict) else {}
         # Only an id is kept: a ref (tag, handle, name) can start naming another line unannounced.
-        if version is not None and result.get("capability_version") == version \
-                and result.get("target_conv_id") == conv_id:
+        if live and result.get("capability_version") and result.get("target_conv_id") == conv_id \
+                and (version is None or result["capability_version"] == version):
             if len(kept) > 64:
                 kept.clear()
-            kept[conv_id] = (version, result)
+            kept[conv_id] = (result["capability_version"], result)
         return dict(result)
 
     def capability_stream(self):
@@ -92,14 +95,22 @@ class PartylineClient:
             response = connection.getresponse()
             if response.status < 200 or response.status >= 300:
                 raise self._error(response.status, response.read(32 * 1024))
-            while line := response.readline(4096):
+            while line := response.readline(MAX_RESPONSE + 1):
                 try:
-                    version = json.loads(line).get("version")
+                    update = json.loads(line)
                 except (ValueError, AttributeError):
-                    version = None
-                if not isinstance(version, str):
+                    update = None
+                if not isinstance(update, dict) or not isinstance(update.get("version"), str):
                     raise ApiError("Partyline returned an invalid capability version")
-                yield version
+                targets = update.get("targets")
+                if targets is None:
+                    yield update["version"]  # older servers send home-only string revisions
+                    continue
+                if not isinstance(targets, dict) or any(
+                        not isinstance(target, str) or not isinstance(token, str)
+                        for target, token in targets.items()):
+                    raise ApiError("Partyline returned invalid target capability versions")
+                yield {"version": update["version"], "targets": targets}
         finally:
             with self._active_lock:
                 self._active_connections.discard(connection)

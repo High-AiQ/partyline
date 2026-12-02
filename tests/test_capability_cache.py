@@ -160,14 +160,16 @@ class BridgeCacheTests(unittest.TestCase):
             asked.append(path)
             return {"capability_version": version[0], "target_conv_id": "child", "actions": ["read"]}
 
-        client.request, client.watch_version = request, lambda: version[0]
+        client.request, client.watch_version = request, lambda _conv=None: version[0]
+        client.watch_live = lambda: True
         for _ in range(3):
             self.assertEqual(client.capabilities("child")["actions"], ["read"])
         self.assertEqual(len(asked), 1)
         version[0] = "e:2"
         client.capabilities("child")
         self.assertEqual(len(asked), 2)
-        client.watch_version = lambda: None  # no live stream: never trusted
+        client.watch_version = lambda _conv=None: None  # no live stream: never trusted
+        client.watch_live = lambda: False
         client.capabilities("child")
         client.capabilities("child")
         self.assertEqual(len(asked), 4)
@@ -181,7 +183,7 @@ class BridgeCacheTests(unittest.TestCase):
             asked.append(path)
             return {"capability_version": "e:1", "target_conv_id": "line-id", "actions": []}
 
-        client.request, client.watch_version = request, lambda: "e:1"
+        client.request, client.watch_version = request, lambda _conv=None: "e:1"
         client.capabilities("task-tag")
         client.capabilities("task-tag")
         self.assertEqual(len(asked), 2)
