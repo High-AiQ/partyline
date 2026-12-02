@@ -25,7 +25,7 @@ class CapabilityVersions:
         self._published = {}
         self._observed_states = {}
         self._fetched_states = {}
-        self._push_pending = set()
+        self._fetch_serials = {}
         self._waiters = {}
         self._attachment_to_line = {}
         self._line_ancestors = {}
@@ -38,8 +38,16 @@ class CapabilityVersions:
 
     def current(self, attachment_id):
         with self._lock:
-            values = self._versions if self._db is None else self._published
-            return f"{self.epoch}:{values.setdefault(attachment_id, 0)}"
+            if self._db is None:
+                return f"{self.epoch}:{self._versions.setdefault(attachment_id, 0)}"
+            return self._published.setdefault(attachment_id, f"{self.epoch}:0")
+
+    def _state_token_locked(self, attachment_id):
+        states = {**self._observed_states.get(attachment_id, {}),
+                  **self._fetched_states.get(attachment_id, {})}
+        packed = json.dumps(sorted((target, fingerprint.hex()) for target, fingerprint in states.items()),
+                            separators=(",", ":"))
+        return f"{self.epoch}:{hashlib.sha256(packed.encode()).hexdigest()}"
 
     def generation(self, attachment_id):
         """Internal mutation generation. This accessor never touches SQLite."""
@@ -73,14 +81,12 @@ class CapabilityVersions:
         with self._lock:
             if generation != f"{self.epoch}:{self._versions.setdefault(attachment_id, 0)}":
                 return None
-            observed = self._fetched_states.setdefault(attachment_id, {})
-            if target_id not in observed:
-                observed = self._observed_states.get(attachment_id, {})
-            previous = observed.get(target_id)
-            if previous is not None and previous != fingerprint:
-                self._push_pending.add(attachment_id)
             self._fetched_states.setdefault(attachment_id, {})[target_id] = fingerprint
-            return f"{self.epoch}:{self._published.setdefault(attachment_id, 0)}"
+            serials = self._fetch_serials.setdefault(attachment_id, {})
+            serials[target_id] = serials.get(target_id, 0) + 1
+            version = self._state_token_locked(attachment_id)
+            self._published[attachment_id] = version
+            return version
 
     def targets_for_attachment(self, attachment_id, home):
         """The home plus target lines this bridge has actually fetched or observed."""
@@ -89,7 +95,12 @@ class CapabilityVersions:
             fetched = self._fetched_states.get(attachment_id, {})
             return {home, *observed, *fetched} - {None}
 
-    def observe_snapshot(self, attachment_id, states, generation, targets):
+    def fetch_marks(self, attachment_id, targets):
+        with self._lock:
+            serials = self._fetch_serials.get(attachment_id, {})
+            return {target: serials.get(target, 0) for target in targets}
+
+    def observe_snapshot(self, attachment_id, states, generation, targets, fetch_marks=None):
         """Reconcile all canonical target capabilities after a stream wake."""
         with self._lock:
             if generation != f"{self.epoch}:{self._versions.setdefault(attachment_id, 0)}":
@@ -100,22 +111,22 @@ class CapabilityVersions:
             state_changed = any(
                 (target in states and states[target] != fingerprint) or target not in states
                 for target, fingerprint in known.items() if target in targets)
-            changed = attachment_id in self._push_pending or state_changed
-            if changed:
-                self._published[attachment_id] = self._published.get(attachment_id, 0) + 1
             self._observed_states[attachment_id] = {
                 **{target: fingerprint for target, fingerprint in observed.items()
                    if target not in targets},
                 **states,
             }
+            marks = fetch_marks or {}
+            serials = self._fetch_serials.get(attachment_id, {})
             self._fetched_states[attachment_id] = {
                 **{target: fingerprint for target, fingerprint in fetched.items()
                    if target not in targets},
-                **{target: fingerprint for target, fingerprint in fetched.items()
-                   if target in states},
+                **{target: fetched[target] if serials.get(target, 0) != marks.get(target, 0)
+                   else states[target] for target in states},
             }
-            self._push_pending.discard(attachment_id)
-            return f"{self.epoch}:{self._published.setdefault(attachment_id, 0)}", changed
+            version = self._state_token_locked(attachment_id)
+            self._published[attachment_id] = version
+            return version, state_changed
 
     def changed_by_sql(self, statement):
         words = statement.strip().lower().split()
@@ -133,6 +144,9 @@ class CapabilityVersions:
         # "INSERT INTO attachments(id, ...)": the column list is not part of the name.
         table = table.split("(")[0].strip('"`[]').split(".")[-1]
         if table not in self._tables:
+            return
+        if re.search(r"\bon\s+conflict\b|\bdo\s+update\b", statement, re.I):
+            self.bump_all()
             return
         if operation == "update":
             assignments = statement.lower().split(" set ", 1)

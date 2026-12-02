@@ -488,6 +488,57 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("read", after["actions"])
         self.assertEqual(after["capability_version"], pushed["version"])
 
+    async def test_target_change_reconciles_get_and_stream_fingerprints_once(self):
+        from partyline.auth_guard import Principal
+        from partyline.orchestrator_handles import capabilities_for
+        from partyline.screen_capabilities import for_request
+        import partyline.capability_version_routes as routes
+
+        request = SimpleNamespace(state=SimpleNamespace(principal=Principal(
+            kind="machine", name="root-captain", conv_id="root",
+            attachment_id="root-captain", is_lead=True)))
+        initial_home = for_request(self.runtime, self.db, request, None, capabilities_for)
+        self.assertEqual(initial_home["target_conv_id"], "root")
+        initial_target = for_request(self.runtime, self.db, request, "beta", capabilities_for)
+        self.assertNotIn("read", initial_target["actions"])
+        first = await self.open_stream("root-captain", "root", "root-stream-1")
+        second = await self.open_stream("root-captain", "root", "root-stream-2")
+        self.assertEqual(first, second)
+        waits = [asyncio.create_task(anext(self.streams[key]))
+                 for key in ("root-stream-1", "root-stream-2")]
+        self.db._exec("UPDATE conversations SET parent_id='root' WHERE id='beta'")
+        pushed = [json.loads(await task)["version"] for task in waits]
+        self.assertEqual(pushed[0], pushed[1])
+        self.assertNotEqual(pushed[0], first)
+
+        # The ordinary home GET and watcher now agree on one state-derived token.
+        current_home = await asyncio.to_thread(
+            for_request, self.runtime, self.db, request, None, capabilities_for)
+        self.assertEqual(current_home["capability_version"], pushed[0])
+
+        loop = asyncio.get_running_loop()
+        snapshot_done = asyncio.Event()
+        original_snapshot = routes._capability_snapshot
+
+        def counted_snapshot(*args):
+            result = original_snapshot(*args)
+            loop.call_soon_threadsafe(snapshot_done.set)
+            return result
+
+        with patch.object(routes, "_capability_snapshot", counted_snapshot):
+            for index in range(3):
+                stream_key = f"noop-stream-{index}"
+                self.assertEqual(await self.open_stream("root-captain", "root", stream_key),
+                                 pushed[0])
+                snapshot_done.clear()
+                waiting = asyncio.create_task(anext(self.streams[stream_key]))
+                self.versions.bump_all()  # harmless wake after the target cache is current
+                await snapshot_done.wait()
+                await asyncio.sleep(0)
+                self.assertFalse(waiting.done())
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
+
     async def test_noop_bump_between_push_and_fetch_keeps_the_pushed_token(self):
         from partyline.auth_guard import Principal
         from partyline.orchestrator_handles import capabilities_for

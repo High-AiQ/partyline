@@ -302,6 +302,16 @@ class LineScopedBumpTests(WindowGrantFixture, unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(after["a"], before["a"])
         self.assertNotEqual(after["b"], before["b"])
 
+    async def test_attachment_upsert_bumps_broadly_when_it_can_move_lines(self):
+        before = self.revisions()
+        self.db._exec(
+            "INSERT INTO attachments(id,conv_id,name,adapter,command,cwd,status,runtime_owner,"
+            "last_seen,created_at) VALUES('a','beta','a','fake','[]','/tmp','running','owner',0,0) "
+            "ON CONFLICT(id) DO UPDATE SET conv_id=excluded.conv_id")
+        after = self.revisions()
+        self.assertNotEqual(after["a"], before["a"])
+        self.assertNotEqual(after["b"], before["b"])
+
     async def test_the_share_is_gone_before_its_revision_is_published(self):
         from unittest.mock import patch
         seen = []

@@ -23,6 +23,7 @@ def _capability_snapshot(runtime, request):
         versions._remember_attachment(principal.attachment_id)
         targets = versions.targets_for_attachment(principal.attachment_id, current["conv_id"])
         ordered = sorted(targets)
+        fetch_marks = versions.fetch_marks(principal.attachment_id, targets)
         marks = ",".join("?" * len(ordered))
         available = {row["id"] for row in runtime.db._exec(
             f"SELECT id FROM conversations WHERE archived_at IS NULL AND id IN ({marks})",
@@ -38,7 +39,7 @@ def _capability_snapshot(runtime, request):
                 raise
             states[target] = versions._state_fingerprint(state)
         if generation == versions.generation(principal.attachment_id):
-            return states, generation, targets
+            return states, generation, targets, fetch_marks
 
 
 def router_for(runtime):
@@ -59,9 +60,9 @@ def router_for(runtime):
                 snapshot = await asyncio.to_thread(_capability_snapshot, runtime, request)
                 if snapshot is None:
                     return  # its credential died with it; the bridge's next request gets the 401
-                states, generation, targets = snapshot
+                states, generation, targets, fetch_marks = snapshot
                 version, _changed = versions.observe_snapshot(
-                    principal.attachment_id, states, generation, targets)
+                    principal.attachment_id, states, generation, targets, fetch_marks)
                 if version is None:
                     continue  # a later bump is already queued by the generation check
                 if version != last_sent:
