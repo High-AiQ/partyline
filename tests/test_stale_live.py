@@ -138,6 +138,25 @@ class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
         await resume_adapter("emit", None, **self.arguments())
         self.assertIsNot(self.runtime.live["emit"], leftover)
 
+    async def test_a_cancelled_stop_is_still_tracked_as_unconfirmed(self):
+        import asyncio
+        leftover = self.stale(alive=True)
+
+        async def cancelled_after_sigterm():
+            leftover._alive = False  # the leader dies; the caller is cancelled in the group wait
+            raise asyncio.CancelledError
+
+        leftover.stop = cancelled_after_sigterm
+        self.group_alive = True
+        with self.assertRaises(asyncio.CancelledError):
+            await resume_adapter("emit", None, **self.arguments())
+        with self.assertRaises(HTTPException):
+            await resume_adapter("emit", None, **self.arguments())
+        self.assertIs(self.runtime.live["emit"], leftover)
+        self.group_alive = False
+        await resume_adapter("emit", None, **self.arguments())
+        self.assertIsNot(self.runtime.live["emit"], leftover)
+
     async def test_a_leader_that_exits_before_the_stop_task_runs_gets_no_signal(self):
         leftover = self.stale(alive=True)
         real_stop = leftover.stop

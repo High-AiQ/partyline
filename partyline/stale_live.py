@@ -63,6 +63,7 @@ async def clear_stale_live(runtime, att: dict, source: str) -> None:
         if alive is not None and not alive():
             return
         sent = True
+        adapter._stale_survivors = True  # set before the signal: a cancelled stop is still unconfirmed
         direct_stop(att_id, source)
         await adapter.stop()
 
@@ -77,16 +78,16 @@ async def clear_stale_live(runtime, att: dict, source: str) -> None:
     if not sent:
         from .process_exit import release_scope
         await asyncio.to_thread(release_scope, getattr(adapter, "memory_scope", None))
-    # Survivors confirmed once stay tracked on the adapter until a retry sees them gone.
-    if (sent or getattr(adapter, "_stale_survivors", False)) and (
-            (alive is not None and alive()) or _group_alive(adapter, pid)):
-        adapter._stale_survivors = True
-        raise HTTPException(
-            409,
-            f"@{att['name']} is marked {att['status']} but its process"
-            f"{f' (pid {pid})' if pid else ''} is still running and would not stop; "
-            "end it by hand, then try again",
-        )
+    # An unconfirmed stop stays tracked on the adapter until a retry sees the process gone.
+    if getattr(adapter, "_stale_survivors", False):
+        if (alive is not None and alive()) or _group_alive(adapter, pid):
+            raise HTTPException(
+                409,
+                f"@{att['name']} is marked {att['status']} but its process"
+                f"{f' (pid {pid})' if pid else ''} is still running and would not stop; "
+                "end it by hand, then try again",
+            )
+        adapter._stale_survivors = False
     if runtime.live.get(att_id) is adapter:
         runtime.live.pop(att_id, None)
     runtime.memory_usage.pop(att_id, None)
