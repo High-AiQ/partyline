@@ -43,6 +43,8 @@ def forward_router(runtime) -> APIRouter:
         principal = request_principal(request)
         deny_unless(db, principal, conv_id, "read")
         deny_unless(db, principal, body.to, "write")
+        if conv_id in getattr(db, "retiring_lines", set()):
+            raise HTTPException(409, "this line is being deleted; its messages cannot be forwarded")
         message = select_message_by_id(db._exec, conv_id, message_id, visible=True)
         if message is None:
             raise HTTPException(404, "message not found on this line")

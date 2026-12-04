@@ -20,7 +20,7 @@ from .contracts import ConversationDeletedEvent, ConversationsChangedEvent
 from .global_sweeps import request_sweep
 from .hierarchy import ancestors, child_ids, descendants
 from .line_rows import erase_line_rows
-from .purge_refs import clear_refs, erase_branches
+from .purge_refs import check_locks, clear_refs, erase_branches
 from .purge_timing import purge_step
 from .reports import purge_conversation as purge_reports
 from .retirement_auxiliary import clear_preserved
@@ -44,6 +44,7 @@ def preflight(db, convs: list[dict]) -> None:
     selected = {conv["id"] for conv in convs}
     planned = planned_ids(db)
     for conv in convs:
+        check_locks(db, conv)
         if any(child not in selected for child in child_ids(db, conv["id"])):
             raise HTTPException(409, "unlink or purge child lines first")
         if any(att["id"] in planned for att in db.list_attachments(conv["id"])):
@@ -87,7 +88,7 @@ async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True,
     """
     conv_id = conv["id"]
     live = not conv.get("archived_at")
-    preflight(db, [conv])
+    await asyncio.to_thread(preflight, db, [conv])
     if live:
         with purge_step("end_live_line", conv_id):
             await _end_live_line(runtime, conv_id)

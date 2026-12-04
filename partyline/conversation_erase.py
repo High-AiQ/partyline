@@ -30,7 +30,7 @@ def register_erase_route(app: FastAPI, server):
         kept: list[dict[str, str]] = []
         with admission(db, conv_id, include_children):
             lines = erase_order(db, conv_id, include_children)
-            preflight(db, lines)  # every known blocker, before the first line changes
+            await asyncio.to_thread(preflight, db, lines)  # every known blocker, before any change
             shared = await asyncio.to_thread(
                 s.media.forwarded_elsewhere, {conv["id"] for conv in lines})
             try:

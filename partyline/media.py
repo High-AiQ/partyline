@@ -27,7 +27,7 @@ from .media_files import (
     PreparedFile,
     prepared_files,
 )
-from .media_retention import forwarded_elsewhere, hand_over, holder
+from .media_retention import forwarded_elsewhere, hand_over, holder, refreshed
 from .media_rows import INSERT, MIGRATIONS, SCHEMA, VARIANTS, ref_from_row
 from .media_images import (
     MAX_DESCRIPTION,
@@ -247,9 +247,7 @@ class MediaStore:
         ``shared`` is the batch answer from :meth:`forwarded_elsewhere`; omitted, it is computed here.
         """
         owned = {row["id"] for row in self._query("SELECT id FROM images WHERE conv_id=?", (conv_id,))}
-        shared = dict(shared or {})
-        if owned - shared.keys():  # files that came to this line after the batch scan
-            shared.update(self.forwarded_elsewhere({conv_id}))
+        shared = refreshed(self, shared, conv_id)  # forwards and arrivals since the batch scan
         for file_id, links in shared.items():
             if file_id in owned and (new_owner := holder(self, links, conv_id)):
                 hand_over(self, file_id, new_owner)

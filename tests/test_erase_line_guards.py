@@ -345,3 +345,51 @@ class EraseGuardsTest(CleanupFixture):
         self.assertEqual(self.erase('doomed').status_code, 200)
         self.assertEqual(seen, [True])
         await global_sweeps.settled()
+
+    async def test_a_forward_committed_after_the_scan_still_keeps_the_file(self):
+        self.child('doomed', archived=False)
+        self.child('reader', archived=False)
+        quoted = self.upload('doomed', b'quoted')
+        stale = self.media.forwarded_elsewhere({'doomed'})
+        self.db.add_message('reader', 'someone', 'human', f'forwarded\n/api/media/{quoted}/slim')
+        await execute_purge(self.runtime, self.media, self.db, self.db.get_conversation('doomed'),
+                            shared=stale)
+        found = self.media.file_for(quoted, 'original')
+        self.assertEqual(found[0].parent.name, 'reader')
+        self.assertTrue(found[0].is_file())
+        await global_sweeps.settled()
+
+    async def test_a_line_being_deleted_cannot_be_forwarded_from(self):
+        from partyline.message_forward import forward_router
+        self.app.include_router(forward_router(self.runtime))
+        self.child('doomed', archived=False)
+        self.child('reader', archived=False)
+        message = self.db.add_message('doomed', 'owner', 'human', 'hello')
+        url = f"/api/conversations/doomed/messages/{message['id']}/forward"
+        self.db.retiring_lines = {'doomed'}
+        self.assertEqual(self.client.post(url, json={'to': 'reader'}).status_code, 409)
+        self.db.retiring_lines = set()
+        self.assertEqual(self.client.post(url, json={'to': 'reader'}).status_code, 200)
+
+    async def test_a_known_lock_is_refused_before_any_recovery_data_goes(self):
+        cwd = self.child('doomed', archived=False)
+        (cwd / 'unique.txt').write_text('only copy')
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        git(self.repo, 'update-ref', 'refs/partyline/discarded/audit/doomed/head', head)
+        save_snapshot(self.db, self.repo, str(cwd), 'doomed')
+        (Path(self.repo) / '.git' / 'refs' / 'heads' / 'line' / 'doomed.lock').write_text('')
+        self.assertEqual(self.erase('doomed').status_code, 409)
+        self.assertIn('refs/partyline/discarded/audit/doomed/head',
+                      git(self.repo, 'for-each-ref', '--format=%(refname)'))
+        stem = Path(os.path.splitext(self.db.path)[0])
+        self.assertEqual(len(list((stem / 'worktree-snapshots').rglob('manifest.json'))), 1)
+
+    async def test_a_lock_on_the_parent_refuses_the_whole_subtree_before_the_child_goes(self):
+        self.child('parent', archived=False)
+        leaf = self.child('leaf', archived=False)
+        self.db._exec("UPDATE conversations SET parent_id='parent' WHERE id='leaf'")
+        (Path(self.repo) / '.git' / 'refs' / 'heads' / 'line' / 'parent.lock').write_text('')
+        response = self.erase('parent', include_children='true')
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIsNotNone(self.db.get_conversation('leaf'))
+        self.assertTrue(leaf.exists())

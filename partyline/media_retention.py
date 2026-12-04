@@ -16,7 +16,31 @@ _SCAN_CHUNK = 50_000
 _VARIANTS = ("path", "thumb_path", "slim_path", "readable_path")
 
 
-def forwarded_elsewhere(store, conv_ids: set[str]) -> dict[str, list[str]]:
+class Links(dict):
+    """File id -> the lines that link it, plus the newest message id the scan had seen."""
+
+    watermark: int = 0
+
+
+def _scan(store, owner: dict[str, str], start: int, newest: int, found: dict[str, list[str]]) -> None:
+    """Add to ``found`` every line other than a file's owner whose messages ``start``..``newest`` link it."""
+    while start <= newest:
+        for row in store._query(
+                "SELECT conv_id, body FROM messages WHERE id>=? AND id<? "
+                "AND body LIKE '%/api/media/%'", (start, start + _SCAN_CHUNK)):
+            for file_id in _MEDIA_LINK.findall(row["body"] or ""):
+                if owner.get(file_id, row["conv_id"]) != row["conv_id"]:
+                    lines = found.setdefault(file_id, [])
+                    if row["conv_id"] not in lines:
+                        lines.append(row["conv_id"])
+        start += _SCAN_CHUNK
+
+
+def _newest(store) -> int:
+    return store._query("SELECT max(id) AS n FROM messages")[0]["n"] or 0
+
+
+def forwarded_elsewhere(store, conv_ids: set[str]) -> Links:
     """File id -> the lines that link it, for files owned by ``conv_ids`` (oldest link first).
 
     Run once for the whole set, off the event loop. Which of those lines survive is decided when a
@@ -27,23 +51,35 @@ def forwarded_elsewhere(store, conv_ids: set[str]) -> dict[str, list[str]]:
     marks = ",".join("?" * len(conv_ids))
     owned = store._query(f"SELECT id, conv_id, message_id FROM images WHERE conv_id IN ({marks})",
                          tuple(conv_ids))
-    found: dict[str, list[str]] = {row["id"]: [] for row in owned}
-    if not owned:
-        return found
-    owner = {row["id"]: row["conv_id"] for row in owned}
-    start = min(row["message_id"] for row in owned)
-    newest = store._query("SELECT max(id) AS n FROM messages")[0]["n"] or 0
-    while start <= newest:
-        for row in store._query(
-                "SELECT conv_id, body FROM messages WHERE id>=? AND id<? "
-                "AND body LIKE '%/api/media/%'", (start, start + _SCAN_CHUNK)):
-            for file_id in _MEDIA_LINK.findall(row["body"] or ""):
-                if owner.get(file_id, row["conv_id"]) != row["conv_id"]:
-                    lines = found[file_id]
-                    if row["conv_id"] not in lines:
-                        lines.append(row["conv_id"])
-        start += _SCAN_CHUNK
+    found = Links({row["id"]: [] for row in owned})
+    found.watermark = _newest(store)
+    if owned:
+        _scan(store, {row["id"]: row["conv_id"] for row in owned},
+              min(row["message_id"] for row in owned), found.watermark, found)
     return found
+
+
+def refreshed(store, links: dict[str, list[str]] | None, conv_id: str) -> dict[str, list[str]]:
+    """``links`` brought up to date for the files ``conv_id`` owns now, just before it is erased.
+
+    Files that reached the line after the batch scan are scanned in full; for every other file only
+    the messages newer than the scan are read, so a forward committed since is not missed.
+    """
+    owned = store._query("SELECT id, message_id FROM images WHERE conv_id=?", (conv_id,))
+    seen = links.watermark if isinstance(links, Links) else 0
+    fresh = Links({key: list(value) for key, value in (links or {}).items()})
+    fresh.watermark = _newest(store)
+    new = [row for row in owned if row["id"] not in fresh]
+    for row in new:
+        fresh[row["id"]] = []
+    if new:
+        _scan(store, {row["id"]: conv_id for row in new}, min(row["message_id"] for row in new),
+              fresh.watermark, fresh)
+    fresh_ids = {row["id"] for row in new}
+    known = {row["id"]: conv_id for row in owned if row["id"] not in fresh_ids}
+    if known:
+        _scan(store, known, seen + 1, fresh.watermark, fresh)
+    return fresh
 
 
 def holder(store, links: list[str], erasing: str) -> str | None:

@@ -38,11 +38,11 @@ def _refs(root: str, pattern: str) -> list[str]:
     return listing.stdout.splitlines() if listing.returncode == 0 else []
 
 
-def drop_recovery_refs(root: str, line_id: str) -> None:
-    """Delete every ``refs/partyline/discarded/*/<line id>/*`` ref in the repository."""
+def recovery_refs(root: str, line_id: str) -> list[str]:
+    """Every ``refs/partyline/discarded/*/<line id>/*`` ref in the repository."""
     marker = DISCARDED.count("/") + 2  # the segment after the audit id
-    _delete(root, [ref for ref in _refs(root, DISCARDED)
-                   if len(parts := ref.split("/")) > marker and parts[marker] == line_id])
+    return [ref for ref in _refs(root, DISCARDED)
+            if len(parts := ref.split("/")) > marker and parts[marker] == line_id]
 
 
 def checked_out(root: str, ignore: tuple[str, ...] = ()) -> set[str]:
@@ -88,15 +88,15 @@ def drop_snapshot_bundles(db, root: str, line_id: str, paths: list[str]) -> None
             shutil.rmtree(directory, ignore_errors=True)  # only kept.json notes are left
 
 
-def drop_branches(db, root: str, line_id: str, names: list[str]) -> None:
-    """Delete each named branch and its ``host-``/``mirror-`` siblings, unless another line uses it."""
-    if not names:
-        return
+def branch_refs(db, root: str, line_id: str, names: list[str], ignore: tuple[str, ...] = ()) -> list[str]:
+    """Each named branch and its ``host-``/``mirror-`` siblings that exist and no other line uses.
+
+    ``ignore`` lists checkouts that are about to go, so their branch does not count as busy.
+    """
     rest = {name.split("/", 1)[1] if "/" in name else name for name in names}
-    busy = checked_out(root) | owned_elsewhere(db, line_id, root)
+    busy = checked_out(root, ignore) | owned_elsewhere(db, line_id, root)
     wanted = {prefix + name for name in rest for prefix in BRANCH_PREFIXES} - busy
-    _delete(root, [ref for ref in _refs(root, "refs/heads")
-                   if ref.removeprefix("refs/heads/") in wanted])
+    return [ref for ref in _refs(root, "refs/heads") if ref.removeprefix("refs/heads/") in wanted]
 
 
 def _targets(db, conv: dict) -> list[tuple[str, str, str]]:
@@ -107,37 +107,48 @@ def _targets(db, conv: dict) -> list[tuple[str, str, str]]:
     return [row for row in found if os.path.isdir(row[0])]
 
 
-def _locked(root: str, line_id: str, names: list[str], paths: list[str], db) -> str | None:
-    """A branch (or the packed list) another Git process holds a lock on, found before anything is removed."""
-    rest = {name.split("/", 1)[1] if "/" in name else name for name in names}
-    busy = checked_out(root, tuple(paths)) | owned_elsewhere(db, line_id, root)
-    wanted = [ref for ref in _refs(root, "refs/heads")
-              if ref.removeprefix("refs/heads/") in {p + n for n in rest for p in BRANCH_PREFIXES} - busy]
-    if not wanted:
-        return None
-    common = _git("rev-parse", "--git-common-dir", cwd=root).stdout.strip() or ".git"
-    base = os.path.join(root, common)
-    for lock in [*(os.path.join(base, ref + ".lock") for ref in wanted),
-                 os.path.join(base, "packed-refs.lock")]:
-        if os.path.lexists(lock):
-            return lock
-    return None
+def _anchors(root: str, names: list[str]) -> list[str]:
+    anchors = {f"{ANCHOR}/{name.removeprefix('line/')}" for name in names}
+    return [ref for name in names for ref in _refs(root, f"{ANCHOR}/{name.removeprefix('line/')}")
+            if ref in anchors]
+
+
+def check_locks(db, conv: dict) -> None:
+    """Read-only: refuse with 409 if Git holds a lock on any ref this delete will remove.
+
+    Covers recovery refs, preserved-worktree refs, task anchors and branches, so the whole
+    selection can be checked before the first line changes.
+    """
+    targets = _targets(db, conv)
+    for root in dict.fromkeys(row[0] for row in targets):
+        paths = [path for repo, _, path in targets if repo == root]
+        names = [name for repo, name, _ in targets if repo == root]
+        refs = [*recovery_refs(root, conv["id"]),
+                *(ref for path in paths for ref in preserved_refs(root, path)),
+                *_anchors(root, names), *branch_refs(db, root, conv["id"], names, tuple(paths))]
+        if not refs:
+            continue
+        common = _git("rev-parse", "--git-common-dir", cwd=root).stdout.strip() or ".git"
+        base = os.path.join(root, common)
+        for lock in [*(os.path.join(base, ref + ".lock") for ref in refs),
+                     os.path.join(base, "packed-refs.lock")]:
+            if os.path.lexists(lock):
+                raise HTTPException(409, f"git is holding {lock}; retry the delete")
 
 
 def clear_refs(db, conv: dict) -> None:
     """Everything of the line's in Git that can go while its checkout still exists.
 
-    Runs before the checkout is removed, so a refusal (a ref or branch another Git process holds
-    locked) leaves the line, its files and its checkout untouched and the delete can be retried.
+    Runs before the checkout is removed and only after :func:`check_locks`, so a refusal leaves
+    the line, its files and its checkout untouched and the delete can be retried.
     """
+    check_locks(db, conv)
     targets = _targets(db, conv)
     for root in dict.fromkeys(row[0] for row in targets):
         paths = [path for repo, _, path in targets if repo == root]
-        drop_recovery_refs(root, conv["id"])
+        _delete(root, recovery_refs(root, conv["id"]))
         drop_snapshot_bundles(db, root, conv["id"], paths)
         _delete(root, [ref for path in paths for ref in preserved_refs(root, path)])
-        if lock := _locked(root, conv["id"], [name for repo, name, _ in targets if repo == root], paths, db):
-            raise HTTPException(409, f"git is holding {lock}; retry the delete")
 
 
 def erase_branches(db, conv: dict) -> None:
@@ -150,10 +161,7 @@ def erase_branches(db, conv: dict) -> None:
     for root in dict.fromkeys(root for root, _ in gone):
         names = [name for repo, name in gone if repo == root]
         try:
-            _delete(root, [ref for name in names for ref in
-                           _refs(root, f"{ANCHOR}/{name.removeprefix('line/')}")
-                           if ref == f"{ANCHOR}/{name.removeprefix('line/')}"])
-            drop_branches(db, root, conv["id"], names)
+            _delete(root, [*_anchors(root, names), *branch_refs(db, root, conv["id"], names)])
         except HTTPException as exc:
             raise HTTPException(
                 409, f"checkout removed, branch cleanup refused; retry the delete: {exc.detail}") from exc
