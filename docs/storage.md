@@ -73,7 +73,14 @@ background, and any purge step slower than 500 ms is logged as
 `refs/partyline/discarded/storage-*` ref is made for the line's worktree or fence mirror, any
 `refs/partyline/discarded/*/<line id>/*` ref that retirement made for it is deleted, and so are its
 `line/*`, `host-line/*` and `mirror-line/*` branches. Git objects may linger until Git's own collection;
-Partyline does not run `gc`. Captain retirement keeps its recovery refs, as described above.
+Partyline does not run `gc`. A branch another checkout or line still uses is never deleted, and the task anchor
+`refs/partyline/tasks/<slug>` and preserved-worktree refs go with the line. Archived child lines are
+always erased with their parent; live children need `include_children`. A whole selection is checked
+for known blockers (a saved restart plan, children outside it) before the first line changes, and a
+review or scratch checkout git will not release, or a git refusal, stops the delete with 409 and keeps
+the line's rows so it can be retried. An upload that a message on a surviving line still links (a
+forwarded message) is kept and moves to that line. Captain retirement keeps its recovery refs, as
+described above.
 
 **Clean up now** invokes the same cleanup in one click (`POST /api/storage/cleanup`),
 returns `{removed, freed_bytes, skipped}`, and shows bytes freed plus every kept

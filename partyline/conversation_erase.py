@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Request
 from .auth_guard import request_principal
 from .contracts import ConversationsChangedEvent
 from .conversation_contracts import EraseResponse
-from .conversation_purge import erase_order, execute_purge
+from .conversation_purge import erase_order, execute_purge, preflight
 from .global_sweeps import request_sweep
 from .machine_scope import deny_unless, is_human
 from .retirement_force import admission
@@ -28,6 +28,7 @@ def register_erase_route(app: FastAPI, server):
         kept: list[dict[str, str]] = []
         with admission(db, conv_id, include_children):
             lines = erase_order(db, conv_id, include_children)
+            preflight(db, lines)  # every known blocker, before the first line changes
             try:
                 for conv in lines:
                     result = await execute_purge(runtime, s.media, db, conv, sweep=False)

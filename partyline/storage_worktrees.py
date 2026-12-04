@@ -115,8 +115,14 @@ def remove_worktree(db, root, path, owner=None, purging=False, *, recovery=None,
         if common:
             recovery.watch(common)
     if dangling:
-        durable = recovery.reachable(root) if recovery else None
-        before, algorithm = recover_dangling(root, path, reachable_objects=durable, **options)
+        if purging:  # a delete keeps no copy; only the identity guards against a change
+            algorithm = rev(root, 'rev-parse', '--show-object-format')
+            if algorithm not in ('sha1', 'sha256'):
+                return 'cannot determine orphan object format; retained'
+            before = identity(path, excluded, algorithm)
+        else:
+            durable = recovery.reachable(root) if recovery else None
+            before, algorithm = recover_dangling(root, path, reachable_objects=durable, **options)
         with db._runtime_serialized():
             if reason := protected(db, path, owner, purging):
                 return reason
@@ -141,7 +147,8 @@ def remove_worktree(db, root, path, owner=None, purging=False, *, recovery=None,
         repo = root
         if owner and (spaces := workspaces(db, owner['id'])):
             repo = spaces[0]['repository']
-        recover_plain(repo, path, **options)
+        if not purging:
+            recover_plain(repo, path, **options)
         with db._runtime_serialized():
             if reason := protected(db, path, owner, purging):
                 return reason

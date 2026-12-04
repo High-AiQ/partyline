@@ -19,7 +19,6 @@ from .contracts import ConversationDeletedEvent, ConversationsChangedEvent
 from .global_sweeps import request_sweep
 from .hierarchy import ancestors, child_ids, descendants
 from .line_rows import erase_line_rows
-from .machine_scope import deny_purge_if_parent_refs
 from .purge_refs import erase_git_leftovers
 from .purge_timing import purge_step
 from .reports import purge_conversation as purge_reports
@@ -39,14 +38,32 @@ async def _end_live_line(runtime, conv_id: str) -> None:
         await hub.window_grants.expire()  # consent given to a line ends with the line
 
 
+def preflight(db, convs: list[dict]) -> None:
+    """Refuse a whole selection for any blocker known up front, before the first line changes."""
+    selected = {conv["id"] for conv in convs}
+    planned = planned_ids(db)
+    for conv in convs:
+        if any(child not in selected for child in child_ids(db, conv["id"])):
+            raise HTTPException(409, "unlink or purge child lines first")
+        if any(att["id"] in planned for att in db.list_attachments(conv["id"])):
+            raise HTTPException(
+                409, "line has attachments in the saved restart plan; clear the plan first")
+
+
+def _keep_failed_auxiliary(db, conv_id: str) -> None:
+    """A review or scratch checkout git would not release keeps its row, so the delete can be retried."""
+    left = [row["path"] for table in ("review_worktrees", "scratch_worktrees") for row in db._exec(
+        f"SELECT path FROM {table} WHERE conv_id=?", (conv_id,)).fetchall()]
+    if left:
+        raise HTTPException(
+            409, "auxiliary worktree cleanup failed; retry the delete: " + ", ".join(left[:3]))
+
+
 async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True) -> dict:
     """Erase one line for good. ``sweep=False`` leaves the shared sweep to the batch caller."""
     conv_id = conv["id"]
     live = not conv.get("archived_at")
-    deny_purge_if_parent_refs(db, conv_id)
-    planned = planned_ids(db)
-    if any(att['id'] in planned for att in db.list_attachments(conv_id)):
-        raise HTTPException(409, "line has attachments in the saved restart plan; clear the plan first")
+    preflight(db, [conv])
     if live:
         with purge_step("end_live_line", conv_id):
             await _end_live_line(runtime, conv_id)
@@ -63,6 +80,7 @@ async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True) -
     with purge_step("auxiliary_worktrees", conv_id):
         await asyncio.to_thread(prune_review_worktrees, db, conv_id)
         await asyncio.to_thread(prune_scratch_worktrees, db, conv_id)
+        _keep_failed_auxiliary(db, conv_id)
     cwd = conv.get("cwd") or ""
     kept = next((item["reason"] for item in report["skipped"] if item["path"] == cwd), None)
     with purge_step("git_leftovers", conv_id):
@@ -75,17 +93,32 @@ async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True) -
     return {"worktree_kept_reason": kept}
 
 
-async def purge_lines(runtime, media, db, convs: list[dict]) -> list[str]:
-    """Purge each line in the order given, with one shared sweep afterwards."""
+async def purge_lines(runtime, media, db, convs: list[dict]) -> tuple[list[str], list[dict[str, str]]]:
+    """Purge each line in the order given, with one shared sweep afterwards.
+
+    A line that cannot be purged (a checkout git will not release) is reported and left in place;
+    so is every line above it, since a parent cannot go before its children.
+    """
     purged: list[str] = []
+    skipped: list[dict[str, str]] = []
+    blocked: set[str] = set()
     try:
         for conv in convs:
-            await execute_purge(runtime, media, db, conv, sweep=False)
+            if conv["id"] in blocked:
+                skipped.append({"id": conv["id"], "reason": "a child line could not be purged"})
+                blocked.update(ancestors(db, conv["id"]))
+                continue
+            try:
+                await execute_purge(runtime, media, db, conv, sweep=False)
+            except HTTPException as exc:
+                skipped.append({"id": conv["id"], "reason": str(exc.detail)})
+                blocked.update(ancestors(db, conv["id"]))
+                continue
             purged.append(conv["id"])
     finally:
         if purged:
             request_sweep(db)
-    return purged
+    return purged, skipped
 
 
 async def execute_purge_all_archived(runtime, media, db) -> dict:
@@ -110,17 +143,20 @@ async def execute_purge_all_archived(runtime, media, db) -> dict:
     targets = sorted(
         to_purge.values(), key=lambda c: len(ancestors(db, c["id"])), reverse=True
     )
-    purged = await purge_lines(runtime, media, db, targets)
+    purged, failed = await purge_lines(runtime, media, db, targets)
+    skipped += failed
     if purged:
         await runtime.broadcast_all(ConversationsChangedEvent())
     return {"purged": purged, "skipped": skipped}
 
 
 def erase_order(db, conv_id: str, include_children: bool) -> list[dict]:
-    """The lines to erase, deepest first. A parent that keeps a child is refused."""
-    ids = [conv_id]
-    if include_children:
-        ids = [*reversed(descendants(db, conv_id)), conv_id]
-    elif child_ids(db, conv_id):
+    """The lines to erase, deepest first.
+
+    Archived descendants always go with their parent, since a line cannot be purged while it has
+    children. A live descendant needs ``include_children``; without it the whole call is refused.
+    """
+    lines = [db.get_conversation(line_id) for line_id in descendants(db, conv_id)]
+    if not include_children and any(not line.get("archived_at") for line in lines):
         raise HTTPException(409, "line has child lines; include them or unlink them first")
-    return [db.get_conversation(line_id) for line_id in ids]
+    return [*reversed(lines), db.get_conversation(conv_id)]

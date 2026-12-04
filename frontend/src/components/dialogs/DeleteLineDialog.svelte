@@ -39,30 +39,47 @@
   const childIds = $derived(descendantLineIds(conversation.id, room.conversations));
   let includeChildren = $state<boolean>(false);
 
+  // Changing the checkbox changes what will be erased, so the confirmation stays out of reach until the
+  // new target set has been read; an answer for an older set is dropped.
+  let checking = $state(true);
+
   $effect(() => {
     const targetIds = includeChildren ? [conversation.id, ...childIds] : [conversation.id];
+    const withChildren = includeChildren;
+    let current = true;
+    checking = true;
     // The unsaved-work check is advice, not a gate: when it cannot run (too many
     // files to inspect, a git failure) the delete is still the person's call.
-    const checked = erasePreview(conversation.id, includeChildren).then(
+    const checked = erasePreview(conversation.id, withChildren).then(
       (result) => {
-        preview = result;
-        previewFailed = false;
+        if (current) {
+          preview = result;
+          previewFailed = false;
+        }
       },
       () => {
-        preview = null;
-        previewFailed = true;
+        if (current) {
+          preview = null;
+          previewFailed = true;
+        }
       },
     );
     Promise.all([Promise.all(targetIds.map((id) => api.conversation(id))), checked])
       .then(([details]) => {
-        live = details.flatMap((detail) => detail.attachments.filter(isLive));
+        if (current) live = details.flatMap((detail) => detail.attachments.filter(isLive));
       })
       .catch(() => {
-        failed = true;
+        if (current) failed = true;
       })
       .finally(() => {
-        loading = false;
+        if (current) {
+          loading = false;
+          checking = false;
+        }
       });
+    return () => {
+      current = false;
+    };
   });
 
   const plural = (count: number, noun: string) => `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
@@ -116,7 +133,7 @@
   {:else}
     <p class="dialog-text">
       Deleting this line stops its attached processes and permanently erases its messages, uploads, notes,
-      task records and worktree. It cannot be undone.
+      task records and worktree, and those of any archived child lines. It cannot be undone.
     </p>
 
     {#if childIds.length}
@@ -161,13 +178,17 @@
       <div class="line-status error">{warnError}</div>
     {/if}
 
-    <ConfirmForm
-      phrase={conversation.name}
-      prompt="type the line name to delete it permanently"
-      label="delete forever — cannot be undone"
-      busyLabel="deleting…"
-      onconfirm={remove}
-      oncancel={close}
-    />
+    {#if checking}
+      <div class="dialog-note">checking what will be lost…</div>
+    {:else}
+      <ConfirmForm
+        phrase={conversation.name}
+        prompt="type the line name to delete it permanently"
+        label="delete forever — cannot be undone"
+        busyLabel="deleting…"
+        onconfirm={remove}
+        oncancel={close}
+      />
+    {/if}
   {/if}
 </Modal>

@@ -1,0 +1,126 @@
+"""What a delete must not touch, must not leave behind, and must refuse before it starts."""
+
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+from partyline import global_sweeps, server
+from partyline.conversation_erase import register_erase_route
+from partyline.media import MediaStore
+from partyline.media_files import prepared_file
+from partyline.worktree_cleanup import preserve_tip
+from tests.orchestrator_fixture import git
+from tests.storage_cleanup_fixture import CleanupFixture
+
+
+class EraseGuardsTest(CleanupFixture):
+    def setUp(self):
+        super().setUp()
+        self.media = MediaStore(self.db, Path(self.directory.name) / 'media')
+        patcher = patch.object(server, 'media', self.media, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        register_erase_route(self.app, lambda: server)
+        patcher = patch.dict(os.environ, {'PARTYLINE_TMP_BASE': str(Path(self.directory.name) / 'tmp')})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def erase(self, line, **params):
+        return self.client.delete(f'/api/conversations/{line}/erase', params=params)
+
+    def upload(self, line, content=b'abc'):
+        message = self.db.add_message(line, 'owner', 'human', 'file')
+        return self.media.store(line, message['id'], [prepared_file((content, 'n.txt', 'text/plain'))],
+                                None, None)[0].id
+
+    async def test_a_branch_another_checkout_has_out_survives(self):
+        self.child('doomed', archived=False)
+        other = self.child('neighbour', archived=False)
+        git(other, 'checkout', '-q', '-b', 'host-line/doomed')
+        self.assertEqual(self.erase('doomed').status_code, 200)
+        self.assertIn('host-line/doomed', git(self.repo, 'branch', '--list', 'host-line/doomed'))
+        self.assertTrue(other.exists())
+        await global_sweeps.settled()
+
+    async def test_task_anchor_and_preserved_worktree_refs_go_too(self):
+        cwd = self.child('doomed', archived=False)
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        git(self.repo, 'update-ref', 'refs/partyline/tasks/doomed', head)
+        git(self.repo, 'update-ref', 'refs/partyline/tasks/neighbour', head)
+        preserve_tip(self.repo, str(cwd), head)
+        self.assertEqual(self.erase('doomed').status_code, 200)
+        refs = git(self.repo, 'for-each-ref', '--format=%(refname)').splitlines()
+        self.assertEqual([r for r in refs if 'doomed' in r or 'preserved-worktrees' in r], [])
+        self.assertIn('refs/partyline/tasks/neighbour', refs)
+        await global_sweeps.settled()
+
+    async def test_a_plain_task_folder_is_removed_without_a_recovery_tree(self):
+        plain = Path(self.repo) / '.partyline-worktrees' / 'plain-line'
+        plain.mkdir(parents=True)
+        (plain / 'unique').write_text('content')
+        self.db.create_conversation('plain-line', 'plain-line')
+        self.db._exec("UPDATE conversations SET parent_id='root',cwd=? WHERE id='plain-line'", (str(plain),))
+        with patch('partyline.storage_worktrees.recover_plain') as recover:
+            self.assertEqual(self.erase('plain-line').status_code, 200)
+        recover.assert_not_called()
+        self.assertFalse(plain.exists())
+        self.assertEqual(git(self.repo, 'for-each-ref', 'refs/partyline/discarded'), '')
+        await global_sweeps.settled()
+
+    async def test_a_stopped_process_session_transcript_goes_with_the_line(self):
+        self.child('doomed', archived=False)
+        home = self.att('stopped', status='detached', conv='doomed')
+        self.assertTrue((home / 'session.jsonl').exists())
+        self.assertEqual(self.erase('doomed').status_code, 200)
+        self.assertFalse(home.exists())
+        await global_sweeps.settled()
+
+    async def test_media_a_surviving_line_quotes_survives_with_that_line(self):
+        self.child('doomed', archived=False)
+        quoted, private = self.upload('doomed', b'quoted'), self.upload('doomed', b'private')
+        self.db.add_message('root', 'someone', 'human',
+                            f'forwarded from doomed\n/api/media/{quoted}/slim')
+        self.assertEqual(self.erase('doomed').status_code, 200)
+        found = self.media.file_for(quoted, 'original')
+        self.assertIsNotNone(found)
+        self.assertTrue(found[0].is_file())
+        self.assertIsNone(self.media.file_for(private, 'original'))
+        self.assertEqual(self.db._exec('SELECT conv_id FROM images WHERE id=?', (quoted,)).fetchone()[0],
+                         'root')
+        await global_sweeps.settled()
+
+    async def test_a_blocked_subtree_changes_nothing(self):
+        self.child('parent', archived=False)
+        self.child('leaf', archived=False)
+        self.db._exec("UPDATE conversations SET parent_id='parent' WHERE id='leaf'")
+        self.att('planned', status='detached', conv='parent')
+        self.plan(['planned'])
+        response = self.erase('parent', include_children='true')
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIsNotNone(self.db.get_conversation('leaf'))
+        self.assertIsNotNone(self.db.get_conversation('parent'))
+
+    async def test_an_archived_child_goes_with_its_parent_without_the_flag(self):
+        self.child('parent', archived=False)
+        self.child('old', archived=True)
+        self.db._exec("UPDATE conversations SET parent_id='parent' WHERE id='old'")
+        response = self.erase('parent')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['purged'], ['old', 'parent'])
+        await global_sweeps.settled()
+
+    async def test_a_checkout_git_will_not_release_keeps_its_row_and_the_line(self):
+        self.child('doomed', archived=False)
+        sha = git(self.repo, 'rev-parse', 'HEAD')
+        path = os.path.join(self.repo, '.review', 'doomed')
+        git(self.repo, 'worktree', 'add', '--detach', path, sha)
+        self.db._exec('INSERT INTO review_worktrees(path,conv_id,sha,created_at) VALUES(?,?,?,0)',
+                      (path, 'doomed', sha))
+        with patch('partyline.review_worktrees.remove_review_path', return_value=False):
+            response = self.erase('doomed')
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn('auxiliary worktree cleanup failed', response.text)
+        self.assertIsNotNone(self.db.get_conversation('doomed'))
+        self.assertEqual(self.db._exec('SELECT count(*) FROM review_worktrees').fetchone()[0], 1)
+        self.assertTrue(os.path.isdir(path))
+        await global_sweeps.settled()

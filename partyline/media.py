@@ -13,6 +13,7 @@ touches SQLite and the disk.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sqlite3
 from pathlib import Path
@@ -236,13 +237,48 @@ class MediaStore:
             if path and path.is_relative_to(self.root.resolve()):
                 path.unlink(missing_ok=True)
 
+    def _forwarded_elsewhere(self, conv_id: str, ids: set[str]) -> dict[str, str]:
+        """Files of this line that a message on another line still links to, with that line."""
+        found: dict[str, str] = {}
+        if not ids:
+            return found
+        for row in self._query(
+                "SELECT conv_id, body FROM messages WHERE conv_id<>? AND body LIKE '%/api/media/%'",
+                (conv_id,)):
+            for file_id in _MEDIA_LINK.findall(row["body"] or ""):
+                if file_id in ids:
+                    found.setdefault(file_id, row["conv_id"])
+        return found
+
     def delete_conversation(self, conv_id: str) -> None:
-        """Purging a line destroys its uploaded files too — that is what purge means."""
-        shutil.rmtree(self._conv_dir(conv_id), ignore_errors=True)
+        """Purging a line destroys the files it owns; one a surviving line quotes moves to that line.
+
+        A forwarded message keeps the original URL, so the file must outlive its first line.
+        Ownership (and with it the read permission) passes to the line that links it.
+        """
+        owned = self._query(
+            "SELECT id, path, thumb_path, slim_path, readable_path FROM images WHERE conv_id=?",
+            (conv_id,))
+        keep = self._forwarded_elsewhere(conv_id, {row["id"] for row in owned})
         with self.db.lock:
+            for file_id, holder in keep.items():
+                self.db.conn.execute("UPDATE images SET conv_id=? WHERE id=?", (holder, file_id))
             self.db.conn.execute("DELETE FROM images WHERE conv_id=?", (conv_id,))
             self.db.conn.commit()
+        if not keep:
+            shutil.rmtree(self._conv_dir(conv_id), ignore_errors=True)
+            return
+        root = self.root.resolve()
+        for row in owned:
+            if row["id"] in keep:
+                continue
+            for relative in (row["path"], row["thumb_path"], row["slim_path"], row["readable_path"]):
+                path = (self.root / relative).resolve() if relative else None
+                if path and path.is_relative_to(root):
+                    path.unlink(missing_ok=True)
 
+
+_MEDIA_LINK = re.compile(r"/api/media/([\w-]+)")
 
 __all__ = [
     "ARTWORK_DIR",

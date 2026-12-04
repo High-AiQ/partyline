@@ -33,6 +33,7 @@ function clean(ids: string[]) {
 
 async function confirm(name: string): Promise<HTMLButtonElement> {
   const input = await vi.waitFor(() => {
+    if (document.body.textContent.includes("checking what will be lost")) throw new Error("still checking");
     const el = document.querySelector("#confirmPhrase");
     if (!(el instanceof HTMLInputElement)) throw new Error("no confirm input");
     return el;
@@ -79,6 +80,9 @@ describe("delete line dialog", () => {
       const box = document.querySelector(".dialog-check input");
       if (!(box instanceof HTMLInputElement)) throw new Error("no checkbox");
       box.click();
+      await vi.waitFor(() => {
+        expect(preview).toHaveBeenCalledTimes(2);
+      });
       const button = await confirm("root");
       button.click();
       await vi.waitFor(() => {
@@ -89,6 +93,36 @@ describe("delete line dialog", () => {
       });
       expect(archive).not.toHaveBeenCalled();
       expect(room.notice?.message).toBe("line deleted permanently");
+    } finally {
+      void unmount(dialog);
+    }
+  });
+
+  it("keeps the confirmation away while the preview for a changed target set loads", async () => {
+    room.conversations = [line("root", null), line("kid", "root")];
+    let release: (value: ReturnType<typeof clean>) => void = () => undefined;
+    preview.mockResolvedValueOnce(clean(["root"]));
+    preview.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        }),
+    );
+    const dialog = open(line("root", null));
+    try {
+      await confirm("root");
+      const box = document.querySelector(".dialog-check input");
+      if (!(box instanceof HTMLInputElement)) throw new Error("no checkbox");
+      box.click();
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("checking what will be lost");
+      });
+      expect(
+        [...document.querySelectorAll("button")].some((b) => b.textContent.includes("delete forever")),
+      ).toBe(false);
+      release(clean(["root", "kid"]));
+      await confirm("root");
+      expect(document.body.textContent).not.toContain("checking what will be lost");
     } finally {
       void unmount(dialog);
     }
@@ -184,6 +218,9 @@ describe("delete line dialog", () => {
       const box = document.querySelector(".dialog-check input");
       if (!(box instanceof HTMLInputElement)) throw new Error("no checkbox");
       box.click();
+      await vi.waitFor(() => {
+        expect(preview).toHaveBeenCalledTimes(2);
+      });
       const button = await confirm("root");
       button.click();
       await vi.waitFor(() => {
