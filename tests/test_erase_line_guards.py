@@ -10,6 +10,7 @@ from partyline.conversation_erase import register_erase_route
 from fastapi import HTTPException
 
 from partyline.conversation_purge import execute_purge, purge_lines
+from partyline.deleting import being_deleted, is_deleting
 from partyline.media import MediaStore
 from partyline.media_files import prepared_file
 from partyline.purge_refs import drop_snapshot_bundles
@@ -401,21 +402,24 @@ class EraseGuardsTest(CleanupFixture):
         real = self.media.delete_conversation
 
         def watch(conv_id, shared=None):
-            seen.append((conv_id, set(self.db.retiring_lines)))
+            seen.append((conv_id, is_deleting(self.db, conv_id)))
             return real(conv_id, shared)
 
         self.media.delete_conversation = watch
         await execute_purge(self.runtime, self.media, self.db, self.db.get_conversation('one'))
-        self.assertEqual(seen, [('one', {'one'})])
-        self.assertEqual(self.db.retiring_lines, set())
+        self.assertEqual(seen, [('one', True)])
+        self.assertFalse(is_deleting(self.db, 'one'))
         await purge_lines(self.runtime, self.media, self.db, [self.db.get_conversation('two')])
-        self.assertEqual(seen[1], ('two', {'two'}))
-        self.assertEqual(self.db.retiring_lines, set())
+        self.assertEqual(seen[1], ('two', True))
+        self.assertFalse(is_deleting(self.db, 'two'))
         await global_sweeps.settled()
 
-    async def test_a_live_erase_keeps_its_own_marks_when_the_purge_ends(self):
-        self.child('doomed', archived=False)
-        self.db.retiring_lines = {'doomed', 'other'}
-        await execute_purge(self.runtime, self.media, self.db, self.db.get_conversation('doomed'))
-        self.assertEqual(self.db.retiring_lines, {'doomed', 'other'})
-        await global_sweeps.settled()
+    async def test_overlapping_purges_of_one_line_keep_it_marked_until_the_last_ends(self):
+        with being_deleted(self.db, ['one']):
+            with being_deleted(self.db, ['one', 'two']):
+                self.assertTrue(is_deleting(self.db, 'two'))
+            self.assertTrue(is_deleting(self.db, 'one'))
+            self.assertFalse(is_deleting(self.db, 'two'))
+        self.assertFalse(is_deleting(self.db, 'one'))
+        self.db.retiring_lines = {'live'}
+        self.assertTrue(is_deleting(self.db, 'live'))

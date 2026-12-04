@@ -85,7 +85,7 @@ checked for a Git lock, read-only, for the whole selection before the first line
 delete loses nothing. Only the branch itself goes after the checkout; if Git
 refuses that, the answer says the checkout is already gone and a retry finishes the delete. Uploads,
 reports, temp folders and rows go as one step under one lock, so a forwarded upload is never handed
-to a line another erase is removing; messages of a line being deleted (live erase or archive purge, single or all) cannot be forwarded, and
+to a line another erase is removing; messages of a line being deleted (live erase or archive purge, single or all) cannot be forwarded (each purge counts its lines, so overlapping purges of one line keep it marked until the last ends), and
 messages added since the scan are read again just before its uploads go. An upload that a message on a line
 that still exists links (a forwarded message; a line skipped or refused in the same batch counts) moves, every variant and its ownership, into that line's media folder (staged first, so an interrupted hand-over keeps the old paths valid); one
 scan of the messages after the oldest upload, in chunks and off the event loop, finds them for the

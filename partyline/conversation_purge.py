@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from contextlib import contextmanager
 
 from fastapi import HTTPException
 
@@ -18,6 +17,7 @@ from . import docker_relay
 from .attachment_tmp import reap_line_tmp
 from .bridge_service import close_for_line
 from .contracts import ConversationDeletedEvent, ConversationsChangedEvent
+from .deleting import being_deleted
 from .global_sweeps import request_sweep
 from .hierarchy import ancestors, child_ids, descendants
 from .line_rows import erase_line_rows
@@ -63,22 +63,6 @@ def _keep_failed_auxiliary(db, conv_id: str) -> None:
 
 
 _OWNED = threading.Lock()
-
-
-@contextmanager
-def being_deleted(db, ids):
-    """Mark lines as going away, so nothing new (a forward of their messages) starts from them.
-
-    A live erase has marked them already (``retirement_force.admission``); the archive purge routes
-    come here, and only what this call added is cleared again.
-    """
-    active = getattr(db, "retiring_lines", set())
-    added = set(ids) - active
-    db.retiring_lines = active | added
-    try:
-        yield
-    finally:
-        db.retiring_lines = getattr(db, "retiring_lines", set()) - added
 
 
 def _erase_owned(db, media, conv_id: str, shared) -> None:

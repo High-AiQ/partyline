@@ -17,6 +17,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from .auth_guard import request_principal
+from .deleting import is_deleting
 from .machine_scope import deny_unless
 from .message_queries import select_message_by_id
 from .message_routing import post_identified
@@ -43,7 +44,7 @@ def forward_router(runtime) -> APIRouter:
         principal = request_principal(request)
         deny_unless(db, principal, conv_id, "read")
         deny_unless(db, principal, body.to, "write")
-        if conv_id in getattr(db, "retiring_lines", set()):
+        if is_deleting(db, conv_id):
             raise HTTPException(409, "this line is being deleted; its messages cannot be forwarded")
         message = select_message_by_id(db._exec, conv_id, message_id, visible=True)
         if message is None:
