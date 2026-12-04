@@ -16,7 +16,7 @@ from .contracts import ConversationArchivedEvent, ConversationDeletedEvent
 from .hierarchy import descendants
 
 
-async def archive_line(runtime, conv_id: str) -> list[str]:
+async def _archive_line(runtime, conv_id: str) -> list[str]:
     """Archive one line: announce it, stop its processes, mark it. Returns handles stopped."""
     await close_for_line(runtime, conv_id, "line archived")
     await runtime.broadcast(conv_id, ConversationArchivedEvent(conversation_id=conv_id))
@@ -26,9 +26,15 @@ async def archive_line(runtime, conv_id: str) -> list[str]:
     runtime.db.archive_conversation(conv_id)
     if hub := getattr(runtime, "screen_hub", None):
         await hub.window_grants.expire()  # consent given to a line ends with the line
-    from .worktree_recovery import heal_initializing
-    await asyncio.to_thread(heal_initializing, runtime.db)
     runtime.sockets.pop(conv_id, None)
+    return stopped
+
+
+async def archive_line(runtime, conv_id: str) -> list[str]:
+    """Archive one line, then recover only repositories it used."""
+    stopped = await _archive_line(runtime, conv_id)
+    from .worktree_recovery import heal_lines
+    await asyncio.to_thread(heal_lines, runtime.db, [conv_id])
     return stopped
 
 
@@ -44,6 +50,8 @@ async def archive_subtree(runtime, conv_id: str) -> tuple[list[str], list[str]]:
         if not (runtime.db.get_conversation(line_id) or {}).get("archived_at")
     ]
     for line_id in [*below, conv_id]:
-        stopped.extend(await archive_line(runtime, line_id))
+        stopped.extend(await _archive_line(runtime, line_id))
         archived.append(line_id)
+    from .worktree_recovery import heal_lines
+    await asyncio.to_thread(heal_lines, runtime.db, archived)
     return stopped, archived

@@ -174,11 +174,19 @@ def heal_initializing(db):
     from .worktree_paths import managed_root
 
     conversations = db.list_conversations(archived=False) + db.list_conversations(archived=True)
-    paths = {conv['cwd'] for conv in conversations if conv.get('cwd')}
-    paths.update(row['cwd'] for row in db._exec(
-        "SELECT DISTINCT cwd FROM attachments WHERE cwd IS NOT NULL AND cwd != ''").fetchall())
+    archived = {conv['id'] for conv in conversations if conv.get('archived_at')}
+    conversation_by_id = {conv['id']: conv for conv in conversations}
+    paths = {conv['cwd'] for conv in conversations if conv.get('cwd')
+             and (conv['id'] not in archived or os.path.isdir(conv['cwd']))}
+    for row in db._exec(
+        "SELECT conv_id,cwd FROM attachments WHERE cwd IS NOT NULL AND cwd != ''"
+    ).fetchall():
+        conv = conversation_by_id.get(row['conv_id'])
+        if not conv or not conv.get('archived_at') or os.path.isdir(row['cwd']):
+            paths.add(row['cwd'])
     roots = {row['repository'] for row in db._exec('SELECT repository FROM task_workspaces').fetchall()}
-    for base in {managed_root(path) or path for path in paths}:
+    bases = {os.path.normpath(managed_root(path) or path) for path in paths}
+    for base in sorted(bases):
         roots.add(base)
         if os.path.isdir(base):
             roots.update(repositories_under(base))
@@ -200,4 +208,52 @@ def heal_initializing(db):
             except (OSError, subprocess.SubprocessError) as error:
                 _warn_once(marker_root, error)
     for root in sorted(resolved):
+        heal_repository(db, root, conversations)
+
+
+def heal_lines(db, conv_ids):
+    """Heal registrations only in repositories used by the selected lines.
+
+    Unlike startup discovery, this intentionally does not walk directories for
+    nested repositories: each line's durable workspace records identify those
+    repositories without inspecting unrelated folders.
+    """
+    from .line_worktree import repo_root
+
+    conversations = db.list_conversations(archived=False) + db.list_conversations(archived=True)
+    requested = set(conv_ids)
+    selected = {row['id']: row for row in conversations if row['id'] in requested}
+    paths = {row['cwd'] for row in selected.values() if row.get('cwd')}
+    if selected:
+        placeholders = ','.join('?' for _ in selected)
+        paths.update(row['cwd'] for row in db._exec(
+            f"SELECT DISTINCT cwd FROM attachments WHERE conv_id IN ({placeholders}) "
+            "AND cwd IS NOT NULL AND cwd != ''", tuple(selected)).fetchall())
+
+    roots = set()
+    for path in paths:
+        if root := repo_root(path):
+            roots.add(root)
+
+    if selected:
+        placeholders = ','.join('?' for _ in selected)
+        for row in db._exec(
+            f'SELECT repository FROM task_workspaces WHERE conv_id IN ({placeholders})',
+            tuple(selected),
+        ).fetchall():
+            if root := repo_root(row['repository']):
+                roots.add(root)
+        for table, marker in (('review_worktrees', '/.review/'),
+                              ('scratch_worktrees', '/.scratch/')):
+            for row in db._exec(
+                f'SELECT path FROM {table} WHERE conv_id IN ({placeholders})',
+                tuple(selected),
+            ).fetchall():
+                path = row['path'].replace(os.sep, '/')
+                if marker in path:
+                    candidate = os.path.normpath(path.split(marker, 1)[0])
+                    if root := repo_root(candidate):
+                        roots.add(root)
+
+    for root in sorted(roots):
         heal_repository(db, root, conversations)
