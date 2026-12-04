@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from contextlib import contextmanager
 
 from fastapi import HTTPException
 
@@ -64,6 +65,22 @@ def _keep_failed_auxiliary(db, conv_id: str) -> None:
 _OWNED = threading.Lock()
 
 
+@contextmanager
+def being_deleted(db, ids):
+    """Mark lines as going away, so nothing new (a forward of their messages) starts from them.
+
+    A live erase has marked them already (``retirement_force.admission``); the archive purge routes
+    come here, and only what this call added is cleared again.
+    """
+    active = getattr(db, "retiring_lines", set())
+    added = set(ids) - active
+    db.retiring_lines = active | added
+    try:
+        yield
+    finally:
+        db.retiring_lines = getattr(db, "retiring_lines", set()) - added
+
+
 def _erase_owned(db, media, conv_id: str, shared) -> None:
     """The line's uploads, reports, temp folders and rows, as one step no other erase interleaves with.
 
@@ -77,8 +94,8 @@ def _erase_owned(db, media, conv_id: str, shared) -> None:
         erase_line_rows(db, conv_id)
 
 
-async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True,
-                        shared: dict[str, list[str]] | None = None) -> dict:
+async def _purge_one(runtime, media, db, conv: dict, *, sweep: bool = True,
+                     shared: dict[str, list[str]] | None = None) -> dict:
     """Erase one line for good. ``sweep=False`` leaves the shared sweep to the batch caller.
 
     Everything that can refuse and be retried (preflight, a review checkout or a Git ref git will not
@@ -115,7 +132,19 @@ async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True,
     return {"worktree_kept_reason": kept}
 
 
+async def execute_purge(runtime, media, db, conv: dict, **options) -> dict:
+    """Erase one line for good; its messages cannot be forwarded while it goes."""
+    with being_deleted(db, [conv["id"]]):
+        return await _purge_one(runtime, media, db, conv, **options)
+
+
 async def purge_lines(runtime, media, db, convs: list[dict]) -> tuple[list[str], list[dict[str, str]]]:
+    """Purge each line in the order given; no line of the batch can be forwarded from meanwhile."""
+    with being_deleted(db, [conv["id"] for conv in convs]):
+        return await _purge_batch(runtime, media, db, convs)
+
+
+async def _purge_batch(runtime, media, db, convs: list[dict]) -> tuple[list[str], list[dict[str, str]]]:
     """Purge each line in the order given, with one shared sweep afterwards.
 
     A line that cannot be purged (a checkout git will not release) is reported and left in place;
@@ -132,7 +161,7 @@ async def purge_lines(runtime, media, db, convs: list[dict]) -> tuple[list[str],
                 blocked.update(ancestors(db, conv["id"]))
                 continue
             try:
-                await execute_purge(runtime, media, db, conv, sweep=False, shared=shared)
+                await _purge_one(runtime, media, db, conv, sweep=False, shared=shared)
             except HTTPException as exc:
                 skipped.append({"id": conv["id"], "reason": str(exc.detail)})
                 blocked.update(ancestors(db, conv["id"]))

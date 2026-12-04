@@ -393,3 +393,29 @@ class EraseGuardsTest(CleanupFixture):
         self.assertEqual(response.status_code, 409, response.text)
         self.assertIsNotNone(self.db.get_conversation('leaf'))
         self.assertTrue(leaf.exists())
+
+    async def test_archive_purges_hold_the_forward_guard_until_they_finish(self):
+        self.child('one')
+        self.child('two')
+        seen = []
+        real = self.media.delete_conversation
+
+        def watch(conv_id, shared=None):
+            seen.append((conv_id, set(self.db.retiring_lines)))
+            return real(conv_id, shared)
+
+        self.media.delete_conversation = watch
+        await execute_purge(self.runtime, self.media, self.db, self.db.get_conversation('one'))
+        self.assertEqual(seen, [('one', {'one'})])
+        self.assertEqual(self.db.retiring_lines, set())
+        await purge_lines(self.runtime, self.media, self.db, [self.db.get_conversation('two')])
+        self.assertEqual(seen[1], ('two', {'two'}))
+        self.assertEqual(self.db.retiring_lines, set())
+        await global_sweeps.settled()
+
+    async def test_a_live_erase_keeps_its_own_marks_when_the_purge_ends(self):
+        self.child('doomed', archived=False)
+        self.db.retiring_lines = {'doomed', 'other'}
+        await execute_purge(self.runtime, self.media, self.db, self.db.get_conversation('doomed'))
+        self.assertEqual(self.db.retiring_lines, {'doomed', 'other'})
+        await global_sweeps.settled()
