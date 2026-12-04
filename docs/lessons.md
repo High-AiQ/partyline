@@ -2,13 +2,13 @@
 
 ## 2026-12-04 — A missing managed checkout still identifies its repository
 
-The false assumption was that a missing archived cwd carried no recovery information.
-A managed worktree path still names its repository after the checkout directory is gone;
-discarding that path can strand its initializing registration. Preserve the managed root
-as a recovery candidate without walking the missing directory. Recursive retirement must
-also batch recovery across the retired lines, or shared repositories are listed once per
-line. Regressions in `tests/test_worktree_recovery.py` and `tests/test_retirement_force.py`
-cover both cases.
+The false assumption was that a missing archived cwd carried no recovery information, and
+that every existing managed cwd belonged to the outer repository. A missing worktree path
+still names its managed root; an existing nested checkout must be resolved directly by Git
+before using that prefix. Otherwise recovery can miss nested registrations or inspect the
+wrong repository. Recursive retirement must also capture repository roots before auxiliary
+records are deleted, then batch only completed lines. Regressions in
+`tests/test_worktree_recovery.py` and `tests/test_retirement_auxiliary.py` cover these cases.
 
 ## 2026-12-02 — Inotify instances are process-wide scarce resources
 

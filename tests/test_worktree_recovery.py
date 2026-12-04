@@ -216,6 +216,21 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
             await archive_line(runtime, 'kid')
         self.assertNotIn(path, self.paths(self.repo))
 
+    async def test_archiving_existing_nested_cwd_resolves_its_nested_repository(self):
+        nested = self.make_repo('repo/nested')
+        placed = place_task(self.db, 'root', 'kid')
+        cwd = Path(placed['cwd']) / 'nested'
+        self.assertTrue(cwd.is_dir())
+        self.db._exec("DELETE FROM task_workspaces WHERE conv_id='kid'")
+        path = self.interrupted(nested, cwd / '.partyline-worktrees' / 'orphan')
+        self.db._exec("UPDATE conversations SET cwd=? WHERE id='kid'", (str(cwd),))
+        runtime = SimpleNamespace(db=self.db, broadcast=AsyncMock(),
+                                  stop_attachments=AsyncMock(return_value=[]), sockets={})
+        with patch('partyline.line_subtree.close_for_line', new=AsyncMock()), \
+             patch('partyline.line_subtree.docker_relay.stop', new=AsyncMock()):
+            await archive_line(runtime, 'kid')
+        self.assertNotIn(path, self.paths(nested))
+
     def test_startup_heals_missing_archived_managed_cwd_without_other_repo_records(self):
         path = self.interrupted(
             self.repo, self.repo / '.partyline-worktrees' / 'kid')

@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import shutil
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -53,6 +54,36 @@ class RetirementAuxiliaryTest(unittest.TestCase):
         for table, path in paths.items():
             self.assertFalse(os.path.exists(path))
             self.assertEqual(self.db._exec(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+
+    def test_recursive_retirement_recovers_repo_after_auxiliary_record_is_removed(self):
+        from partyline.worktree_recovery import registrations
+
+        child = self.child()
+        grand = self.child("grand", child["id"])
+        secondary = os.path.join(self.directory.name, "secondary")
+        os.makedirs(secondary)
+        base._git("init", "-q", "-b", "main", cwd=secondary)
+        base._git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "--allow-empty",
+                  "-qm", "initial", cwd=secondary)
+        sha = base._git("rev-parse", "HEAD", cwd=secondary).stdout.strip()
+        review = os.path.join(secondary, ".review", sha)
+        base._git("worktree", "add", "--detach", review, sha, cwd=secondary)
+        self.db._exec(
+            "INSERT INTO review_worktrees(path,conv_id,sha,created_at) VALUES(?,?,?,0)",
+            (review, grand["id"], sha),
+        )
+        orphan = os.path.join(secondary, ".partyline-worktrees", "orphan")
+        base._git("worktree", "add", "--no-checkout", "--detach", orphan, "HEAD", cwd=secondary)
+        gitdir = base._git("rev-parse", "--absolute-git-dir", cwd=orphan).stdout.strip()
+        Path(gitdir, "locked").write_text("initializing")
+        shutil.rmtree(orphan)
+
+        response = self.force(child, include_children=True)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn(orphan, {row["worktree"] for row in registrations(secondary)})
+        self.assertEqual(self.db._exec(
+            "SELECT count(*) FROM review_worktrees WHERE path=?", (review,)).fetchone()[0], 0)
 
     def test_dirty_auxiliary_work_is_preserved_reported_and_purge_releases_exemptions(self):
         child = self.child()
