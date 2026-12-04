@@ -45,11 +45,18 @@ def drop_recovery_refs(root: str, line_id: str) -> None:
                    if len(parts := ref.split("/")) > marker and parts[marker] == line_id])
 
 
-def checked_out(root: str) -> set[str]:
-    """Branches some worktree of this repository has checked out."""
+def checked_out(root: str, ignore: tuple[str, ...] = ()) -> set[str]:
+    """Branches some worktree of this repository has checked out, except those at ``ignore``."""
     listing = _git("worktree", "list", "--porcelain", cwd=root)
-    return {field.removeprefix("branch refs/heads/") for field in listing.stdout.splitlines()
-            if field.startswith("branch refs/heads/")} if listing.returncode == 0 else set()
+    if listing.returncode:
+        return set()
+    names, path = set(), ""
+    for field in listing.stdout.splitlines():
+        if field.startswith("worktree "):
+            path = field.removeprefix("worktree ")
+        elif field.startswith("branch refs/heads/") and path not in ignore:
+            names.add(field.removeprefix("branch refs/heads/"))
+    return names
 
 
 def owned_elsewhere(db, line_id: str, root: str) -> set[str]:
@@ -92,26 +99,61 @@ def drop_branches(db, root: str, line_id: str, names: list[str]) -> None:
                    if ref.removeprefix("refs/heads/") in wanted])
 
 
-def erase_git_leftovers(db, conv: dict) -> None:
-    """Recovery refs always; branches only once the worktree that has them checked out is gone."""
-    line_id, cwd = conv["id"], conv.get("cwd") or ""
-    branches: dict[str, list[str]] = {}
-    paths: dict[str, list[str]] = {}
-    if root := managed_root(cwd):
-        branches[root] = [branch_name(cwd)] if not os.path.lexists(cwd) else []
-        paths[root] = [cwd]
-    for item in workspaces(db, line_id):
-        branches.setdefault(item["repository"], [])
-        paths.setdefault(item["repository"], []).append(item["path"])
-        if not os.path.lexists(item["path"]):
-            branches[item["repository"]].append(item["branch"])
-    for root, names in branches.items():
-        if not os.path.isdir(root):
-            continue
-        drop_recovery_refs(root, line_id)
-        drop_snapshot_bundles(db, root, line_id, paths.get(root, []))
-        _delete(root, [ref for path in paths.get(root, []) for ref in preserved_refs(root, path)])
-        _delete(root, [ref for name in names for ref in
-                       _refs(root, f"{ANCHOR}/{name.removeprefix('line/')}")
-                       if ref == f"{ANCHOR}/{name.removeprefix('line/')}"])
-        drop_branches(db, root, line_id, names)
+def _targets(db, conv: dict) -> list[tuple[str, str, str]]:
+    """``(repository root, branch name, checkout path)`` for the line's own checkouts."""
+    cwd = conv.get("cwd") or ""
+    found = [(root, branch_name(cwd), cwd)] if (root := managed_root(cwd)) else []
+    found += [(item["repository"], item["branch"], item["path"]) for item in workspaces(db, conv["id"])]
+    return [row for row in found if os.path.isdir(row[0])]
+
+
+def _locked(root: str, line_id: str, names: list[str], paths: list[str], db) -> str | None:
+    """A branch (or the packed list) another Git process holds a lock on, found before anything is removed."""
+    rest = {name.split("/", 1)[1] if "/" in name else name for name in names}
+    busy = checked_out(root, tuple(paths)) | owned_elsewhere(db, line_id, root)
+    wanted = [ref for ref in _refs(root, "refs/heads")
+              if ref.removeprefix("refs/heads/") in {p + n for n in rest for p in BRANCH_PREFIXES} - busy]
+    if not wanted:
+        return None
+    common = _git("rev-parse", "--git-common-dir", cwd=root).stdout.strip() or ".git"
+    base = os.path.join(root, common)
+    for lock in [*(os.path.join(base, ref + ".lock") for ref in wanted),
+                 os.path.join(base, "packed-refs.lock")]:
+        if os.path.lexists(lock):
+            return lock
+    return None
+
+
+def clear_refs(db, conv: dict) -> None:
+    """Everything of the line's in Git that can go while its checkout still exists.
+
+    Runs before the checkout is removed, so a refusal (a ref or branch another Git process holds
+    locked) leaves the line, its files and its checkout untouched and the delete can be retried.
+    """
+    targets = _targets(db, conv)
+    for root in dict.fromkeys(row[0] for row in targets):
+        paths = [path for repo, _, path in targets if repo == root]
+        drop_recovery_refs(root, conv["id"])
+        drop_snapshot_bundles(db, root, conv["id"], paths)
+        _delete(root, [ref for path in paths for ref in preserved_refs(root, path)])
+        if lock := _locked(root, conv["id"], [name for repo, name, _ in targets if repo == root], paths, db):
+            raise HTTPException(409, f"git is holding {lock}; retry the delete")
+
+
+def erase_branches(db, conv: dict) -> None:
+    """Task anchors and branches of the checkouts that are gone now.
+
+    A refusal here comes after the checkout was removed, so the message says so; the line and its
+    uploads stay and a retry finishes the job.
+    """
+    gone = [(root, name) for root, name, path in _targets(db, conv) if not os.path.lexists(path)]
+    for root in dict.fromkeys(root for root, _ in gone):
+        names = [name for repo, name in gone if repo == root]
+        try:
+            _delete(root, [ref for name in names for ref in
+                           _refs(root, f"{ANCHOR}/{name.removeprefix('line/')}")
+                           if ref == f"{ANCHOR}/{name.removeprefix('line/')}"])
+            drop_branches(db, root, conv["id"], names)
+        except HTTPException as exc:
+            raise HTTPException(
+                409, f"checkout removed, branch cleanup refused; retry the delete: {exc.detail}") from exc

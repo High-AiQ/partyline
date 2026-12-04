@@ -283,10 +283,65 @@ class EraseGuardsTest(CleanupFixture):
         self.child('doomed', archived=False)
         mine = self.upload('doomed')
         refusal = HTTPException(409, 'could not delete ref')
-        with patch('partyline.conversation_purge.erase_git_leftovers', side_effect=refusal):
+        with patch('partyline.conversation_purge.clear_refs', side_effect=refusal):
             self.assertEqual(self.erase('doomed').status_code, 409)
         self.assertIsNotNone(self.db.get_conversation('doomed'))
         self.assertTrue(self.media.file_for(mine, 'original')[0].is_file())
         self.assertEqual(self.erase('doomed').status_code, 200)
         self.assertIsNone(self.media.file_for(mine, 'original'))
+        await global_sweeps.settled()
+
+    async def test_a_locked_branch_is_refused_before_the_checkout_is_touched(self):
+        cwd = self.child('doomed', archived=False)
+        (cwd / 'unique.txt').write_text('only copy')
+        mine = self.upload('doomed')
+        lock = Path(self.repo) / '.git' / 'refs' / 'heads' / 'line' / 'doomed.lock'
+        lock.write_text('')
+        response = self.erase('doomed')
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn('retry the delete', response.text)
+        self.assertEqual((cwd / 'unique.txt').read_text(), 'only copy')
+        self.assertIsNotNone(self.db.get_conversation('doomed'))
+        self.assertTrue(self.media.file_for(mine, 'original')[0].is_file())
+        lock.unlink()
+        self.assertEqual(self.erase('doomed').status_code, 200)
+        self.assertEqual(git(self.repo, 'branch', '--list', 'line/doomed'), '')
+        await global_sweeps.settled()
+
+    async def test_a_recipient_erased_after_the_scan_is_not_given_the_file(self):
+        self.child('source', archived=False)
+        self.child('gone', archived=False)
+        self.child('stays', archived=False)
+        quoted = self.upload('source', b'quoted')
+        for line in ('gone', 'stays'):
+            self.db.add_message(line, 'someone', 'human', f'forwarded\n/api/media/{quoted}/slim')
+        stale = self.media.forwarded_elsewhere({'source'})
+        self.assertEqual(self.erase('gone').status_code, 200)
+        await execute_purge(self.runtime, self.media, self.db, self.db.get_conversation('source'),
+                            shared=stale)
+        found = self.media.file_for(quoted, 'original')
+        self.assertEqual(found[0].parent.name, 'stays')
+        self.assertFalse((Path(self.media.root) / 'gone').exists())
+        await global_sweeps.settled()
+
+    async def test_a_file_handed_on_keeps_its_other_readers(self):
+        for line in ('source', 'first', 'second'):
+            self.child(line, archived=False)
+        quoted = self.upload('source', b'quoted')
+        for line in ('first', 'second'):
+            self.db.add_message(line, 'someone', 'human', f'forwarded\n/api/media/{quoted}/slim')
+        self.assertEqual(self.erase('source').status_code, 200)
+        self.assertEqual(self.erase('first').status_code, 200)
+        self.assertEqual(self.media.file_for(quoted, 'original')[0].parent.name, 'second')
+        await global_sweeps.settled()
+
+    async def test_uploads_rows_and_temp_go_as_one_step_under_the_erase_lock(self):
+        from partyline import conversation_purge
+        self.child('doomed', archived=False)
+        seen = []
+        real = self.media.delete_conversation
+        self.media.delete_conversation = lambda *a, **k: (seen.append(conversation_purge._OWNED.locked()),
+                                                            real(*a, **k))[1]
+        self.assertEqual(self.erase('doomed').status_code, 200)
+        self.assertEqual(seen, [True])
         await global_sweeps.settled()

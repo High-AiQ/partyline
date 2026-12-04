@@ -246,9 +246,10 @@ class MediaStore:
 
         ``shared`` is the batch answer from :meth:`forwarded_elsewhere`; omitted, it is computed here.
         """
-        if shared is None:
-            shared = self.forwarded_elsewhere({conv_id})
         owned = {row["id"] for row in self._query("SELECT id FROM images WHERE conv_id=?", (conv_id,))}
+        shared = dict(shared or {})
+        if owned - shared.keys():  # files that came to this line after the batch scan
+            shared.update(self.forwarded_elsewhere({conv_id}))
         for file_id, links in shared.items():
             if file_id in owned and (new_owner := holder(self, links, conv_id)):
                 hand_over(self, file_id, new_owner)

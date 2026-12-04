@@ -27,7 +27,7 @@ def forwarded_elsewhere(store, conv_ids: set[str]) -> dict[str, list[str]]:
     marks = ",".join("?" * len(conv_ids))
     owned = store._query(f"SELECT id, conv_id, message_id FROM images WHERE conv_id IN ({marks})",
                          tuple(conv_ids))
-    found: dict[str, list[str]] = {}
+    found: dict[str, list[str]] = {row["id"]: [] for row in owned}
     if not owned:
         return found
     owner = {row["id"]: row["conv_id"] for row in owned}
@@ -39,7 +39,7 @@ def forwarded_elsewhere(store, conv_ids: set[str]) -> dict[str, list[str]]:
                 "AND body LIKE '%/api/media/%'", (start, start + _SCAN_CHUNK)):
             for file_id in _MEDIA_LINK.findall(row["body"] or ""):
                 if owner.get(file_id, row["conv_id"]) != row["conv_id"]:
-                    lines = found.setdefault(file_id, [])
+                    lines = found[file_id]
                     if row["conv_id"] not in lines:
                         lines.append(row["conv_id"])
         start += _SCAN_CHUNK

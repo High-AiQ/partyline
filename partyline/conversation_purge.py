@@ -9,6 +9,7 @@ batch and runs in the background, so the person never waits on it.
 from __future__ import annotations
 
 import asyncio
+import threading
 
 from fastapi import HTTPException
 
@@ -19,7 +20,7 @@ from .contracts import ConversationDeletedEvent, ConversationsChangedEvent
 from .global_sweeps import request_sweep
 from .hierarchy import ancestors, child_ids, descendants
 from .line_rows import erase_line_rows
-from .purge_refs import erase_git_leftovers
+from .purge_refs import clear_refs, erase_branches
 from .purge_timing import purge_step
 from .reports import purge_conversation as purge_reports
 from .retirement_auxiliary import clear_preserved
@@ -59,12 +60,29 @@ def _keep_failed_auxiliary(db, conv_id: str) -> None:
             409, "auxiliary worktree cleanup failed; retry the delete: " + ", ".join(left[:3]))
 
 
+_OWNED = threading.Lock()
+
+
+def _erase_owned(db, media, conv_id: str, shared) -> None:
+    """The line's uploads, reports, temp folders and rows, as one step no other erase interleaves with.
+
+    A forwarded upload is handed to a line that exists; that line's own erase must not run between
+    choosing it and recording the new owner, or the file would belong to a line that is gone.
+    """
+    with _OWNED:
+        media.delete_conversation(conv_id, shared)
+        purge_reports(db, conv_id)
+        reap_line_tmp(db, conv_id)
+        erase_line_rows(db, conv_id)
+
+
 async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True,
                         shared: dict[str, list[str]] | None = None) -> dict:
     """Erase one line for good. ``sweep=False`` leaves the shared sweep to the batch caller.
 
     Everything that can refuse and be retried (preflight, a review checkout or a Git ref git will not
-    release) comes before anything that cannot be undone (uploads, reports, rows).
+    release, a branch Git has locked) comes before anything that cannot be undone (the checkout,
+    uploads, reports, rows); only branch deletion follows the checkout, and says so when refused.
     ``shared`` is the batch answer from ``media.forwarded_elsewhere``.
     """
     conv_id = conv["id"]
@@ -80,19 +98,16 @@ async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True,
         await asyncio.to_thread(prune_review_worktrees, db, conv_id)
         await asyncio.to_thread(prune_scratch_worktrees, db, conv_id)
         _keep_failed_auxiliary(db, conv_id)
+    with purge_step("git_refs", conv_id):
+        await asyncio.to_thread(clear_refs, db, conv)
     with purge_step("storage_cleanup", conv_id):
         report = await automatic(db, line=conv, purging=True)
     cwd = conv.get("cwd") or ""
     kept = next((item["reason"] for item in report["skipped"] if item["path"] == cwd), None)
-    with purge_step("git_leftovers", conv_id):
-        await asyncio.to_thread(erase_git_leftovers, db, conv)
-    with purge_step("media", conv_id):
-        await asyncio.to_thread(media.delete_conversation, conv_id, shared)
-    purge_reports(db, conv_id)
-    with purge_step("line_tmp", conv_id):
-        await asyncio.to_thread(reap_line_tmp, db, conv_id)
-    with purge_step("rows", conv_id):
-        erase_line_rows(db, conv_id)
+    with purge_step("git_branches", conv_id):
+        await asyncio.to_thread(erase_branches, db, conv)
+    with purge_step("erase_owned", conv_id):
+        await asyncio.to_thread(_erase_owned, db, media, conv_id, shared)
     runtime.sockets.pop(conv_id, None)
     if sweep:
         request_sweep(db)

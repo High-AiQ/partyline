@@ -80,7 +80,11 @@ same set, archived children included. A whole selection is checked
 for known blockers (a saved restart plan, children outside it) before the first line changes, and a
 review or scratch checkout git will not release, or a git refusal, stops the delete with 409 and keeps
 the line's rows so it can be retried. A review or scratch checkout is released before any upload is
-removed, and so is every Git ref, so a refused delete loses nothing. An upload that a message on a line
+removed, and recovery refs, snapshots and a branch Git has locked are checked before the checkout
+is touched, so a refused delete loses nothing. Only the branch itself goes after the checkout; if Git
+refuses that, the answer says the checkout is already gone and a retry finishes the delete. Uploads,
+reports, temp folders and rows go as one step under one lock, so a forwarded upload is never handed
+to a line another erase is removing. An upload that a message on a line
 that still exists links (a forwarded message; a line skipped or refused in the same batch counts) moves, every variant and its ownership, into that line's media folder (staged first, so an interrupted hand-over keeps the old paths valid); one
 scan of the messages after the oldest upload, in chunks and off the event loop, finds them for the
 whole selection. Recovery refs that cleanup makes now carry the owning line id
