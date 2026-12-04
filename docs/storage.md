@@ -69,8 +69,11 @@ through a captain still archives it with recovery refs, and the archive section'
 erase lines that are already archived. A purge answers once the line's own work is done: the shared
 sweeps (the legacy temp walk, telemetry expiry) are requested once per batch and run in the
 background, and any purge step slower than 500 ms is logged as
-`purge step <name> took N ms line=<id>`. Unmerged commits and dirty files that cleanup had to remove are still
-anchored in `refs/partyline/discarded/storage-<id>/` before the worktree goes, as described above.
+`purge step <name> took N ms line=<id>`. A delete, and a purge of an archived line, anchors nothing: no new
+`refs/partyline/discarded/storage-*` ref is made for the line's worktree or fence mirror, any
+`refs/partyline/discarded/*/<line id>/*` ref that retirement made for it is deleted, and so are its
+`line/*`, `host-line/*` and `mirror-line/*` branches. Git objects may linger until Git's own collection;
+Partyline does not run `gc`. Captain retirement keeps its recovery refs, as described above.
 
 **Clean up now** invokes the same cleanup in one click (`POST /api/storage/cleanup`),
 returns `{removed, freed_bytes, skipped}`, and shows bytes freed plus every kept

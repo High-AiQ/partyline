@@ -196,13 +196,29 @@ class EraseLineTest(CleanupFixture):
                                 sweep=False)
         legacy.assert_not_called()
 
-    async def test_unmerged_commits_stay_recoverable_after_the_branch_is_removed(self):
+    async def test_unmerged_work_leaves_no_recovery_copy(self):
         cwd = self.child('unmerged', archived=False)
         git(cwd, 'commit', '--allow-empty', '-qm', 'only here')
-        tip = git(cwd, 'rev-parse', 'HEAD')
+        (cwd / 'dirty.txt').write_text('unsaved')
         self.assertEqual(self.erase('unmerged').status_code, 200)
         self.assertEqual(git(self.repo, 'branch', '--list', 'line/unmerged'), '')
         self.assertFalse(cwd.exists())
-        refs = git(self.repo, 'for-each-ref', '--format=%(objectname)', 'refs/partyline/discarded')
-        self.assertIn(tip, refs)
+        self.assertEqual(git(self.repo, 'for-each-ref', 'refs/partyline/discarded'), '')
+        await global_sweeps.settled()
+
+    async def test_existing_recovery_refs_and_sibling_branches_go_with_the_line(self):
+        cwd = self.child('earlier', archived=False)
+        other = self.child('other-line', archived=False)
+        head = git(self.repo, 'rev-parse', 'HEAD')
+        for line, branch in (('earlier', 'earlier'), ('other-line', 'other-line')):
+            for kind in ('snapshot', 'head'):
+                git(self.repo, 'update-ref', f'refs/partyline/discarded/audit1/{line}/{kind}', head)
+            for prefix in ('host-line', 'mirror-line'):
+                git(self.repo, 'update-ref', f'refs/heads/{prefix}/{branch}', head)
+        self.assertEqual(self.erase('earlier').status_code, 200)
+        refs = git(self.repo, 'for-each-ref', '--format=%(refname)').splitlines()
+        self.assertEqual([r for r in refs if '/earlier' in r or '/earlier/' in r], [])
+        self.assertIn('refs/partyline/discarded/audit1/other-line/snapshot', refs)
+        self.assertIn('refs/heads/host-line/other-line', refs)
+        self.assertTrue(other.exists() and not cwd.exists())
         await global_sweeps.settled()

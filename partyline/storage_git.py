@@ -51,8 +51,11 @@ def merged_tips(root, tips):
     return done.returncode == 0 and not done.stdout.strip()
 
 
-def recover(root, path, conv_id=None, *, merged=None, excluded=()):
+def recover(root, path, conv_id=None, *, merged=None, excluded=(), discard=False):
+    """Anchor unsaved and unmerged work in recovery refs, unless the person chose to delete it for good."""
     before = state(root, path, conv_id, excluded=excluded)
+    if discard:
+        return before
     clean_merged = merged if merged is not None else merged_tips(
         root, [before['head'], before['branch_tip'], before['mirror_tip']])
     if not before['files'] and clean_merged:

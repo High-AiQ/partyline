@@ -349,7 +349,7 @@ their paths appear in the preview, audit and response's `preserved_paths`. They 
 from startup sweeping while retained. Explicit purge releases their exemptions; deleting an
 auxiliary worktree's record also clears its exemption. A later forced retirement reassesses
 the line's auxiliary worktrees and removes any that are now clean. Preserve intended deliverables
-outside these locations before cleanup. Retirement is not purge, which destroys uploads too; the delete dialog and the archive section's purge both purge, a captain's `retire_child` only retires.
+outside these locations before cleanup. Retirement is not purge, which destroys uploads too; the delete dialog and the archive section's purge both purge, a captain's `retire_child` only retires. A purge also deletes the line's recovery refs and `line/*`, `host-line/*` and `mirror-line/*` branches; retirement keeps them.
 Every auxiliary preview entry also names its HEAD and whether that commit is unique (not
 reachable from any existing ref). Changed auxiliary HEADs invalidate the preview. Before a
 clean auxiliary checkout is removed, its HEAD is saved under

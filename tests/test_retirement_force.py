@@ -49,6 +49,10 @@ class ForcedRetirementTest(unittest.TestCase):
         refs = response.json()["recovery_refs"][child["id"]]
         self.assertEqual(next(v for k, v in refs.items() if k.endswith("/branch")), tip)
         snapshot = next(v for k, v in refs.items() if k.endswith("/snapshot"))
+        # Retirement is machine bookkeeping: its recovery refs stay in the repository.
+        kept = _git("for-each-ref", "--format=%(refname)", "refs/partyline/discarded",
+                    cwd=self.repo).stdout.split()
+        self.assertEqual(set(kept), set(refs))
         self.assertEqual(_git("show", f"{snapshot}:tracked", cwd=self.repo).stdout, "updated")
         self.assertEqual(_git("show", f"{snapshot}:new", cwd=self.repo).stdout, "wip")
         branches = _git("branch", "--list", f"line/{child['name']}", cwd=self.repo).stdout

@@ -136,7 +136,7 @@ def cleanup(db, *, attachment_id=None, line=None, purging=False, retry_failed=Fa
                                                                remove_anyway=remove_anyway)))
             if line is None or purging:
                 steps.append(('fences', lambda: clean_fences(db, report, line, retry_failed=retry_failed,
-                                                             recovery=recovery)))
+                                                             recovery=recovery, discard=purging)))
         for name, step in steps:
             try:
                 with purge_step('storage ' + name, line['id'] if line else ''):

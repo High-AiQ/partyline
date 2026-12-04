@@ -85,7 +85,7 @@ def preserve_view(mirror, view, root, common):
     return None
 
 
-def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None):
+def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None, discard=False):
     repositories = None
     for folder in folders(db, line):
         reason = retention(db, folder, line)
@@ -105,16 +105,18 @@ def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None):
             def clean(mirror=mirror, folder=folder, repositories=repositories):
                 if reason := retention(db, folder, line):
                     return reason
-                if mirror.name not in repositories:
+                if mirror.name not in repositories and not discard:
                     reason = 'owning repository is unavailable; mirror refs retained'
                     storage_kept.remember(db, mirror, reason)
                     return reason
-                root, common = repositories[mirror.name]
-                if recovery:
-                    recovery.watch(common)
                 suppress = False
                 try:
-                    reason = preserve(mirror, root, common)
+                    reason = None
+                    if not discard:  # a deliberate delete anchors nothing
+                        root, common = repositories[mirror.name]
+                        if recovery:
+                            recovery.watch(common)
+                        reason = preserve(mirror, root, common)
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     reason = str(exc)
                     suppress = isinstance(exc, MirrorUnreadable) or (

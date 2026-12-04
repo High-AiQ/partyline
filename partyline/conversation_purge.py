@@ -9,7 +9,6 @@ batch and runs in the background, so the person never waits on it.
 from __future__ import annotations
 
 import asyncio
-import os
 
 from fastapi import HTTPException
 
@@ -20,8 +19,8 @@ from .contracts import ConversationDeletedEvent, ConversationsChangedEvent
 from .global_sweeps import request_sweep
 from .hierarchy import ancestors, child_ids, descendants
 from .line_rows import erase_line_rows
-from .line_worktree import _git
 from .machine_scope import deny_purge_if_parent_refs
+from .purge_refs import erase_git_leftovers
 from .purge_timing import purge_step
 from .reports import purge_conversation as purge_reports
 from .retirement_auxiliary import clear_preserved
@@ -29,7 +28,6 @@ from .review_worktrees import prune_review_worktrees
 from .scratch_worktrees import prune_scratch_worktrees
 from .storage_cleanup import automatic
 from .storage_survey import planned_ids
-from .worktree_paths import branch_name, managed_root
 
 
 async def _end_live_line(runtime, conv_id: str) -> None:
@@ -39,13 +37,6 @@ async def _end_live_line(runtime, conv_id: str) -> None:
     await docker_relay.stop(conv_id)
     if hub := getattr(runtime, "screen_hub", None):
         await hub.window_grants.expire()  # consent given to a line ends with the line
-
-
-def _drop_branch(cwd: str) -> None:
-    """The line's own branch, once its worktree is gone. Recovery refs already hold any tip."""
-    root = managed_root(cwd)
-    if root and not os.path.lexists(cwd):
-        _git("branch", "-D", branch_name(cwd), cwd=root)
 
 
 async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True) -> dict:
@@ -74,9 +65,8 @@ async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True) -
         await asyncio.to_thread(prune_scratch_worktrees, db, conv_id)
     cwd = conv.get("cwd") or ""
     kept = next((item["reason"] for item in report["skipped"] if item["path"] == cwd), None)
-    if cwd:
-        with purge_step("branch", conv_id):
-            await asyncio.to_thread(_drop_branch, cwd)
+    with purge_step("git_leftovers", conv_id):
+        await asyncio.to_thread(erase_git_leftovers, db, conv)
     with purge_step("rows", conv_id):
         erase_line_rows(db, conv_id)
     runtime.sockets.pop(conv_id, None)

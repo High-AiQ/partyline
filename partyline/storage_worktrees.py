@@ -58,7 +58,7 @@ def remove_worktree(db, root, path, owner=None, purging=False, *, recovery=None,
         tip = registrations(root).get(path)
         if not tip:
             return None
-        if not merged_tips(root, [tip]):
+        if not purging and not merged_tips(root, [tip]):
             ref = 'refs/partyline/discarded/storage-' + uuid.uuid4().hex + '/head'
             if _git('update-ref', ref, tip, cwd=root).returncode:
                 return 'cannot preserve missing checkout HEAD'
@@ -86,7 +86,7 @@ def remove_worktree(db, root, path, owner=None, purging=False, *, recovery=None,
         excluded += tuple(os.path.normpath(name) for name in ignored_paths(path, dangling)
                           if cache_path(name))
     options = {'excluded': excluded} if excluded else {}
-    if ((dangling or linked) and not any(inside(path, approved) for approved in remove_anyway)
+    if (not purging and (dangling or linked) and not any(inside(path, approved) for approved in remove_anyway)
             and (reason := ignored_reason(path, excluded=excluded, common=dangling))):
         if not dangling:
             reclaim_ignored(path)
@@ -124,13 +124,14 @@ def remove_worktree(db, root, path, owner=None, purging=False, *, recovery=None,
                 return 'orphan changed after recovery; retained'
             remove_dangling(path, excluded=tuple(os.path.relpath(error.filename, path) for error in errors))
     elif os.path.lexists(os.path.join(path, '.git')):
-        before = recover(root, path, owner['id'] if owner else None, **options)
+        before = recover(root, path, owner['id'] if owner else None,
+                         **options, **({'discard': True} if purging else {}))
         with db._runtime_serialized():
             if reason := protected(db, path, owner, purging):
                 return reason
             if before != state(root, path, owner['id'] if owner else None, **options):
                 return 'worktree changed after recovery; retained'
-            if (not any(inside(path, approved) for approved in remove_anyway)
+            if (not purging and not any(inside(path, approved) for approved in remove_anyway)
                     and (reason := ignored_reason(path, excluded=excluded))):
                 return reason
             remove_directory(path, root, **options)
