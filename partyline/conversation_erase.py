@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import FastAPI, HTTPException, Request
 
 from .auth_guard import request_principal
@@ -29,9 +31,11 @@ def register_erase_route(app: FastAPI, server):
         with admission(db, conv_id, include_children):
             lines = erase_order(db, conv_id, include_children)
             preflight(db, lines)  # every known blocker, before the first line changes
+            shared = await asyncio.to_thread(
+                s.media.forwarded_elsewhere, {conv["id"] for conv in lines})
             try:
                 for conv in lines:
-                    result = await execute_purge(runtime, s.media, db, conv, sweep=False)
+                    result = await execute_purge(runtime, s.media, db, conv, sweep=False, shared=shared)
                     purged.append(conv["id"])
                     if result["worktree_kept_reason"]:
                         kept.append({"id": conv["id"], "reason": result["worktree_kept_reason"]})

@@ -60,7 +60,8 @@ def recover(root, path, conv_id=None, *, merged=None, excluded=(), discard=False
         root, [before['head'], before['branch_tip'], before['mirror_tip']])
     if not before['files'] and clean_merged:
         return before
-    refs = snapshot(before, 'storage-' + uuid.uuid4().hex)
+    # The line id in the ref path is the ownership evidence a later permanent delete needs.
+    refs = snapshot(before, 'storage-' + uuid.uuid4().hex + (f'/{conv_id}' if conv_id else ''))
     if before != state(root, path, conv_id, excluded=excluded):
         raise ValueError('worktree changed while saving recovery refs; retained')
     # Recovery must reside in the real repository, never solely in a private mirror.

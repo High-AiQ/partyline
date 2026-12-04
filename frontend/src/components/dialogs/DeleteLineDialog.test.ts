@@ -51,11 +51,15 @@ function open(conversation: ReturnType<typeof line>) {
   return mount(DeleteLineDialog, { target: document.body, props: { conversation, close: vi.fn() } });
 }
 
+let archivedLines: ReturnType<typeof line>[] = [];
+
 describe("delete line dialog", () => {
   let archive: MockInstance<typeof api.archiveConversation>;
 
   beforeEach(() => {
     vi.spyOn(api, "conversation").mockImplementation((id) => Promise.resolve(detail(id)));
+    archivedLines = [];
+    vi.spyOn(api, "conversations").mockImplementation(() => Promise.resolve(archivedLines));
     vi.spyOn(room, "loadConversations").mockResolvedValue(undefined);
     archive = vi.spyOn(api, "archiveConversation");
   });
@@ -123,6 +127,31 @@ describe("delete line dialog", () => {
       release(clean(["root", "kid"]));
       await confirm("root");
       expect(document.body.textContent).not.toContain("checking what will be lost");
+    } finally {
+      void unmount(dialog);
+    }
+  });
+
+  it("offers an archived child line, previews it, and erases it only when asked", async () => {
+    room.conversations = [line("root", null)];
+    archivedLines = [line("old", "root")];
+    preview.mockResolvedValue(clean(["root"]));
+    erase.mockResolvedValue({ ok: true, purged: ["old", "root"], worktrees_kept: [] });
+    const dialog = open(line("root", null));
+    try {
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("also permanently delete its 1 child line (1 archived)");
+      });
+      const box = document.querySelector(".dialog-check input");
+      if (!(box instanceof HTMLInputElement)) throw new Error("no checkbox");
+      box.click();
+      await vi.waitFor(() => {
+        expect(preview).toHaveBeenCalledWith("root", true);
+      });
+      (await confirm("root")).click();
+      await vi.waitFor(() => {
+        expect(erase).toHaveBeenCalledWith("root", true);
+      });
     } finally {
       void unmount(dialog);
     }

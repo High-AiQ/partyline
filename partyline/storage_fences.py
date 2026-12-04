@@ -66,7 +66,8 @@ def preserve_view(mirror, view, root, common):
         tip, ref = entry.split(' ', 1)
         if tip in anchored:
             continue
-        recovery = 'refs/partyline/discarded/storage-' + uuid.uuid4().hex + '/mirror'
+        recovery = ('refs/partyline/discarded/storage-' + uuid.uuid4().hex
+                    + f'/{mirror.parent.name}/mirror')  # fence folders are keyed by line id
         if _git('cat-file', '-e', tip, cwd=root).returncode:
             require_space(common, mirror / 'objects', registered=False)
             done = subprocess.run(['git', 'fetch', '--no-write-fetch-head', str(view),

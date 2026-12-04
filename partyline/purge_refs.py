@@ -10,13 +10,16 @@ a Git refusal is raised so the line's rows stay and the delete can be retried.
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 
 from fastapi import HTTPException
 
 from .line_worktree import _git
 from .task_workspaces import ANCHOR, workspaces
 from .worktree_cleanup import preserved_refs
+from .worktree_storage import snapshot_root
 from .worktree_paths import branch_name, managed_root
 
 DISCARDED = "refs/partyline/discarded"
@@ -49,13 +52,29 @@ def checked_out(root: str) -> set[str]:
             if field.startswith("branch refs/heads/")} if listing.returncode == 0 else set()
 
 
-def owned_elsewhere(db, line_id: str) -> set[str]:
-    """Full branch names that another line's checkout or task workspace uses."""
+def owned_elsewhere(db, line_id: str, root: str) -> set[str]:
+    """Full branch names that another line's checkout or task workspace in this repository uses."""
     names = {branch_name(row["cwd"]) for row in db._exec(
-        "SELECT cwd FROM conversations WHERE id<>? AND cwd IS NOT NULL AND cwd<>''", (line_id,))}
+        "SELECT cwd FROM conversations WHERE id<>? AND cwd IS NOT NULL AND cwd<>''", (line_id,))
+        if managed_root(row["cwd"]) == root}
     names |= {row["branch"] for row in db._exec(
-        "SELECT branch FROM task_workspaces WHERE conv_id<>?", (line_id,))}
+        "SELECT branch FROM task_workspaces WHERE conv_id<>? AND repository=?", (line_id, root))}
     return {prefix + name.split("/", 1)[1] for name in names if "/" in name for prefix in BRANCH_PREFIXES}
+
+
+def drop_snapshot_bundles(db, root: str, line_id: str, paths: list[str]) -> None:
+    """Remove the saved worktree snapshots whose manifest names one of this line's checkouts."""
+    for path in paths:
+        directory = snapshot_root(db, root, path)
+        for manifest in directory.glob("*/manifest.json"):
+            try:
+                owner = json.loads(manifest.read_text(encoding="utf-8")).get("worktree")
+            except (OSError, ValueError):
+                continue
+            if owner == path:
+                shutil.rmtree(manifest.parent, ignore_errors=True)
+        if directory.is_dir() and not any(directory.glob("*/manifest.json")):
+            shutil.rmtree(directory, ignore_errors=True)  # only kept.json notes are left
 
 
 def drop_branches(db, root: str, line_id: str, names: list[str]) -> None:
@@ -63,7 +82,7 @@ def drop_branches(db, root: str, line_id: str, names: list[str]) -> None:
     if not names:
         return
     rest = {name.split("/", 1)[1] if "/" in name else name for name in names}
-    busy = checked_out(root) | owned_elsewhere(db, line_id)
+    busy = checked_out(root) | owned_elsewhere(db, line_id, root)
     wanted = {prefix + name for name in rest for prefix in BRANCH_PREFIXES} - busy
     _delete(root, [ref for ref in _refs(root, "refs/heads")
                    if ref.removeprefix("refs/heads/") in wanted])
@@ -86,6 +105,7 @@ def erase_git_leftovers(db, conv: dict) -> None:
         if not os.path.isdir(root):
             continue
         drop_recovery_refs(root, line_id)
+        drop_snapshot_bundles(db, root, line_id, paths.get(root, []))
         _delete(root, [ref for path in paths.get(root, []) for ref in preserved_refs(root, path)])
         _delete(root, [ref for name in names for ref in
                        _refs(root, f"{ANCHOR}/{name.removeprefix('line/')}")

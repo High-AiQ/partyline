@@ -59,7 +59,8 @@ def remove_worktree(db, root, path, owner=None, purging=False, *, recovery=None,
         if not tip:
             return None
         if not purging and not merged_tips(root, [tip]):
-            ref = 'refs/partyline/discarded/storage-' + uuid.uuid4().hex + '/head'
+            ref = ('refs/partyline/discarded/storage-' + uuid.uuid4().hex
+                   + (f"/{owner['id']}" if owner else '') + '/head')
             if _git('update-ref', ref, tip, cwd=root).returncode:
                 return 'cannot preserve missing checkout HEAD'
         with db._runtime_serialized():

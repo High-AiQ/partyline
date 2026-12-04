@@ -47,11 +47,12 @@ def register_archive_route(app: FastAPI, presence):
     """Mount DELETE /api/conversations/{id}; return the handler for server re-export."""
 
     @app.get("/api/conversations/{conv_id}/retirement-preview", response_model=RetirementPreview)
-    async def retirement_preview(request: Request, conv_id: str, include_children: bool = False):
+    async def retirement_preview(request: Request, conv_id: str, include_children: bool = False,
+                                 include_archived: bool = False):
         runtime = _server().runtime
         return await asyncio.to_thread(
             preview, runtime.db, request_principal(request), conv_id, include_children,
-            getattr(runtime, "presence", None) or presence)
+            getattr(runtime, "presence", None) or presence, include_archived)
 
     @app.get("/api/conversations/{conv_id}/retirement-audit", response_model=list[RetirementAudit])
     def retirement_audit(request: Request, conv_id: str):

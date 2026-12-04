@@ -36,15 +36,37 @@
   let warnError = $state("");
   // A parent cannot be deleted out from under its children, so a root with
   // children offers the whole tree in one checkbox instead of a refusal.
-  const childIds = $derived(descendantLineIds(conversation.id, room.conversations));
+  // Archived child lines are erased with their parent too, so they count, and are shown in the preview.
+  let archivedLines = $state<Conversation[]>([]);
+  const liveChildIds = $derived(descendantLineIds(conversation.id, room.conversations));
+  const childIds = $derived(descendantLineIds(conversation.id, [...room.conversations, ...archivedLines]));
+  const archivedChildCount = $derived(childIds.length - liveChildIds.length);
   let includeChildren = $state<boolean>(false);
 
   // Changing the checkbox changes what will be erased, so the confirmation stays out of reach until the
   // new target set has been read; an answer for an older set is dropped.
   let checking = $state(true);
+  let archivedKnown = $state(false);
+
+  // Archived children are not in the live list; without them the person could not see what else goes.
+  $effect(() => {
+    api
+      .conversations(true)
+      .then(
+        (list) => {
+          archivedLines = list;
+        },
+        () => {
+          archivedLines = [];
+        },
+      )
+      .finally(() => {
+        archivedKnown = true;
+      });
+  });
 
   $effect(() => {
-    const targetIds = includeChildren ? [conversation.id, ...childIds] : [conversation.id];
+    const targetIds = includeChildren ? [conversation.id, ...liveChildIds] : [conversation.id];
     const withChildren = includeChildren;
     let current = true;
     checking = true;
@@ -133,14 +155,15 @@
   {:else}
     <p class="dialog-text">
       Deleting this line stops its attached processes and permanently erases its messages, uploads, notes,
-      task records and worktree, and those of any archived child lines. It cannot be undone.
+      task records and worktree. It cannot be undone.
     </p>
 
     {#if childIds.length}
       <label class="dialog-check">
         <input type="checkbox" bind:checked={includeChildren} />
-        also permanently delete its {childIds.length} child line{childIds.length === 1 ? "" : "s"} and stop their
-        processes
+        also permanently delete its {childIds.length} child line{childIds.length === 1
+          ? ""
+          : "s"}{archivedChildCount ? ` (${String(archivedChildCount)} archived)` : ""} and stop their processes
       </label>
       {#if !includeChildren}
         <div class="dialog-note">child lines must be deleted or unlinked first</div>
@@ -178,7 +201,7 @@
       <div class="line-status error">{warnError}</div>
     {/if}
 
-    {#if checking}
+    {#if checking || !archivedKnown}
       <div class="dialog-note">checking what will be lost…</div>
     {:else}
       <ConfirmForm

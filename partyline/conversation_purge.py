@@ -59,8 +59,14 @@ def _keep_failed_auxiliary(db, conv_id: str) -> None:
             409, "auxiliary worktree cleanup failed; retry the delete: " + ", ".join(left[:3]))
 
 
-async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True) -> dict:
-    """Erase one line for good. ``sweep=False`` leaves the shared sweep to the batch caller."""
+async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True,
+                        shared: dict[str, str] | None = None) -> dict:
+    """Erase one line for good. ``sweep=False`` leaves the shared sweep to the batch caller.
+
+    Everything that can refuse and be retried (preflight, a review checkout git will not release)
+    comes before anything that cannot be undone (uploads, rows). ``shared`` is the batch answer from
+    ``media.forwarded_elsewhere``.
+    """
     conv_id = conv["id"]
     live = not conv.get("archived_at")
     preflight(db, [conv])
@@ -70,17 +76,17 @@ async def execute_purge(runtime, media, db, conv: dict, *, sweep: bool = True) -
     with purge_step("stop_attachments", conv_id):
         await runtime.stop_attachments(conv_id)
     clear_preserved(db, conv_id)
+    with purge_step("auxiliary_worktrees", conv_id):
+        await asyncio.to_thread(prune_review_worktrees, db, conv_id)
+        await asyncio.to_thread(prune_scratch_worktrees, db, conv_id)
+        _keep_failed_auxiliary(db, conv_id)
     with purge_step("media", conv_id):
-        await asyncio.to_thread(media.delete_conversation, conv_id)
+        await asyncio.to_thread(media.delete_conversation, conv_id, shared)
     purge_reports(db, conv_id)
     with purge_step("storage_cleanup", conv_id):
         report = await automatic(db, line=conv, purging=True)
     with purge_step("line_tmp", conv_id):
         await asyncio.to_thread(reap_line_tmp, db, conv_id)
-    with purge_step("auxiliary_worktrees", conv_id):
-        await asyncio.to_thread(prune_review_worktrees, db, conv_id)
-        await asyncio.to_thread(prune_scratch_worktrees, db, conv_id)
-        _keep_failed_auxiliary(db, conv_id)
     cwd = conv.get("cwd") or ""
     kept = next((item["reason"] for item in report["skipped"] if item["path"] == cwd), None)
     with purge_step("git_leftovers", conv_id):
@@ -102,6 +108,7 @@ async def purge_lines(runtime, media, db, convs: list[dict]) -> tuple[list[str],
     purged: list[str] = []
     skipped: list[dict[str, str]] = []
     blocked: set[str] = set()
+    shared = await asyncio.to_thread(media.forwarded_elsewhere, {conv["id"] for conv in convs})
     try:
         for conv in convs:
             if conv["id"] in blocked:
@@ -109,7 +116,7 @@ async def purge_lines(runtime, media, db, convs: list[dict]) -> tuple[list[str],
                 blocked.update(ancestors(db, conv["id"]))
                 continue
             try:
-                await execute_purge(runtime, media, db, conv, sweep=False)
+                await execute_purge(runtime, media, db, conv, sweep=False, shared=shared)
             except HTTPException as exc:
                 skipped.append({"id": conv["id"], "reason": str(exc.detail)})
                 blocked.update(ancestors(db, conv["id"]))
@@ -153,10 +160,10 @@ async def execute_purge_all_archived(runtime, media, db) -> dict:
 def erase_order(db, conv_id: str, include_children: bool) -> list[dict]:
     """The lines to erase, deepest first.
 
-    Archived descendants always go with their parent, since a line cannot be purged while it has
-    children. A live descendant needs ``include_children``; without it the whole call is refused.
+    Children, live or archived, go only when ``include_children`` is set: the preview shows the
+    same set, and without the flag a line that has any child is refused.
     """
     lines = [db.get_conversation(line_id) for line_id in descendants(db, conv_id)]
-    if not include_children and any(not line.get("archived_at") for line in lines):
+    if lines and not include_children:
         raise HTTPException(409, "line has child lines; include them or unlink them first")
     return [*reversed(lines), db.get_conversation(conv_id)]

@@ -28,7 +28,7 @@ export type EraseResult = z.infer<typeof EraseResultSchema>;
 /** The work a delete would destroy, from the same preview a captain reads before retiring a line. */
 export function erasePreview(id: string, includeChildren: boolean): Promise<ErasePreview> {
   return request(
-    `/api/conversations/${encodeURIComponent(id)}/retirement-preview?include_children=${String(includeChildren)}`,
+    `/api/conversations/${encodeURIComponent(id)}/retirement-preview?include_children=${String(includeChildren)}&include_archived=true`,
     { schema: ErasePreviewSchema, fallback: "could not check for unsaved work" },
   );
 }
