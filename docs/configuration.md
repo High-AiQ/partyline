@@ -71,7 +71,7 @@ than widening it to everything.
 Files live on disk, segregated by line, under a media root: `PARTYLINE_MEDIA_DIR` when set,
 otherwise a `media/` directory named after the database file (`~/.partyline.db` →
 `~/.partyline/media/<line>/`). Point it at a NAS mount if the files should live with the
-rest of your data. Purging a line deletes its files too. Every media response is `nosniff`.
+rest of your data. Deleting a line from the sidebar, or purging an archived one, deletes its files too — only files owned by that line; media another line forwarded or shared into its own folder stays. Every media response is `nosniff`.
 Only `image/*` (except SVG), `audio/*`, `video/*`, `application/pdf`, and `text/plain` are
 served `inline`; everything else — including HTML, XHTML, SVG, and XML — is
 `Content-Disposition: attachment`, so user documents are never executed from partyline's origin.

@@ -18,6 +18,7 @@ from .conversation_stars import add_star_flags, register_star_routes
 from .hierarchy import tree_live_name_conflict
 from .line_worktree import describe, ensure_placed, line_cwd, outside_worktree_note
 from .conversation_contracts import PurgeAllResponse
+from .conversation_erase import register_erase_route
 from .conversation_purge import execute_purge, execute_purge_all_archived
 from .goal import MAX_TOPIC
 from .contracts import (
@@ -143,6 +144,7 @@ def register_conversation_routes(
     # below under the same name so server.py and its tests keep one import.
     archive_conversation = register_archive_route(app, presence)
     register_star_routes(app, runtime)
+    erase_conversation = register_erase_route(app, _server)
 
     @app.post("/api/conversations/{conv_id}/restore", response_model=ConversationResponse)
     async def restore_conversation(request: Request, conv_id: str):
@@ -283,4 +285,5 @@ def register_conversation_routes(
         "rename_conversation": rename_conversation, "archive_conversation": archive_conversation,
         "restore_conversation": restore_conversation, "purge_conversation": purge_conversation,
         "purge_all_archived": purge_all_archived, "attach": attach,
+        "erase_conversation": erase_conversation,
     })

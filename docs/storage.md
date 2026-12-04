@@ -58,6 +58,20 @@ For purged lines and orphans, cleanup inspects all loose and packed refs and anc
 any unpublished tips in recovery refs in the real owning repository before
 removing the mirror. Missing owners or failed recovery retain it with a reason.
 
+**Deleting a line is permanent. The delete dialog calls
+`DELETE /api/conversations/{id}/erase` (`?include_children=true` for the whole subtree, deepest
+first; person-only, machine credentials get 403): it stops the line's processes, then removes its
+messages, reactions and pins, uploads, reports, notes, task records, write grants, bridges, line temp
+folders, review and scratch worktrees, its managed worktree and its branch. Before confirming, the
+dialog reads the retirement preview and lists any line with uncommitted files or commits not merged
+into its parent or default branch; the one confirm button says it cannot be undone. Retiring a child
+through a captain still archives it with recovery refs, and the archive section's purge buttons still
+erase lines that are already archived. A purge answers once the line's own work is done: the shared
+sweeps (the legacy temp walk, telemetry expiry) are requested once per batch and run in the
+background, and any purge step slower than 500 ms is logged as
+`purge step <name> took N ms line=<id>`. Unmerged commits and dirty files that cleanup had to remove are still
+anchored in `refs/partyline/discarded/storage-<id>/` before the worktree goes, as described above.
+
 **Clean up now** invokes the same cleanup in one click (`POST /api/storage/cleanup`),
 returns `{removed, freed_bytes, skipped}`, and shows bytes freed plus every kept
 path, size and reason. `GET /api/storage/details` lists kept worktrees/orphans and
