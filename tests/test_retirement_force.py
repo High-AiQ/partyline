@@ -125,6 +125,24 @@ class ForcedRetirementTest(unittest.TestCase):
         self.assertEqual(self.db.get_conversation(child["id"])["goal"], "save")
         self.assertEqual(self.force(child, include_children=True, clear_goal=True).status_code, 200)
 
+    def test_recursive_retirement_recovers_shared_repository_once(self):
+        child = self.child()
+        self.child("grand", child["id"])
+        from partyline.worktree_recovery import registrations as real_registrations
+
+        registrations = []
+
+        def count_registrations(root):
+            registrations.append(root)
+            return real_registrations(root)
+
+        with patch("partyline.worktree_recovery.registrations",
+                   side_effect=count_registrations):
+            response = self.force(child, include_children=True)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(registrations, [self.repo])
+
     def test_snapshot_failure_leaves_whole_tree_intact(self):
         child = self.child()
         grand = self.child("grand", child["id"])

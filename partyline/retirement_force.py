@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import json
+import logging
 import os
 import time
 import uuid
@@ -29,6 +30,8 @@ from .retirement_preview import force_authorized, identity, plan, token
 from .retirement_evidence import pack
 from .retirement_auxiliary import auxiliary_heads, cleanup_auxiliary, recover_auxiliary
 from .system_notice import post_system_notice
+
+logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -183,6 +186,7 @@ async def retire(runtime, principal, target, *, include_children, stop_processes
                 f"{flag}=true" for flag in sorted(missing)) + " together for this plan")
         audit_id = uuid.uuid4().hex
         recovery, completed, stopped, preserved_paths, kept = {}, [], [], [], []
+        recovery_attempted = False
         decision = {"force_discard": True, "include_children": include_children,
                     "clear_goal": clear_goal, "stop_processes": stop_processes,
                     "preview_token": preview_token, "plan": evidence}
@@ -236,11 +240,22 @@ async def retire(runtime, principal, target, *, include_children, stop_processes
                     step = "goal clear"
                     set_goal(db, line_id, "")
                 step = "archive"
-                await archive_line(runtime, line_id)
+                await archive_line(runtime, line_id, recover=False)
                 completed.append(line_id)
                 await _audit(db, audit_id, principal, target, "in_progress",
                        {**decision, "completed": completed}, recovery)
+            if completed:
+                from .worktree_recovery import heal_lines
+                recovery_attempted = True
+                await asyncio.to_thread(heal_lines, db, completed)
         except Exception as exc:
+            if completed and not recovery_attempted:
+                from .worktree_recovery import heal_lines
+                recovery_attempted = True
+                try:
+                    await asyncio.to_thread(heal_lines, db, completed)
+                except Exception:
+                    logger.exception("worktree recovery failed after partial forced retirement")
             reason = exc.detail if isinstance(exc, HTTPException) else operation_reason(exc)
             detail = (f"retirement failed for line {failed_line} during {step}: {reason}; "
                       "remaining lines retained")

@@ -176,6 +176,12 @@ def heal_initializing(db):
     conversations = db.list_conversations(archived=False) + db.list_conversations(archived=True)
     archived = {conv['id'] for conv in conversations if conv.get('archived_at')}
     conversation_by_id = {conv['id']: conv for conv in conversations}
+    missing_managed_roots = set()
+    for conv in conversations:
+        cwd = conv.get('cwd')
+        if conv.get('archived_at') and cwd and not os.path.isdir(cwd):
+            if root := managed_root(cwd):
+                missing_managed_roots.add(root)
     paths = {conv['cwd'] for conv in conversations if conv.get('cwd')
              and (conv['id'] not in archived or os.path.isdir(conv['cwd']))}
     for row in db._exec(
@@ -184,7 +190,10 @@ def heal_initializing(db):
         conv = conversation_by_id.get(row['conv_id'])
         if not conv or not conv.get('archived_at') or os.path.isdir(row['cwd']):
             paths.add(row['cwd'])
+        elif root := managed_root(row['cwd']):
+            missing_managed_roots.add(root)
     roots = {row['repository'] for row in db._exec('SELECT repository FROM task_workspaces').fetchall()}
+    roots.update(missing_managed_roots)
     bases = {os.path.normpath(managed_root(path) or path) for path in paths}
     for base in sorted(bases):
         roots.add(base)
@@ -219,6 +228,7 @@ def heal_lines(db, conv_ids):
     repositories without inspecting unrelated folders.
     """
     from .line_worktree import repo_root
+    from .worktree_paths import managed_root
 
     conversations = db.list_conversations(archived=False) + db.list_conversations(archived=True)
     requested = set(conv_ids)
@@ -232,7 +242,8 @@ def heal_lines(db, conv_ids):
 
     roots = set()
     for path in paths:
-        if root := repo_root(path):
+        candidate = managed_root(path) or path
+        if root := repo_root(candidate):
             roots.add(root)
 
     if selected:

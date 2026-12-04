@@ -30,11 +30,12 @@ async def _archive_line(runtime, conv_id: str) -> list[str]:
     return stopped
 
 
-async def archive_line(runtime, conv_id: str) -> list[str]:
-    """Archive one line, then recover only repositories it used."""
+async def archive_line(runtime, conv_id: str, *, recover: bool = True) -> list[str]:
+    """Archive one line; batch callers can defer recovery until their work ends."""
     stopped = await _archive_line(runtime, conv_id)
-    from .worktree_recovery import heal_lines
-    await asyncio.to_thread(heal_lines, runtime.db, [conv_id])
+    if recover:
+        from .worktree_recovery import heal_lines
+        await asyncio.to_thread(heal_lines, runtime.db, [conv_id])
     return stopped
 
 

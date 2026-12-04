@@ -1,5 +1,15 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-04 — A missing managed checkout still identifies its repository
+
+The false assumption was that a missing archived cwd carried no recovery information.
+A managed worktree path still names its repository after the checkout directory is gone;
+discarding that path can strand its initializing registration. Preserve the managed root
+as a recovery candidate without walking the missing directory. Recursive retirement must
+also batch recovery across the retired lines, or shared repositories are listed once per
+line. Regressions in `tests/test_worktree_recovery.py` and `tests/test_retirement_force.py`
+cover both cases.
+
 ## 2026-12-02 — Inotify instances are process-wide scarce resources
 
 The false assumption was that one inotify instance per watcher was cheap. Many transcript

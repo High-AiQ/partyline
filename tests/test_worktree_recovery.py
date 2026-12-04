@@ -205,6 +205,29 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
             await archive_line(runtime, 'kid')
         self.assertNotIn(path, self.paths(nested))
 
+    async def test_archiving_missing_managed_cwd_heals_its_known_repository(self):
+        path = self.interrupted(
+            self.repo, self.repo / '.partyline-worktrees' / 'kid')
+        self.db._exec("UPDATE conversations SET cwd=? WHERE id='kid'", (path,))
+        runtime = SimpleNamespace(db=self.db, broadcast=AsyncMock(),
+                                  stop_attachments=AsyncMock(return_value=[]), sockets={})
+        with patch('partyline.line_subtree.close_for_line', new=AsyncMock()), \
+             patch('partyline.line_subtree.docker_relay.stop', new=AsyncMock()):
+            await archive_line(runtime, 'kid')
+        self.assertNotIn(path, self.paths(self.repo))
+
+    def test_startup_heals_missing_archived_managed_cwd_without_other_repo_records(self):
+        path = self.interrupted(
+            self.repo, self.repo / '.partyline-worktrees' / 'kid')
+        self.db._exec("UPDATE conversations SET cwd=? WHERE id='kid'", (path,))
+        self.db.archive_conversation('kid')
+        self.db._exec("DELETE FROM attachments WHERE id='person-process'")
+        self.assertIn(path, self.paths(self.repo))
+
+        heal_initializing(self.db)
+
+        self.assertNotIn(path, self.paths(self.repo))
+
     async def test_archiving_one_line_only_inspects_its_repositories(self):
         """A large history must not make one archive discover unrelated repos."""
         distractors = [self.make_repo(f'history-{index}') for index in range(30)]
