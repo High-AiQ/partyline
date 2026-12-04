@@ -7,11 +7,15 @@ from unittest.mock import patch
 from partyline import global_sweeps, server
 from partyline.auth_guard import Principal
 from partyline.conversation_erase import register_erase_route
-from partyline.conversation_purge import execute_purge
+from fastapi import HTTPException
+
+from partyline.conversation_purge import execute_purge, purge_lines
 from partyline.media import MediaStore
 from partyline.media_files import prepared_file
+from partyline.purge_refs import drop_snapshot_bundles
 from partyline.retirement_preview import preview
 from partyline.worktree_cleanup import preserve_tip
+from partyline.worktree_storage import save_snapshot
 from tests.orchestrator_fixture import git
 from tests.storage_cleanup_fixture import CleanupFixture
 
@@ -192,4 +196,97 @@ class EraseGuardsTest(CleanupFixture):
         self.assertIsNotNone(self.db.get_conversation('doomed'))
         self.assertEqual(self.db._exec('SELECT count(*) FROM review_worktrees').fetchone()[0], 1)
         self.assertTrue(os.path.isdir(path))
+        await global_sweeps.settled()
+
+    def hold_back(self, line):
+        """Give ``line`` a review checkout git will not release, so erasing it is refused."""
+        sha = git(self.repo, 'rev-parse', 'HEAD')
+        path = os.path.join(self.repo, '.review', line)
+        git(self.repo, 'worktree', 'add', '--detach', path, sha)
+        self.db._exec('INSERT INTO review_worktrees(path,conv_id,sha,created_at) VALUES(?,?,?,0)',
+                      (path, line, sha))
+        return patch('partyline.review_worktrees.remove_review_path', return_value=False)
+
+    async def test_a_recipient_skipped_by_a_batch_still_keeps_the_forwarded_file(self):
+        self.child('source')
+        self.child('keeper')
+        quoted = self.upload('source', b'quoted')
+        self.db.add_message('keeper', 'someone', 'human', f'forwarded\n/api/media/{quoted}/slim')
+        with self.hold_back('keeper'):
+            purged, skipped = await purge_lines(self.runtime, self.media, self.db,
+                                                [self.db.get_conversation('source'),
+                                                 self.db.get_conversation('keeper')])
+        self.assertEqual((purged, [row['id'] for row in skipped]), (['source'], ['keeper']))
+        found = self.media.file_for(quoted, 'original')
+        self.assertTrue(found[0].is_file())
+        self.assertEqual(found[0].parent.name, 'keeper')
+        await global_sweeps.settled()
+
+    async def test_a_parent_the_subtree_erase_refuses_keeps_the_childs_forwarded_file(self):
+        self.child('parent', archived=False)
+        self.child('leaf', archived=False)
+        self.db._exec("UPDATE conversations SET parent_id='parent' WHERE id='leaf'")
+        quoted = self.upload('leaf', b'quoted')
+        self.db.add_message('parent', 'someone', 'human', f'forwarded\n/api/media/{quoted}/slim')
+        with self.hold_back('parent'):
+            response = self.erase('parent', include_children='true')
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIsNotNone(self.db.get_conversation('parent'))
+        self.assertIsNone(self.db.get_conversation('leaf'))
+        self.assertTrue(self.media.file_for(quoted, 'original')[0].is_file())
+        await global_sweeps.settled()
+
+    async def test_an_interrupted_hand_over_leaves_the_original_readable_and_retries(self):
+        from partyline import media_retention
+        self.child('doomed', archived=False)
+        self.child('keeper', archived=False)
+        quoted = self.upload('doomed', b'quoted')
+        extra = Path(self.media.root) / 'doomed' / 'extra.bin'
+        extra.write_bytes(b'variant')
+        self.db._exec("UPDATE images SET thumb_path='doomed/extra.bin' WHERE id=?", (quoted,))
+        self.db.add_message('keeper', 'someone', 'human', f'forwarded\n/api/media/{quoted}/slim')
+        real, calls = media_retention._stage, []
+
+        def second_refuses(source, target):
+            calls.append(target)
+            if len(calls) == 2:
+                raise OSError('disk refused')
+            return real(source, target)
+
+        with patch.object(media_retention, '_stage', second_refuses), self.assertRaises(OSError):
+            self.media.delete_conversation('doomed')
+        self.assertEqual(self.db._exec('SELECT conv_id FROM images WHERE id=?', (quoted,)).fetchone()[0],
+                         'doomed')
+        self.assertTrue(self.media.file_for(quoted, 'original')[0].is_file())
+        self.assertEqual([p.name for p in (Path(self.media.root) / 'keeper').glob('*') if p.is_file()], [])
+        self.media.delete_conversation('doomed')
+        found = self.media.file_for(quoted, 'original')
+        self.assertEqual(found[0].parent.name, 'keeper')
+        self.assertTrue((Path(self.media.root) / 'keeper' / 'extra.bin').is_file())
+        self.assertFalse((Path(self.media.root) / 'doomed').exists())
+        await global_sweeps.settled()
+
+    async def test_a_snapshot_is_removed_only_for_the_line_that_made_it(self):
+        cwd = self.child('first', archived=False)
+        (cwd / 'dirty.txt').write_text('unsaved')
+        save_snapshot(self.db, self.repo, str(cwd), 'first')
+        save_snapshot(self.db, self.repo, str(cwd), None)  # saved before manifests named a line
+        drop_snapshot_bundles(self.db, self.repo, 'second', [str(cwd)])
+        stem = Path(os.path.splitext(self.db.path)[0])
+        self.assertEqual(len(list((stem / 'worktree-snapshots').rglob('manifest.json'))), 2)
+        drop_snapshot_bundles(self.db, self.repo, 'first', [str(cwd)])
+        left = list((stem / 'worktree-snapshots').rglob('manifest.json'))
+        self.assertEqual(len(left), 1)
+        self.assertIsNone(__import__('json').loads(left[0].read_text()).get('line'))
+
+    async def test_a_git_refusal_comes_before_the_upload_is_removed(self):
+        self.child('doomed', archived=False)
+        mine = self.upload('doomed')
+        refusal = HTTPException(409, 'could not delete ref')
+        with patch('partyline.conversation_purge.erase_git_leftovers', side_effect=refusal):
+            self.assertEqual(self.erase('doomed').status_code, 409)
+        self.assertIsNotNone(self.db.get_conversation('doomed'))
+        self.assertTrue(self.media.file_for(mine, 'original')[0].is_file())
+        self.assertEqual(self.erase('doomed').status_code, 200)
+        self.assertIsNone(self.media.file_for(mine, 'original'))
         await global_sweeps.settled()

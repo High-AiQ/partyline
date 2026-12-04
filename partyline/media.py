@@ -27,7 +27,7 @@ from .media_files import (
     PreparedFile,
     prepared_files,
 )
-from .media_retention import forwarded_elsewhere, hand_over
+from .media_retention import forwarded_elsewhere, hand_over, holder
 from .media_rows import INSERT, MIGRATIONS, SCHEMA, VARIANTS, ref_from_row
 from .media_images import (
     MAX_DESCRIPTION,
@@ -237,11 +237,11 @@ class MediaStore:
             if path and path.is_relative_to(self.root.resolve()):
                 path.unlink(missing_ok=True)
 
-    def forwarded_elsewhere(self, conv_ids: set[str]) -> dict[str, str]:
-        """Files owned by these lines that a message on any other line links to, with that line."""
+    def forwarded_elsewhere(self, conv_ids: set[str]) -> dict[str, list[str]]:
+        """Files owned by these lines that a message on another line links to, with those lines."""
         return forwarded_elsewhere(self, conv_ids)
 
-    def delete_conversation(self, conv_id: str, shared: dict[str, str] | None = None) -> None:
+    def delete_conversation(self, conv_id: str, shared: dict[str, list[str]] | None = None) -> None:
         """Purging a line destroys the files it owns; one a surviving line quotes moves to that line.
 
         ``shared`` is the batch answer from :meth:`forwarded_elsewhere`; omitted, it is computed here.
@@ -249,9 +249,9 @@ class MediaStore:
         if shared is None:
             shared = self.forwarded_elsewhere({conv_id})
         owned = {row["id"] for row in self._query("SELECT id FROM images WHERE conv_id=?", (conv_id,))}
-        for file_id, holder in shared.items():
-            if file_id in owned:
-                hand_over(self, file_id, holder)
+        for file_id, links in shared.items():
+            if file_id in owned and (new_owner := holder(self, links, conv_id)):
+                hand_over(self, file_id, new_owner)
         shutil.rmtree(self._conv_dir(conv_id), ignore_errors=True)
         with self.db.lock:
             self.db.conn.execute("DELETE FROM images WHERE conv_id=?", (conv_id,))

@@ -80,12 +80,12 @@ same set, archived children included. A whole selection is checked
 for known blockers (a saved restart plan, children outside it) before the first line changes, and a
 review or scratch checkout git will not release, or a git refusal, stops the delete with 409 and keeps
 the line's rows so it can be retried. A review or scratch checkout is released before any upload is
-removed, so a refused delete loses nothing. An upload that a message on a surviving line still links
-(a forwarded message) moves, every variant and its ownership, into that line's media folder; one
+removed, and so is every Git ref, so a refused delete loses nothing. An upload that a message on a line
+that still exists links (a forwarded message; a line skipped or refused in the same batch counts) moves, every variant and its ownership, into that line's media folder (staged first, so an interrupted hand-over keeps the old paths valid); one
 scan of the messages after the oldest upload, in chunks and off the event loop, finds them for the
 whole selection. Recovery refs that cleanup makes now carry the owning line id
 (`refs/partyline/discarded/storage-<id>/<line id>/...`), and the saved `worktree-snapshots` whose
-manifest names the line's checkout go with it; copies made before that carried no owner and stay. Captain retirement keeps its recovery refs, as
+manifest names the line (not merely its reusable checkout path) go with it; copies made before that carried no owner and stay. Captain retirement keeps its recovery refs, as
 described above.
 
 **Clean up now** invokes the same cleanup in one click (`POST /api/storage/cleanup`),

@@ -137,7 +137,7 @@ class _BoundedWriter:
         return self.file.write(data)
 
 
-def save_snapshot(db, root: str, path: str) -> str:
+def save_snapshot(db, root: str, path: str, line_id: str | None = None) -> str:
     """Preserve index, working diff, and non-ignored untracked files before removal.
 
     Restore at manifest HEAD: apply index.patch with --index, then worktree.patch,
@@ -170,7 +170,7 @@ def save_snapshot(db, root: str, path: str) -> str:
                 if used + 10240 > SNAPSHOT_CAP:
                     raise ValueError("snapshot exceeds 64 MiB cap")
                 archive.add(target, arcname=name, recursive=False)
-        manifest = {"repository": root, "worktree": path, "head": head.stdout.strip(),
+        manifest = {"repository": root, "worktree": path, "line": line_id, "head": head.stdout.strip(),
                     "restore": "At HEAD, git apply --index index.patch; git apply worktree.patch; "
                                "extract untracked.tar (skip empty patches)."}
         (dest / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")

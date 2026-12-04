@@ -63,15 +63,19 @@ def owned_elsewhere(db, line_id: str, root: str) -> set[str]:
 
 
 def drop_snapshot_bundles(db, root: str, line_id: str, paths: list[str]) -> None:
-    """Remove the saved worktree snapshots whose manifest names one of this line's checkouts."""
+    """Remove the saved snapshots whose manifest names this line.
+
+    A checkout path is reused by later lines, so the path alone proves nothing; bundles saved
+    before manifests carried a line id are kept.
+    """
     for path in paths:
         directory = snapshot_root(db, root, path)
         for manifest in directory.glob("*/manifest.json"):
             try:
-                owner = json.loads(manifest.read_text(encoding="utf-8")).get("worktree")
+                owner = json.loads(manifest.read_text(encoding="utf-8")).get("line")
             except (OSError, ValueError):
                 continue
-            if owner == path:
+            if owner == line_id:
                 shutil.rmtree(manifest.parent, ignore_errors=True)
         if directory.is_dir() and not any(directory.glob("*/manifest.json")):
             shutil.rmtree(directory, ignore_errors=True)  # only kept.json notes are left
