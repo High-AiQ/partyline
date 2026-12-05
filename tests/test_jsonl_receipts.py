@@ -203,6 +203,7 @@ class ClaudeJsonlReceiptTest(unittest.IsolatedAsyncioTestCase):
         adapter.send_keys = AsyncMock()
         adapter.alive = lambda: True
         adapter._claim_proven = True
+        adapter.mark_ready()
         path = f"{self.temp.name}/antigravity.jsonl"
         with open(path, "wb") as transcript:
             transcript.write(b"\n")

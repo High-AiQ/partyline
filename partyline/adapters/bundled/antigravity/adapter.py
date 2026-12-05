@@ -1,23 +1,10 @@
 """Adapter for Google's Antigravity CLI (`agy`).
 
-`agy` creates its conversation id internally and accepts no caller-chosen id,
-but it does accept `--log-file` — so each attachment pins a private log path
-and reads its own `Created conversation <uuid>` line back out of it. That id
-locates the transcript exactly:
-``~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl``.
-No directory scanning, no claiming: two attachments started in one working
-directory cannot resolve to the same conversation because neither guesses.
-Resume still passes ``--conversation``, but the tailed transcript is the id
-this activation's log actually created — not the stored ``cli_session``.
-
-The transcript is one JSON object per step. Chat speech is a DONE
-``PLANNER_RESPONSE`` from ``MODEL`` with content; tool loops appear as
-planner steps carrying ``tool_calls`` plus ``GENERIC`` tool-result steps, both
-of which stay off the line. Turn boundaries are real records too: a
-``USER_INPUT`` step begins a turn and a planner response without tool calls
-ends it unless a structured background-task record says work is still open.
-That distinction matters because Antigravity speaks an interim update while a
-background command runs, then continues the same turn from a system record.
+Each attachment pins `--log-file` and reads `Created`/`Resuming conversation <uuid>`
+from its own log to locate `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`.
+Fresh starts pass the briefing via `--prompt-interactive`; resumes pass `--conversation`.
+DONE `PLANNER_RESPONSE` records carry chat speech; `USER_INPUT` begins turns and
+tool-free `PLANNER_RESPONSE` ends them once background tasks settle.
 """
 
 from __future__ import annotations
@@ -91,6 +78,7 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
         self._seen_provider_errors: set[str] = set()
         self.last_transcript_progress = time.monotonic()
         self._log_mark = None
+        self._paste_lock = asyncio.Lock()
 
     async def start(self):
         os.makedirs(LOG_ROOT, exist_ok=True)
@@ -109,25 +97,38 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
         probe = "".join(text.split())[-ECHO_PROBE:]
         return bool(probe) and probe in "".join(self.screen_text().split())
 
+    def _paste_echoed(self, text: str, chips_before: int) -> bool:
+        """Short pastes echo verbatim; long or multiline pastes collapse into a chip."""
+        if self._composer_shows(text):
+            return True
+        return (len(text) > 200 or "\n" in text) and (
+            self.screen_text().count("[Pasted text #") > chips_before
+        )
+
     async def send_keys(self, text: str):
-        await self._write_all(b"\x1b[200~" + text.encode() + b"\x1b[201~")
-        deadline = time.time() + PASTE_PACE
-        while self.alive() and not self._composer_shows(text):
-            remaining = deadline - time.time()
-            if remaining <= 0:
-                break
-            self._output_event.clear()
-            try:
-                await asyncio.wait_for(self._output_event.wait(), remaining)
-            except TimeoutError:
-                break
-        await self._write_all(b"\r")
+        async with self._paste_lock:
+            chips = self.screen_text().count("[Pasted text #")
+            await self._write_all(b"\x1b[200~" + text.encode() + b"\x1b[201~")
+            deadline = time.time() + PASTE_PACE
+            while self.alive() and not self._paste_echoed(text, chips):
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    break
+                self._output_event.clear()
+                try:
+                    await asyncio.wait_for(self._output_event.wait(), remaining)
+                except TimeoutError:
+                    break
+            await self._write_all(b"\r")
 
     async def deliver(self, messages: list[dict]):
+        if self._ready_result is not True:
+            return False
         if (self.master is not None or getattr(self, '_windows', None)) and any(
             self._composer_shows(wake[0]) for wake in self._outstanding
         ):
-            await self._write_all(b"\r")
+            async with self._paste_lock:
+                await self._write_all(b"\r")
         digest = await asyncio.to_thread(self.format_digest, messages)
         marker = self._pending_paste_marker = self._new_paste_marker()
         return await self._deliver_with_wake_receipt(messages, digest, marker)
@@ -172,29 +173,27 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
         cmd = list(self.att["command"]) or ["agy"]
         if "--log-file" not in cmd:
             cmd += ["--log-file", self.log_path()]
-        if self.resume and self.att.get("cli_session") and "--conversation" not in cmd:
-            # Re-attaching reopens the same conversation, so the process comes
-            # back with its full context.
-            cmd += ["--conversation", str(self.att["cli_session"])]
-            if prompt := getattr(self, "_startup_prompt", ""):
-                cmd += ["--prompt-interactive", prompt]
+        if self.resume and self.att.get("cli_session"):
+            if "--conversation" not in cmd:
+                cmd += ["--conversation", str(self.att["cli_session"])]
+                if prompt := getattr(self, "_startup_prompt", ""):
+                    cmd += ["--prompt-interactive", prompt]
+        elif not any(
+            arg in ("--prompt-interactive", "-i") or arg.startswith("--prompt-interactive=")
+            for arg in cmd
+        ):
+            self._silent_until_wake = False
+            cmd += ["--prompt-interactive", self.briefing()]
         return cmd
 
     def stage_startup_delivery(self, messages: list[dict]) -> bool:
-        """Make a continuation part of the interactive resume command.
-
-        `--prompt-interactive` is accepted at process creation, so the wake
-        rides the resume argv instead of racing a TUI that may still be
-        booting. Receipt is confirmed from the transcript's USER_INPUT record.
-        """
-        if not self.resume or not messages:
+        """Stage a continuation on the interactive resume command."""
+        if not self.resume or not self.att.get("cli_session") or not messages:
             return False
         prompt = self.format_digest(messages)
         if not prompt.strip():
             return False
         self._startup_prompt = prompt
-        # The startup prompt is the first real wake after a resume, so output
-        # from this turn is no longer leftover speech from before the restart.
         self._silent_until_wake = False
         return True
 
@@ -206,11 +205,8 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
     async def _run(self):
         os.makedirs(LOG_ROOT, exist_ok=True)
         await asyncio.to_thread(self._remember_log_mark)
-        await asyncio.sleep(4.0)
         if not self.alive():
             return
-        if not self.resume:
-            await self.send_keys(self.briefing())
 
         conversation = ""
         started = self.event_time()
@@ -223,6 +219,7 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
             await self.wait_for_change(max(0, 45.0 - waited))
             waited = self.event_time() - started
             if waited >= 45.0:
+                self._mark_not_ready()
                 await self.post(
                     "system", "system",
                     f"{self.att['name']}: no Created or Resuming conversation line in this "
