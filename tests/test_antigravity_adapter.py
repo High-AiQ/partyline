@@ -101,8 +101,11 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
     async def status(self, value):
         self.statuses.append(value)
 
-    def make(self, **extra):
-        return event_clock(PartylineAdapter(attachment(**extra), self.post, self.status))
+    def make(self, *, ready=False, **extra):
+        adapter = event_clock(PartylineAdapter(attachment(**extra), self.post, self.status))
+        if ready:
+            adapter.mark_ready()
+        return adapter
 
     def write_log(self, adapter, conversation=CONV_ID):
         Path(self.log_root).mkdir(parents=True, exist_ok=True)
@@ -125,10 +128,22 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         fresh = self.make()
         self.assertEqual(
             fresh.build_command(),
-            ["agy", "--log-file", os.path.join(self.log_root, "agent-id.log")],
+            [
+                "agy", "--log-file", os.path.join(self.log_root, "agent-id.log"),
+                "--prompt-interactive", fresh.briefing(),
+            ],
         )
         explicit = self.make(command=["agy", "--log-file", "custom.log", "--model", "x"])
-        self.assertEqual(explicit.build_command(), ["agy", "--log-file", "custom.log", "--model", "x"])
+        self.assertEqual(
+            explicit.build_command(),
+            ["agy", "--log-file", "custom.log", "--model", "x",
+             "--prompt-interactive", explicit.briefing()],
+        )
+        explicit_prompt = self.make(command=["agy", "-i", "custom"])
+        self.assertEqual(
+            explicit_prompt.build_command(),
+            ["agy", "-i", "custom", "--log-file", os.path.join(self.log_root, "agent-id.log")],
+        )
 
         resumed = self.make(resume=True, cli_session=CONV_ID)
         self.assertEqual(
@@ -149,12 +164,17 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
             ["agy", "--conversation", "old", "--log-file", os.path.join(self.log_root, "agent-id.log")],
         )
         no_session = self.make(resume=True)
-        self.assertNotIn("--conversation", no_session.build_command())
+        no_session_cmd = no_session.build_command()
+        self.assertNotIn("--conversation", no_session_cmd)
+        self.assertEqual(no_session_cmd[-2:], ["--prompt-interactive", no_session.briefing()])
+        self.assertFalse(no_session._silent_until_wake)
 
     async def test_stage_startup_delivery_only_for_resume_with_messages(self):
         fresh = self.make()
         self.assertFalse(fresh.stage_startup_delivery([{"sender": "greg", "body": "hi"}]))
-        self.assertNotIn("--prompt-interactive", fresh.build_command())
+        self.assertEqual(fresh.build_command()[-2:], ["--prompt-interactive", fresh.briefing()])
+        no_session = self.make(resume=True)
+        self.assertFalse(no_session.stage_startup_delivery([{"sender": "greg", "body": "hi"}]))
         resumed = self.make(resume=True, cli_session=CONV_ID)
         self.assertFalse(resumed.stage_startup_delivery([]))
         messages = [{"sender": "system", "body": "Continuation debrief: nonce-123"}]
@@ -301,7 +321,8 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
             self.messages,
             [("agent", "agent", "still working"), ("agent", "agent", "done working")],
         )
-        self.assertEqual(sent, [adapter.briefing()])
+        self.assertEqual(sent, [])
+        self.assertEqual(adapter.build_command()[-2:], ["--prompt-interactive", adapter.briefing()])
         self.assertEqual(sessions, [CONV_ID])
         self.assertEqual(
             [call.args for call in mock_receipt.await_args_list],
@@ -441,7 +462,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_truncated_record_also_settles_an_outstanding_pasted_wake(self):
         """The same cap defeats ordinary wakes, which are then re-sent."""
-        adapter = self.make(resume=True, cli_session=CONV_ID)
+        adapter = self.make(ready=True, resume=True, cli_session=CONV_ID)
         adapter.spawned_at = time.time()
         adapter.send_keys = AsyncMock()
         adapter.alive = lambda: True
@@ -464,7 +485,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter.send_keys.assert_awaited_once()  # the original paste only
 
     async def test_user_input_observed_during_write_settles_antigravity_paste(self):
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.alive = lambda: True
         confirmed = AsyncMock(return_value=True)
         adapter.att["confirm_delivery_ids"] = confirmed
@@ -486,7 +507,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adapter._outstanding, [])
 
     async def test_failed_antigravity_write_rolls_back_both_receipts(self):
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.alive = lambda: True
         adapter.send_keys = AsyncMock(side_effect=OSError("pty closed"))
 
@@ -649,7 +670,8 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("conversation line in this activation's log after 45s", self.messages[-1][2])
         self.assertTrue(self.messages[-1][2].startswith("agent: no Created or Resuming"))
         self.assertEqual(write.call_count, 0)
-        self.assertEqual(adapter.send_keys.await_count, 1)
+        self.assertEqual(adapter.send_keys.await_count, 0)
+        self.assertFalse(await adapter.wait_ready())
 
     async def test_run_returns_quietly_when_process_exits_early(self):
         adapter = self.make()
@@ -698,7 +720,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         digest verifies it; one that does not *proves* the paste was skipped,
         which re-sends it up to twice — a third proof re-pools with one
         factual notice. No timer may guess at the CLI's state."""
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter.att["repool_message_ids"] = AsyncMock(return_value=True)
         sent = []
@@ -743,7 +765,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         already-written USER_INPUT cannot contain; judging it would call a
         healthy paste skipped and re-send it. Ordering is evidence, not
         guessing: the record settles only earlier pastes."""
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
@@ -759,7 +781,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.messages, [])
 
     async def test_a_transcript_input_containing_the_digest_verifies_it(self):
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
@@ -777,7 +799,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.messages, [])
 
     async def test_deliver_does_not_track_a_wake_for_a_dead_process(self):
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter.proc.stop()
         adapter.send_keys = AsyncMock()
@@ -787,7 +809,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
     async def test_loss_notices_are_capped_across_distinct_wakes(self):
         """The global cap prevents a pathological CLI from farming notices,
         and a verified wake resets it."""
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter.send_keys = AsyncMock()
         for body in ("first", "second", "third"):
@@ -833,7 +855,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         """The pinned log judges at submit time, minutes before the transcript.
         The payload is Go-quoted — the digest's real newlines arrive as literal
         \\n sequences — so both sides are unescaped before containment judges."""
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
@@ -845,7 +867,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.messages, [])
 
     async def test_a_log_submission_of_other_input_proves_skip_then_repools(self):
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter.att["repool_message_ids"] = AsyncMock(return_value=True)
         sent = []
@@ -903,7 +925,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn((adapter.att["id"], ENDED), receipts)
 
     async def test_a_log_line_without_a_parseable_timestamp_cannot_judge(self):
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
@@ -933,7 +955,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         await adapter._tail_log()
 
     async def test_tail_log_judges_lines_appended_after_it_opens(self):
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter.send_keys = AsyncMock()
         os.makedirs(self.log_root, exist_ok=True)
@@ -1011,7 +1033,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(writes[-1], b"\r")
 
     async def test_an_input_with_a_malformed_timestamp_still_judges(self):
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
@@ -1030,7 +1052,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         were credited by the HandleUserInput echo — which is the paste itself
         bounced back — and never retried, while agy had dropped them. An echo
         may only settle a wake that was pasted while the CLI was idle."""
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter._turn_open = True
         sent = []
@@ -1043,7 +1065,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.messages, [])
 
     async def test_a_transcript_input_verifies_a_mid_turn_wake(self):
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter._turn_open = True
         adapter.send_keys = AsyncMock()
@@ -1058,7 +1080,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         """A transcript record that skips a mid-turn wake proves it was
         dropped, but resending into a busy TUI feeds the same bit bucket:
         the wake holds for the turn-end settlement instead."""
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter._turn_open = True
         sent = []
@@ -1072,7 +1094,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([wake[0] for wake in adapter._outstanding], [paste])
 
     async def test_turn_end_repools_a_mid_turn_wake_that_never_began_a_turn(self):
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter._turn_open = True
         adapter.att["repool_message_ids"] = AsyncMock(return_value=True)
@@ -1090,7 +1112,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         """A mid-turn submission can be queued by the CLI and ingested right
         after the turn ends; its USER_INPUT lands during the grace and must
         preempt the repool, or the wake would be delivered twice."""
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter._turn_open = True
         adapter.att["repool_message_ids"] = AsyncMock(return_value=True)
@@ -1117,7 +1139,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         turn stayed outstanding forever because the only pending pass had
         snapshotted before it existed. Every turn end now queues exactly one
         more pass, which courts the wakes that arrived after the snapshot."""
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter._turn_open = True
         adapter.att["repool_message_ids"] = AsyncMock(return_value=True)
@@ -1185,7 +1207,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         """A wake the TUI held unsubmitted still sits in the composer: the
         next deliver sends a bare Enter first — the fix the original incident
         got by hand — but only when the screen proves the stuck text is ours."""
-        adapter = self.make()
+        adapter = self.make(ready=True)
         adapter.proc = Process()
         adapter.master = 7
         adapter.send_keys = AsyncMock()
@@ -1329,6 +1351,61 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         await provider_errors.handle_provider_error(
             adapter, "quota or rate limit exceeded [details redacted]")
         self.assertEqual(len(self.messages), 1)
+
+    async def test_deliver_defers_until_transcript_is_ready(self):
+        """Pre-claim wakes must not write into a booting PTY or race startup."""
+        adapter = self.make()
+        adapter.proc = Process()
+        adapter.send_keys = AsyncMock()
+        result = await adapter.deliver([{"id": 50, "sender": "captain", "body": "task"}])
+        self.assertIs(result, False)
+        adapter.send_keys.assert_not_awaited()
+        self.assertEqual(adapter._outstanding, [])
+        self.assertEqual(adapter._jsonl_receipts, [])
+        adapter.mark_ready()
+        await adapter.deliver([{"id": 50, "sender": "captain", "body": "task"}])
+        adapter.send_keys.assert_awaited_once()
+        self.assertEqual(len(adapter._outstanding), 1)
+
+    async def test_send_keys_accepts_collapsed_paste_chip_and_serializes_writes(self):
+        """Long/multiline pastes collapse into `[Pasted text #N ...]` chips in agy;
+        Enter should go immediately once the chip appears, and concurrent pastes
+        must never interleave bytes on the PTY master."""
+        adapter = self.make(ready=True)
+        adapter.proc = Process()
+        adapter.master = 7
+        adapter.screen_text = lambda: "> "
+        writes = []
+        first_pasted = asyncio.Event()
+
+        async def write(data):
+            writes.append(data)
+            if len(writes) == 1:
+                first_pasted.set()
+
+        adapter._write_all = AsyncMock(side_effect=write)
+        payload = "[partyline-paste: abc]\n\n" + "x" * 300
+        with patch.object(antigravity_module, "PASTE_PACE", 30.0):
+            first = asyncio.create_task(adapter.send_keys(payload))
+            await asyncio.wait_for(first_pasted.wait(), 1)
+            second = asyncio.create_task(adapter.send_keys("short second"))
+            await asyncio.sleep(0)
+            self.assertEqual(len(writes), 1, "second send_keys must wait on _paste_lock")
+            adapter.screen_text = lambda: "> [Pasted text #1 +2 lines]"
+            await adapter.on_output(b"chip")
+            await asyncio.wait_for(first, 2)
+            adapter.screen_text = lambda: "> short second"
+            await adapter.on_output(b"second")
+            await asyncio.wait_for(second, 2)
+        self.assertEqual(
+            writes,
+            [
+                b"\x1b[200~" + payload.encode() + b"\x1b[201~",
+                b"\r",
+                b"\x1b[200~short second\x1b[201~",
+                b"\r",
+            ],
+        )
 
 
 if __name__ == "__main__":

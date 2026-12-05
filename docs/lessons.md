@@ -1,5 +1,19 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-05 — Pre-ready PTY pastes race CLI startup and lose transcripts
+
+The false assumptions in the Antigravity adapter were that a freshly spawned CLI could receive
+wakes via `deliver()` before its transcript was claimed, that a fixed 4-second delay was enough
+before pasting the initial briefing, and that a sessionless resume could skip sending a briefing.
+When a task line immediately posted a mention right after spawn, `deliver()` pasted into the
+booting PTY while startup terminal probing consumed bytes and concurrently interleaved with the
+briefing paste, leaving no conversation created and transcript discovery timing out after 45s.
+Fresh starts and sessionless resumes now pass the briefing on argv via `--prompt-interactive`,
+`deliver()` returns `False` until `mark_ready()` has opened (letting delivery credit repool
+early wakes cleanly), and `send_keys()` serializes writes and recognizes collapsed paste chips.
+Regressions in `tests/test_antigravity_adapter.py` cover readiness gating, argv briefing,
+collapsed paste chips, and paste serialization.
+
 ## 2026-12-04 — A missing managed checkout still identifies its repository
 
 The false assumption was that a missing archived cwd carried no recovery information, and
