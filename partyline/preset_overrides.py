@@ -6,7 +6,9 @@ import shlex
 from fastapi import HTTPException
 
 _MODEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}\Z')
-_EFFORT = {'claude': {'low', 'medium', 'high', 'xhigh', 'max'},
+_AGY_EFFORT_SUFFIX = re.compile(r'-(?:low|medium|high|xhigh|max)\Z')
+_EFFORT = {'antigravity': {'low', 'medium', 'high', 'xhigh', 'max'},
+           'claude': {'low', 'medium', 'high', 'xhigh', 'max'},
            'codex': {'minimal', 'low', 'medium', 'high', 'xhigh'}}
 
 
@@ -14,7 +16,8 @@ def rewrite(adapter, command, model=None, effort=None):
     if model is None and effort is None:
         return command
     if adapter not in _EFFORT:
-        raise HTTPException(422, 'model and effort overrides support only claude and codex adapters')
+        raise HTTPException(
+            422, 'model and effort overrides support only antigravity, claude, and codex adapters')
     if model is not None and not _MODEL.fullmatch(model):
         raise HTTPException(422, 'invalid model override')
     if effort is not None and effort not in _EFFORT[adapter]:
@@ -29,11 +32,31 @@ def rewrite(adapter, command, model=None, effort=None):
     if model is not None:
         _replace(argv, '--model', model, short='-m' if adapter == 'codex' else None)
     if effort is not None:
-        if adapter == 'claude':
+        if adapter == 'antigravity':
+            _strip_model_effort(argv)
+            _replace(argv, '--effort', effort)
+        elif adapter == 'claude':
             _replace(argv, '--effort', effort)
         else:
             _config(argv, effort)
     return shlex.join(argv)
+
+
+def _strip_model_effort(argv):
+    """Strip a baked-in effort suffix from ``--model`` so ``--effort`` does not conflict in ``agy``."""
+    i = 1
+    while i < len(argv) and argv[i] != '--':
+        if argv[i] == '--model':
+            if i + 1 >= len(argv) or argv[i + 1].startswith('-'):
+                raise HTTPException(422, 'preset --model has no value')
+            argv[i + 1] = _AGY_EFFORT_SUFFIX.sub('', argv[i + 1])
+            i += 2
+        elif argv[i].startswith('--model='):
+            option, value = argv[i].split('=', 1)
+            argv[i] = option + '=' + _AGY_EFFORT_SUFFIX.sub('', value)
+            i += 1
+        else:
+            i += 1
 
 
 def _replace(argv, flag, value, short=None):

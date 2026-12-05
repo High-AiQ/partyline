@@ -98,7 +98,7 @@ def tool_list(state: dict) -> list[dict]:
             "new_chapter": "Start a fresh line that continues your own line (same parent, folder, topic, "
                 "goal, notes and captain style; nothing moves or is deleted). A person appoints its captain.",
             "attach_worker": "Staff an implementer with Fast implementer checked; model and effort may "
-                "override a Claude or Codex preset. "
+                "override an Antigravity, Claude or Codex preset. "
                 "For visual work prefer Reads images. Set staffing_role=captain for a sub-captain. "
                 "Use staffing_role=emitter with an Emitter preset on your own or a managed line, "
                 "including task lines and lines with active workers or children. "

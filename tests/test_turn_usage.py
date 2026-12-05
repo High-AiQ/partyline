@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from partyline import auth_store, auth_tokens, turn_usage
+from partyline.adapters.bundled.antigravity.adapter import PartylineAdapter as Antigravity
 from partyline.adapters.bundled.claude.adapter import PartylineAdapter as Claude
 from partyline.adapters.bundled.codex.adapter import PartylineAdapter as Codex
 from partyline.adapters.bundled.opencode.v2 import PartylineAdapter as OpenCode
@@ -22,7 +23,9 @@ from partyline.db import Db
 from partyline.hierarchy import set_parent
 from partyline.runtime import ChatRuntime
 from partyline.turn_usage_labels import tool_label
-from partyline.turn_usage_parse import ClaudeTurns, CodexTurns, OpenCodeTurns, opencode_turn
+from partyline.turn_usage_parse import (
+    AntigravityTurns, ClaudeTurns, CodexTurns, OpenCodeTurns, opencode_turn,
+)
 from partyline.turn_usage_routes import turn_usage_router
 from partyline.turn_usage_summary import percentile, summary
 from tests import turn_usage_fixtures as fx
@@ -179,6 +182,56 @@ class OpenCodeParseTest(unittest.TestCase):
         row["time"] = {}
         row["tokens"]["cache"] = None
         self.assertAlmostEqual(opencode_turn("b", row)["timestamp"], time.time(), delta=30)
+
+
+class AntigravityParseTest(unittest.TestCase):
+    def test_planner_response_parses_uncached_input_cache_output_and_tools(self):
+        parser = AntigravityTurns()
+        rec = {
+            "step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": fx.iso(5), "model": "gemini-4-neon-high",
+            "input_tokens": 22215, "cache_read_tokens": 10244, "output_tokens": 387,
+            "tool_calls": [
+                {"name": "read_file", "args": {"Path": json.dumps(fx.SECRET)}},
+                {"name": "mcp_partyline_captain", "args": {"op": '"accept"', "args": "{}"}},
+                {"name": "call_mcp_tool", "args": {
+                    "ServerName": '"partyline"', "ToolName": '"extras"',
+                    "Arguments": json.dumps({"op": "turn_usage", "args": {"secret": fx.SECRET}}),
+                }},
+            ],
+        }
+        turn = parser.feed(rec)
+        self.assertIsNotNone(turn)
+        self.assertEqual((turn["input"], turn["cache_read"], turn["cache_write"], turn["output"]),
+                         (22215, 10244, 0, 387))
+        self.assertEqual(turn["context"], 32459)
+        self.assertEqual(total(turn), 32846)
+        self.assertEqual(turn["model"], "gemini-4-neon-high")
+        self.assertEqual(turn["calls"], ["read_file", "captain:accept", "extras:turn_usage"])
+        self.assertIsNone(turn["model_ms"])
+        self.assertNotIn(fx.SECRET, json.dumps(turn))
+        # Duplicate step_index:created_at is ignored.
+        self.assertIsNone(parser.feed(rec))
+
+    def test_non_planner_zero_usage_and_bounded_seen_cache(self):
+        parser = AntigravityTurns(keep=2)
+        for bad in (
+            "not a dict",
+            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "step_index": 0},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "RUNNING", "step_index": 1,
+             "input_tokens": 10},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "step_index": True,
+             "input_tokens": 10},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "step_index": 2,
+             "input_tokens": 0, "cache_read_tokens": 0, "output_tokens": 0},
+        ):
+            self.assertIsNone(parser.feed(bad))
+        for step in range(4):
+            self.assertIsNotNone(parser.feed({
+                "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                "step_index": step, "created_at": fx.iso(step), "input_tokens": 10, "output_tokens": 5,
+            }))
+        self.assertEqual(len(parser._seen), 2)
 
 
 class StoreTest(unittest.TestCase):
@@ -395,12 +448,12 @@ class SeamTest(unittest.IsolatedAsyncioTestCase):
         probe = self.adapter(on_turn_usage=AsyncMock(side_effect=RuntimeError("db gone")))
         await probe.note_turn_usage(fx.CLAUDE_STREAMED[0])
 
-    async def test_only_the_three_adapters_use_it(self):
-        self.assertTrue(all(issubclass(cls, TurnUsage) for cls in (Claude, Codex, OpenCode)))
+    async def test_only_the_four_adapters_use_it(self):
+        self.assertTrue(all(issubclass(cls, TurnUsage) for cls in (Antigravity, Claude, Codex, OpenCode)))
         root = Path(__file__).parents[1] / "partyline" / "adapters" / "bundled"
         users = {path.parent.name for path in root.glob("*/*.py") if "note_turn_usage" in path.read_text()}
-        self.assertEqual(users, {"claude", "codex", "opencode"})
-        for kind in ("antigravity", "cursor", "deepseek", "grok", "hermes", "muse", "pi", "raw"):
+        self.assertEqual(users, {"antigravity", "claude", "codex", "opencode"})
+        for kind in ("cursor", "deepseek", "grok", "hermes", "muse", "pi", "raw"):
             self.assertNotIn("TurnUsage", (root / kind / "adapter.py").read_text())
 
 

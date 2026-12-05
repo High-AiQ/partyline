@@ -24,6 +24,7 @@ class CompactionFilterTest(unittest.TestCase):
     def test_bundled_compact_pastes_match_live_probes(self):
         root = Path(__file__).parent.parent / "partyline" / "adapters" / "bundled"
         expected = {
+            "antigravity": "/compact",
             "claude": "/compact",
             "codex": "/compact",
             "cursor": "/summarize\n",
@@ -35,12 +36,12 @@ class CompactionFilterTest(unittest.TestCase):
         for adapter, paste in expected.items():
             with (root / adapter / "adapter.toml").open("rb") as file:
                 self.assertEqual(tomllib.load(file)["adapter"]["compact_paste"], paste)
-        for adapter in ("antigravity", "opencode", "raw"):
+        for adapter in ("opencode", "raw"):
             with (root / adapter / "adapter.toml").open("rb") as file:
                 self.assertNotIn("compact_paste", tomllib.load(file)["adapter"])
 
     def test_replacement_records_are_explicitly_filtered_per_adapter(self):
-        for adapter in ("claude", "codex", "grok", "muse", "pi"):
+        for adapter in ("antigravity", "claude", "codex", "grok", "muse", "pi"):
             with self.subTest(adapter=adapter):
                 self.assertTrue(is_compaction_record(adapter, fixture(adapter)))
 

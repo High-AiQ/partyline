@@ -12,6 +12,10 @@ from partyline.preset_overrides import attachment_command, label, rewrite
 class PresetOverrideTests(unittest.TestCase):
     def test_rewrite_existing_and_missing_flags(self):
         for adapter, command, expected in (
+            ('antigravity', 'agy --model gemini-4-neon --effort high --dangerously-skip-permissions',
+             ['agy', '--model', 'new/model', '--effort', 'low', '--dangerously-skip-permissions']),
+            ('antigravity', 'agy --model gemini-4-neon --dangerously-skip-permissions',
+             ['agy', '--model', 'new/model', '--dangerously-skip-permissions', '--effort', 'low']),
             ('claude', "'my launcher' --model old --effort=high --other 'two words'",
              ['my launcher', '--model', 'new/model', '--effort=low', '--other', 'two words']),
             ('claude', 'wrapper --other yes',
@@ -39,7 +43,23 @@ class PresetOverrideTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as error:
             rewrite('raw', 'wrapper', effort='low')
         self.assertEqual(error.exception.status_code, 422)
-        self.assertIn('claude and codex', error.exception.detail)
+        self.assertIn('antigravity, claude, and codex', error.exception.detail)
+        with self.assertRaises(HTTPException) as error:
+            rewrite('antigravity', 'agy --model gemini-4-neon', effort='minimal')
+        self.assertEqual(error.exception.status_code, 422)
+
+    def test_antigravity_effort_override_strips_baked_in_model_effort_suffix(self):
+        cmd = 'agy --model gemini-4-neon-high --dangerously-skip-permissions'
+        self.assertEqual(
+            shlex.split(rewrite('antigravity', cmd, effort='low')),
+            ['agy', '--model', 'gemini-4-neon', '--dangerously-skip-permissions', '--effort', 'low'],
+        )
+        self.assertEqual(
+            shlex.split(rewrite('antigravity', 'agy --model=claude-opus-5-5-high', effort='medium')),
+            ['agy', '--model=claude-opus-5-5', '--effort', 'medium'],
+        )
+        with self.assertRaises(HTTPException):
+            rewrite('antigravity', 'agy --model --other', effort='low')
 
     def test_missing_flag_value_does_not_consume_another_option(self):
         for command, override in (('wrapper --model --other', {'model': 'new'}),
@@ -77,7 +97,7 @@ class OverridePersistenceTests(TaskFixture):
             'name': 'unsupported', 'goal': 'work', 'implementer': 'builder',
             'review': 'none', 'effort': 'low'})
         self.assertEqual(result.status_code, 422)
-        self.assertIn('claude and codex', result.json()['detail'])
+        self.assertIn('antigravity, claude, and codex', result.json()['detail'])
 
     async def test_review_override_requires_a_reviewer_preset(self):
         self.actor = self.captain
