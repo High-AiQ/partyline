@@ -415,3 +415,7 @@ is refused. Ordinary clamps and cancel/deadline behavior still apply. See the
 Review environments: people-only `GET` and `PUT /api/settings/review-environments`;
 reviewers report gaps with `POST /api/conversations/{id}/env-gap`; the root captain
 uses `POST /api/conversations/{root}/review-environment` for list, set, or delete.
+
+Permanent delete: person-only `DELETE /api/conversations/{id}/erase` (optional
+`include_children`) purges a live line and its subtree. It is not reachable through MCP, like
+rows 26 and 28.

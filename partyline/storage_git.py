@@ -51,13 +51,17 @@ def merged_tips(root, tips):
     return done.returncode == 0 and not done.stdout.strip()
 
 
-def recover(root, path, conv_id=None, *, merged=None, excluded=()):
+def recover(root, path, conv_id=None, *, merged=None, excluded=(), discard=False):
+    """Anchor unsaved and unmerged work in recovery refs, unless the person chose to delete it for good."""
     before = state(root, path, conv_id, excluded=excluded)
+    if discard:
+        return before
     clean_merged = merged if merged is not None else merged_tips(
         root, [before['head'], before['branch_tip'], before['mirror_tip']])
     if not before['files'] and clean_merged:
         return before
-    refs = snapshot(before, 'storage-' + uuid.uuid4().hex)
+    # The line id in the ref path is the ownership evidence a later permanent delete needs.
+    refs = snapshot(before, 'storage-' + uuid.uuid4().hex + (f'/{conv_id}' if conv_id else ''))
     if before != state(root, path, conv_id, excluded=excluded):
         raise ValueError('worktree changed while saving recovery refs; retained')
     # Recovery must reside in the real repository, never solely in a private mirror.

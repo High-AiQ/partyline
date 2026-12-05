@@ -49,6 +49,10 @@ class ForcedRetirementTest(unittest.TestCase):
         refs = response.json()["recovery_refs"][child["id"]]
         self.assertEqual(next(v for k, v in refs.items() if k.endswith("/branch")), tip)
         snapshot = next(v for k, v in refs.items() if k.endswith("/snapshot"))
+        # Retirement is machine bookkeeping: its recovery refs stay in the repository.
+        kept = _git("for-each-ref", "--format=%(refname)", "refs/partyline/discarded",
+                    cwd=self.repo).stdout.split()
+        self.assertEqual(set(kept), set(refs))
         self.assertEqual(_git("show", f"{snapshot}:tracked", cwd=self.repo).stdout, "updated")
         self.assertEqual(_git("show", f"{snapshot}:new", cwd=self.repo).stdout, "wip")
         branches = _git("branch", "--list", f"line/{child['name']}", cwd=self.repo).stdout
@@ -124,6 +128,24 @@ class ForcedRetirementTest(unittest.TestCase):
         self.assertEqual(self.force(child, include_children=True).status_code, 409)
         self.assertEqual(self.db.get_conversation(child["id"])["goal"], "save")
         self.assertEqual(self.force(child, include_children=True, clear_goal=True).status_code, 200)
+
+    def test_recursive_retirement_recovers_shared_repository_once(self):
+        child = self.child()
+        self.child("grand", child["id"])
+        from partyline.worktree_recovery import registrations as real_registrations
+
+        registrations = []
+
+        def count_registrations(root):
+            registrations.append(root)
+            return real_registrations(root)
+
+        with patch("partyline.worktree_recovery.registrations",
+                   side_effect=count_registrations):
+            response = self.force(child, include_children=True)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(registrations, [self.repo])
 
     def test_snapshot_failure_leaves_whole_tree_intact(self):
         child = self.child()

@@ -19,6 +19,19 @@ class PurgeAllResponse(BaseModel):
     skipped: list[SkippedPurge] = Field(default_factory=list)
 
 
+class KeptWorktree(BaseModel):
+    id: str
+    reason: str
+
+
+class EraseResponse(BaseModel):
+    """Lines erased for good, deepest first, and any worktree that had to stay on disk."""
+
+    ok: bool
+    purged: list[str] = Field(default_factory=list)
+    worktrees_kept: list[KeptWorktree] = Field(default_factory=list)
+
+
 class ConversationStarResponse(BaseModel):
     ok: bool
     starred: bool

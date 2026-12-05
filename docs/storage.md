@@ -58,6 +58,42 @@ For purged lines and orphans, cleanup inspects all loose and packed refs and anc
 any unpublished tips in recovery refs in the real owning repository before
 removing the mirror. Missing owners or failed recovery retain it with a reason.
 
+**Deleting a line is permanent. The delete dialog calls
+`DELETE /api/conversations/{id}/erase` (`?include_children=true` for the whole subtree, deepest
+first; person-only, machine credentials get 403): it stops the line's processes, then removes its
+messages, reactions and pins, uploads, reports, notes, task records, write grants, bridges, line temp
+folders, review and scratch worktrees, its managed worktree and its branch. Before confirming, the
+dialog reads the retirement preview and lists any line with uncommitted files or commits not merged
+into its parent or default branch; the one confirm button says it cannot be undone. Retiring a child
+through a captain still archives it with recovery refs, and the archive section's purge buttons still
+erase lines that are already archived. A purge answers once the line's own work is done: the shared
+sweeps (the legacy temp walk, telemetry expiry) are requested once per batch and run in the
+background, and any purge step slower than 500 ms is logged as
+`purge step <name> took N ms line=<id>`. A delete, and a purge of an archived line, anchors nothing: no new
+`refs/partyline/discarded/storage-*` ref is made for the line's worktree or fence mirror, any
+`refs/partyline/discarded/*/<line id>/*` ref that retirement made for it is deleted, and so are its
+`line/*`, `host-line/*` and `mirror-line/*` branches. Git objects may linger until Git's own collection;
+Partyline does not run `gc`. A branch another checkout or line still uses is never deleted, and the task anchor
+`refs/partyline/tasks/<slug>` and preserved-worktree refs go with the line. Child lines, live or
+archived, are erased only with `include_children`, and the preview (`include_archived=true`) shows the
+same set, archived children included. A whole selection is checked
+for known blockers (a saved restart plan, children outside it) before the first line changes, and a
+review or scratch checkout git will not release, or a git refusal, stops the delete with 409 and keeps
+the line's rows so it can be retried. A review or scratch checkout is released before any upload is
+removed, and every ref the delete will remove (recovery refs, preserved-worktree refs, task anchors, branches) is
+checked for a Git lock, read-only, for the whole selection before the first line changes, so a refused
+delete loses nothing. Only the branch itself goes after the checkout; if Git
+refuses that, the answer says the checkout is already gone and a retry finishes the delete. Uploads,
+reports, temp folders and rows go as one step under one lock, so a forwarded upload is never handed
+to a line another erase is removing; messages of a line being deleted (live erase or archive purge, single or all) cannot be forwarded (each purge counts its lines, so overlapping purges of one line keep it marked until the last ends), and
+messages added since the scan are read again just before its uploads go. An upload that a message on a line
+that still exists links (a forwarded message; a line skipped or refused in the same batch counts) moves, every variant and its ownership, into that line's media folder (staged first, so an interrupted hand-over keeps the old paths valid); one
+scan of the messages after the oldest upload, in chunks and off the event loop, finds them for the
+whole selection. Recovery refs that cleanup makes now carry the owning line id
+(`refs/partyline/discarded/storage-<id>/<line id>/...`), and the saved `worktree-snapshots` whose
+manifest names the line (not merely its reusable checkout path) go with it; copies made before that carried no owner and stay. Captain retirement keeps its recovery refs, as
+described above.
+
 **Clean up now** invokes the same cleanup in one click (`POST /api/storage/cleanup`),
 returns `{removed, freed_bytes, skipped}`, and shows bytes freed plus every kept
 path, size and reason. `GET /api/storage/details` lists kept worktrees/orphans and

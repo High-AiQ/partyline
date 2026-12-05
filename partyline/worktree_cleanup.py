@@ -63,7 +63,7 @@ def cleanup(db, root: str, path: str, merged: bool, *, force: bool = False) -> t
             if status.returncode:
                 reason = "cannot inspect Git state"
             elif status.stdout.strip() and not force:
-                save_snapshot(db, root, path)
+                save_snapshot(db, root, path, owner["id"] if owner else None)
             if reason is None:
                 from .storage_git import recover, state
                 before = recover(root, path, owner["id"] if owner else None, merged=merged)

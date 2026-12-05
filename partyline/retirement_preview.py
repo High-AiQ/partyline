@@ -35,24 +35,25 @@ def identity(principal):
             "attachment_id": principal.attachment_id, "conv_id": principal.conv_id}
 
 
-def plan(db, principal, target, include_children, presence=None, recovery_prefix=None):
+def plan(db, principal, target, include_children, presence=None, recovery_prefix=None,
+         include_archived=False):
     deny_unless(db, principal, target, "archive")
     ids = [target]
     if include_children:
-        ids += descendants(db, target, include_archived=False)
+        ids += descendants(db, target, include_archived=include_archived)
     if len(ids) > MAX_LINES:
         raise HTTPException(409, f"retirement exceeds {MAX_LINES} line limit; retire smaller subtrees")
     lines, totals = [], [0, 0, 0, 0]
     for line_id in reversed(ids):
         conv = db.get_conversation(line_id)
-        if conv is None or conv.get("archived_at"):
+        if conv is None or (conv.get("archived_at") and not (include_archived and line_id != target)):
             raise HTTPException(409, "retirement target is missing or already archived")
         attachments = [{key: att.get(key) for key in
                         ("id", "name", "status", "runtime_owner", "turn_open")}
                        for att in db.list_attachments(line_id)]
         for att in attachments:
             att["working"] = bool(presence and presence.is_working(att["id"]))
-        children = descendants(db, line_id, include_archived=False)
+        children = descendants(db, line_id, include_archived=include_archived)
         if len(children) > MAX_LINES or len(attachments) > DISPLAY:
             raise HTTPException(409, "retirement exceeds child/process preview limit")
         auxiliary, clean_auxiliary, history = inspect_auxiliary(db, line_id, recovery_prefix)
@@ -101,8 +102,9 @@ def token(db, evidence):
     return hmac.new(signing_secret(db).encode(), raw, hashlib.sha256).hexdigest()
 
 
-def preview(db, principal, target, include_children, presence=None):
-    evidence = plan(db, principal, target, include_children, presence)
+def preview(db, principal, target, include_children, presence=None, include_archived=False):
+    """``include_archived`` adds the archived descendants: what a permanent delete would also erase."""
+    evidence = plan(db, principal, target, include_children, presence, include_archived=include_archived)
     allowed = True
     try:
         force_authorized(db, principal, target)

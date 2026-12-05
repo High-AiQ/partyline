@@ -12,6 +12,7 @@ from .mcp_attach import CONFIG_SUFFIX
 from .storage_removal import RetainedEntries, remove_contents
 from .storage_recovery_accounting import RecoveryAccounting
 from .storage_recovery_space import RecoverySpaceError
+from .purge_timing import purge_step
 from . import storage_kept, turn_usage
 
 logger = logging.getLogger(__name__)
@@ -61,7 +62,7 @@ def remove_path(path, *, excluded=()):
         Path(path).unlink(missing_ok=True)
 
 
-def clean_attachments(db, report, ident=None):
+def clean_attachments(db, report, ident=None, *, purging=False):
     for kind in survey.SESSION_HOME_KINDS:
         base = Path(survey.SESSIONS_ROOT) / kind
         homes = ([base / ident] if ident else sorted(base.iterdir())) if base.is_dir() else []
@@ -80,7 +81,7 @@ def clean_attachments(db, report, ident=None):
                     # Reclassify after sizing: a restored line must keep its session.
                     att = db.get_attachment(home.name)
                     conv = db.get_conversation(att['conv_id']) if att else None
-                    resumable = survey.resumable(att, conv, kind)
+                    resumable = not purging and survey.resumable(att, conv, kind)  # a delete keeps no session
                     target = home / 'cache' if resumable else home
                     if target.exists():
                         remove_path(target)
@@ -122,21 +123,26 @@ def cleanup(db, *, attachment_id=None, line=None, purging=False, retry_failed=Fa
             turn_usage.prune(db)  # model usage records expire after about 30 days
         ids = ([attachment_id] if attachment_id else
                [att['id'] for att in db.list_attachments(line['id'])] if line else [None])
-        from .tool_telemetry import prune
-        steps = [lambda: prune(db)]
-        steps += [lambda ident=ident: clean_attachments(db, report, ident) for ident in ids]
+        steps = []
+        purge_args = {'purging': True} if purging else {}  # a stand-in cleanup keeps its old signature
+        if not purging:  # a purge leaves the shared telemetry expiry to its background sweep
+            from .tool_telemetry import prune
+            steps.append(('telemetry', lambda: prune(db)))
+        steps += [('attachments', lambda ident=ident: clean_attachments(db, report, ident, **purge_args))
+                  for ident in ids]
         if attachment_id is None:
             from .storage_worktrees import clean_worktrees
             from .storage_fences import clean_fences
-            steps.append(lambda: clean_worktrees(db, report, line, purging=purging,
-                                                 retry_failed=retry_failed, recovery=recovery,
-                                                 remove_anyway=remove_anyway))
+            steps.append(('worktrees', lambda: clean_worktrees(db, report, line, purging=purging,
+                                                               retry_failed=retry_failed, recovery=recovery,
+                                                               remove_anyway=remove_anyway)))
             if line is None or purging:
-                steps.append(lambda: clean_fences(db, report, line, retry_failed=retry_failed,
-                                                 recovery=recovery))
-        for step in steps:
+                steps.append(('fences', lambda: clean_fences(db, report, line, retry_failed=retry_failed,
+                                                             recovery=recovery, discard=purging)))
+        for name, step in steps:
             try:
-                step()
+                with purge_step('storage ' + name, line['id'] if line else ''):
+                    step()
             except Exception:
                 logger.exception('storage cleanup step failed; continuing')
         report['freed_bytes'] = max(0, report['freed_bytes'] - recovery.growth())

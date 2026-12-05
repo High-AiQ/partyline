@@ -1,5 +1,8 @@
 # Automatic storage cleanup
 
+Cleanup that purges a line (the delete dialog, the archive section's purge) is the exception: it
+anchors nothing and removes the line's existing recovery refs.
+
 Startup and lifecycle cleanup preserve readable tracked and untracked changes in
 `refs/partyline/discarded/storage-*` in the owning repository before deleting a
 retired or orphaned checkout. A dangling linked checkout whose registration was

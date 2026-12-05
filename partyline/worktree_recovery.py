@@ -174,11 +174,28 @@ def heal_initializing(db):
     from .worktree_paths import managed_root
 
     conversations = db.list_conversations(archived=False) + db.list_conversations(archived=True)
-    paths = {conv['cwd'] for conv in conversations if conv.get('cwd')}
-    paths.update(row['cwd'] for row in db._exec(
-        "SELECT DISTINCT cwd FROM attachments WHERE cwd IS NOT NULL AND cwd != ''").fetchall())
+    archived = {conv['id'] for conv in conversations if conv.get('archived_at')}
+    conversation_by_id = {conv['id']: conv for conv in conversations}
+    missing_managed_roots = set()
+    for conv in conversations:
+        cwd = conv.get('cwd')
+        if conv.get('archived_at') and cwd and not os.path.isdir(cwd):
+            if root := managed_root(cwd):
+                missing_managed_roots.add(root)
+    paths = {conv['cwd'] for conv in conversations if conv.get('cwd')
+             and (conv['id'] not in archived or os.path.isdir(conv['cwd']))}
+    for row in db._exec(
+        "SELECT conv_id,cwd FROM attachments WHERE cwd IS NOT NULL AND cwd != ''"
+    ).fetchall():
+        conv = conversation_by_id.get(row['conv_id'])
+        if not conv or not conv.get('archived_at') or os.path.isdir(row['cwd']):
+            paths.add(row['cwd'])
+        elif root := managed_root(row['cwd']):
+            missing_managed_roots.add(root)
     roots = {row['repository'] for row in db._exec('SELECT repository FROM task_workspaces').fetchall()}
-    for base in {managed_root(path) or path for path in paths}:
+    roots.update(missing_managed_roots)
+    bases = {os.path.normpath(managed_root(path) or path) for path in paths}
+    for base in sorted(bases):
         roots.add(base)
         if os.path.isdir(base):
             roots.update(repositories_under(base))
@@ -201,3 +218,75 @@ def heal_initializing(db):
                 _warn_once(marker_root, error)
     for root in sorted(resolved):
         heal_repository(db, root, conversations)
+
+
+def repositories_by_line(db, conv_ids):
+    """Resolve known repositories per line without walking checkout folders."""
+    from .line_worktree import repo_root
+    from .worktree_paths import managed_root
+
+    conversations = db.list_conversations(archived=False) + db.list_conversations(archived=True)
+    requested = set(conv_ids)
+    selected = {row['id']: row for row in conversations if row['id'] in requested}
+    paths = {ident: {row['cwd']} if row.get('cwd') else set()
+             for ident, row in selected.items()}
+    if selected:
+        placeholders = ','.join('?' for _ in selected)
+        for row in db._exec(
+            f"SELECT conv_id,cwd FROM attachments WHERE conv_id IN ({placeholders}) "
+            "AND cwd IS NOT NULL AND cwd != ''", tuple(selected)).fetchall():
+            paths[row['conv_id']].add(row['cwd'])
+
+    roots = {ident: set() for ident in selected}
+    root_cache = {}
+
+    def resolve(path):
+        if path not in root_cache:
+            root = repo_root(path) if os.path.isdir(path) else None
+            if not root and (managed := managed_root(path)):
+                root = repo_root(managed)
+            root_cache[path] = root
+        return root_cache[path]
+
+    for ident, line_paths in paths.items():
+        for path in line_paths:
+            if root := resolve(path):
+                roots[ident].add(root)
+
+    if selected:
+        placeholders = ','.join('?' for _ in selected)
+        for row in db._exec(
+            f'SELECT conv_id,repository FROM task_workspaces WHERE conv_id IN ({placeholders})',
+            tuple(selected),
+        ).fetchall():
+            if root := resolve(row['repository']):
+                roots[row['conv_id']].add(root)
+        for table, marker in (('review_worktrees', '/.review/'),
+                              ('scratch_worktrees', '/.scratch/')):
+            for row in db._exec(
+                f'SELECT conv_id,path FROM {table} WHERE conv_id IN ({placeholders})',
+                tuple(selected),
+            ).fetchall():
+                path = row['path'].replace(os.sep, '/')
+                if marker in path:
+                    candidate = os.path.normpath(path.split(marker, 1)[0])
+                    if root := resolve(candidate):
+                        roots[row['conv_id']].add(root)
+    return roots
+
+
+def repositories_for_lines(db, conv_ids):
+    """Return the deduplicated repository roots used by selected lines."""
+    return set().union(*repositories_by_line(db, conv_ids).values())
+
+
+def heal_repositories(db, roots):
+    """Heal already-resolved roots while checking ownership against all lines."""
+    conversations = db.list_conversations(archived=False) + db.list_conversations(archived=True)
+    for root in sorted(set(roots)):
+        heal_repository(db, root, conversations)
+
+
+def heal_lines(db, conv_ids):
+    """Heal registrations only in repositories used by the selected lines."""
+    heal_repositories(db, repositories_for_lines(db, conv_ids))

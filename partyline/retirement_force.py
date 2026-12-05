@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import json
+import logging
 import os
 import time
 import uuid
@@ -29,6 +30,8 @@ from .retirement_preview import force_authorized, identity, plan, token
 from .retirement_evidence import pack
 from .retirement_auxiliary import auxiliary_heads, cleanup_auxiliary, recover_auxiliary
 from .system_notice import post_system_notice
+
+logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -183,6 +186,15 @@ async def retire(runtime, principal, target, *, include_children, stop_processes
                 f"{flag}=true" for flag in sorted(missing)) + " together for this plan")
         audit_id = uuid.uuid4().hex
         recovery, completed, stopped, preserved_paths, kept = {}, [], [], [], []
+        recovery_attempted = False
+        roots_by_line = {}
+
+        async def heal_completed():
+            from .worktree_recovery import heal_repositories
+            roots = set().union(*(roots_by_line.get(line_id, set()) for line_id in completed))
+            if roots:
+                await asyncio.to_thread(heal_repositories, db, roots)
+
         decision = {"force_discard": True, "include_children": include_children,
                     "clear_goal": clear_goal, "stop_processes": stop_processes,
                     "preview_token": preview_token, "plan": evidence}
@@ -206,6 +218,9 @@ async def retire(runtime, principal, target, *, include_children, stop_processes
             if evidence != fresh:
                 raise HTTPException(409, "retirement changed during snapshot; refresh preview")
             force_authorized(db, principal, target)
+            from .worktree_recovery import repositories_by_line
+            roots_by_line = await asyncio.to_thread(
+                repositories_by_line, db, [line["id"] for line in evidence["lines"]])
             for line in evidence["lines"]:
                 line_id = failed_line = line["id"]
                 # Git inspection and drift checks come first: a refusal here
@@ -236,11 +251,20 @@ async def retire(runtime, principal, target, *, include_children, stop_processes
                     step = "goal clear"
                     set_goal(db, line_id, "")
                 step = "archive"
-                await archive_line(runtime, line_id)
+                await archive_line(runtime, line_id, recover=False)
                 completed.append(line_id)
                 await _audit(db, audit_id, principal, target, "in_progress",
                        {**decision, "completed": completed}, recovery)
+            if completed:
+                recovery_attempted = True
+                await heal_completed()
         except Exception as exc:
+            if completed and not recovery_attempted:
+                recovery_attempted = True
+                try:
+                    await heal_completed()
+                except Exception:
+                    logger.exception("worktree recovery failed after partial forced retirement")
             reason = exc.detail if isinstance(exc, HTTPException) else operation_reason(exc)
             detail = (f"retirement failed for line {failed_line} during {step}: {reason}; "
                       "remaining lines retained")

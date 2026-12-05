@@ -208,7 +208,7 @@ class CleanupTest(CleanupFixture):
         self.assertEqual(git(other, 'show', snapshot + ':only-copy'), 'nested dirt')
         self.assertNotIn(str(nested), git(other, 'worktree', 'list', '--porcelain'))
 
-    def test_purged_line_mirror_unpublished_refs_are_anchored_before_removal(self):
+    def test_purged_line_mirror_is_removed_without_anchoring_its_refs(self):
         from partyline.git_fence_root import refresh
         path = self.child('mirror')
         common = git(self.repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')
@@ -225,8 +225,8 @@ class CleanupTest(CleanupFixture):
         git(self.repo, 'update-ref', 'refs/heads/line/mirror', base)
         report = gc.cleanup(self.db, line=self.db.get_conversation('mirror'), purging=True)
         self.assertFalse(mirror.exists(), report)
-        self.assertIn(tip, git(self.repo, 'for-each-ref', '--format=%(objectname)',
-                               'refs/partyline/discarded'))
+        self.assertNotIn(tip, git(self.repo, 'for-each-ref', '--format=%(objectname)',
+                                  'refs/partyline/discarded'))
 
     def test_mirror_with_unknown_owner_is_reported_and_kept(self):
         mirror = self.sessions / 'fence' / 'lost' / 'git-unknown'
