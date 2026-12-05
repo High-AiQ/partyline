@@ -235,21 +235,22 @@ capabilities = { compaction_hooks = true }
   ~4k characters. That hook is a printing `command` curl on every platform — an `http` hook
   cannot add anything to context.
 
-**The transcript route** — codex and opencode-v2. Neither harness has a hook whose stdout
-reaches the model, so the adapter recognises the compaction in the structured transcript
-it already tails and declares:
+**The transcript route** — antigravity, codex, and opencode-v2. None of these harnesses has a
+hook whose stdout reaches the model, so the adapter recognises the compaction in the structured
+transcript it already tails and declares:
 
 ```toml
 capabilities = { compaction_detect = "transcript" }
 ```
 
-- codex: a `{"type": "compacted"}` rollout record; opencode-v2: a `compaction` row in the
-  session store with `status: "completed"`. Each recognised record calls the same counter
-  and notice logic, deduplicated per record — codex by its freshness gate (a resumed
-  rollout's backlog never re-counts), opencode-v2 by its seen-set.
-- Because neither harness can print a rebrief into context, partyline delivers
+- antigravity: a `SYSTEM`/`CHECKPOINT` record with `status: "DONE"`; codex: a
+  `{"type": "compacted"}` rollout record; opencode-v2: a `compaction` row in the session store
+  with `status: "completed"`. Each recognised record calls the same counter and notice logic,
+  deduplicated per record — antigravity and codex by their freshness gates (a resumed session's
+  backlog never re-counts, plus antigravity's per-step seen-set), opencode-v2 by its seen-set.
+- Because none of these harnesses can print a rebrief into context, partyline delivers
   `GET …/rebrief`'s text to the compacted process as a **private wake message**, which
-  arrives as its next prompt. The thrash turn window still works on this route: both
+  arrives as its next prompt. The thrash turn window still works on this route: all three
   adapters report turn boundaries as receipts through the same hook door.
 
 Adapters with neither capability get none of this: no counting, no notices, and the
@@ -292,17 +293,11 @@ once by cancelling the running turn; that discards in-flight tool results and is
 capability means. If the only way to reach a running turn is to stop it, declare `false`.
 
 **Antigravity (`agy`)** does *not* declare it, and the reason is worth recording because the
-harness looks superficially similar. It queues a mid-turn message and tells the agent that "a
-user-queued message is ready to be dequeued", and 1.1.27 carries a per-message delivery strategy
-internally (`MESSAGE_DELIVERY_STRATEGY_{UNSPECIFIED,WHEN_IDLE,NEXT_INVOCATION}`, a
-`queued_message_delivery_strategy` field, a `GetQueuedMessageDeliveryStrategy` call). But nothing
-exposes that choice: no flag in `agy --help`, no key its `settings.json` accepts, no slash
-command, nothing in `agy changelog`. Its only user-facing mid-turn keys are `Esc` and `Ctrl+C`,
-both documented as interrupts that cancel the running operation. Since the capability forbids
-reaching a turn by stopping it, Antigravity stays `false` until Google exposes the strategy.
-Whether its dequeue prompt causes the *model* to pick a message up before the turn ends is an
-empirical question about model behaviour, not a guarantee the harness offers, and a capability
-must not rest on it.
+harness looks superficially similar. Antigravity 1.5.25 exposes `queuedMessages = "send-immediately"`
+in `settings.json`, but its official settings schema documents that mode as *"interrupts the
+agent and sends it right away"*. Since this capability forbids reaching a running turn by
+stopping or interrupting it, Antigravity stays `false` unless a non-destructive mid-turn steer
+mode is guaranteed (explicit `@!name` interrupts remain supported separately).
 
 **Grok Build** is the first implementation. It queues mid-turn follow-ups by default and holds
 them entirely while blocked on a subagent or background task; `[ui] follow_up_behavior = "steer"`

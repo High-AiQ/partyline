@@ -1209,6 +1209,127 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(writes[0], b"\r")  # the stuck wake is flushed first
         self.assertTrue(writes[1].startswith(b"\x1b[200~"))
 
+    async def test_compaction_checkpoint_notifies_callback_once_and_skips_stale(self):
+        compactions = []
+        adapter = self.make(resume=True, cli_session=CONV_ID)
+
+        async def on_compaction(reason):
+            compactions.append(reason)
+            adapter.proc.stop()
+
+        adapter.att["on_compaction"] = on_compaction
+        adapter.proc = Process()
+        adapter.spawned_at = time.time() - 5
+        old_ts = "2000-01-01T00:00:00Z"
+        fresh_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(adapter.spawned_at + 1))
+        self.write_transcript([json.dumps(r) + "\n" for r in (
+            {"step_index": 100, "source": "SYSTEM", "type": "CHECKPOINT", "status": "DONE",
+             "created_at": old_ts, "content": "# Resuming from a compaction"},
+            {"step_index": 215, "source": "SYSTEM", "type": "CHECKPOINT", "status": "DONE",
+             "created_at": fresh_ts, "content": "# Resuming from a compaction"},
+            {"step_index": 215, "source": "SYSTEM", "type": "CHECKPOINT", "status": "DONE",
+             "created_at": fresh_ts, "content": "# Resuming from a compaction"},
+        )])
+
+        async def sleep(_seconds):
+            self.write_log(adapter)
+
+        with (
+            patch("partyline.adapters.bundled.antigravity.adapter.asyncio.sleep", new=sleep),
+            patch("partyline.adapters.bundled.antigravity.adapter.receipt", new=AsyncMock()),
+        ):
+            await adapter._run()
+        self.assertEqual(compactions, ["auto"])
+
+    async def test_provider_error_redacts_dedups_closes_turn_and_recovers(self):
+        errors = []
+        receipts = []
+        usage = []
+
+        async def on_error(cause, fresh):
+            errors.append((cause, fresh))
+
+        async def on_usage(turn):
+            usage.append(turn)
+
+        async def fake_receipt(_att, event):
+            receipts.append(event)
+
+        adapter = self.make(on_provider_error=on_error, on_turn_usage=on_usage)
+        adapter.proc = Process()
+        adapter.send_keys = AsyncMock()
+        adapter.spawned_at = time.time() - 5
+        self.write_log(adapter)
+        ts = lambda offset: time.strftime(  # noqa: E731
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(adapter.spawned_at + offset))
+        self.write_transcript([json.dumps(r) + "\n" for r in (
+            {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+             "created_at": ts(1), "content": adapter.briefing()},
+            {"step_index": 1, "source": "SYSTEM", "type": "ERROR_MESSAGE", "status": "DONE",
+             "created_at": ts(2),
+             "error": "API error (attempt 1): RESOURCE_EXHAUSTED (code 429): secret@example.com quota"},
+            {"step_index": 2, "source": "SYSTEM", "type": "ERROR_MESSAGE", "status": "DONE",
+             "created_at": ts(3),
+             "error": "API error (attempt 2): RESOURCE_EXHAUSTED (code 429): secret@example.com quota"},
+            {"step_index": 3, "source": "SYSTEM", "type": "ERROR_MESSAGE", "status": "DONE",
+             "created_at": ts(4),
+             "content": "Error: The stream was interrupted. Please continue the task you were working on."},
+            {"step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+             "created_at": ts(5), "model": "gemini-4-neon-high",
+             "input_tokens": 100, "cache_read_tokens": 50, "output_tokens": 20,
+             "content": "Recovered reply."},
+        )])
+
+        async def post(sender, sender_type, body):
+            await self.post(sender, sender_type, body)
+            if body == "Recovered reply.":
+                adapter.proc.stop()
+
+        adapter.post = post
+        with (
+            patch("partyline.adapters.bundled.antigravity.adapter.asyncio.sleep", new=AsyncMock()),
+            patch("partyline.adapters.bundled.antigravity.adapter.receipt", new=fake_receipt),
+        ):
+            await adapter._run()
+        self.assertEqual(errors, [
+            ("quota or rate limit exceeded [details redacted]", True),
+            ("quota or rate limit exceeded [details redacted]", False),
+        ])
+        self.assertNotIn("secret@example.com", repr(errors))
+        self.assertFalse(adapter.provider_failed)
+        self.assertEqual(receipts, [BEGAN, ENDED, ENDED])
+        self.assertEqual(len(usage), 1)
+        self.assertEqual(usage[0]["context"], 150)
+        self.assertIn(("agent", "agent", "Recovered reply."), self.messages)
+
+    async def test_provider_error_posts_fallback_when_callback_absent(self):
+        from partyline.adapters.bundled.antigravity import errors as provider_errors
+
+        adapter = self.make()
+        adapter._turn_open = False
+        self.assertEqual(provider_errors.safe_cause("401 unauthorized token"),
+                         "authentication failed [details redacted]")
+        self.assertEqual(provider_errors.safe_cause("account suspended"),
+                         "account suspended [details redacted]")
+        self.assertEqual(provider_errors.safe_cause("unknown model foo"),
+                         "unknown model [details redacted]")
+        self.assertEqual(provider_errors.safe_cause("billing credit needed"),
+                         "billing refused [details redacted]")
+        self.assertEqual(provider_errors.safe_cause("unexpected upstream error"),
+                         "provider request failed [details redacted]")
+        self.assertIsNone(provider_errors.provider_error("not a dict"))
+        self.assertIsNone(provider_errors.provider_error(
+            {"source": "SYSTEM", "type": "ERROR_MESSAGE", "content": "   "}))
+        self.assertFalse(await provider_errors.handle_provider_error(
+            adapter, "quota or rate limit exceeded [details redacted]"))
+        self.assertTrue(adapter.provider_failed)
+        self.assertEqual(len(self.messages), 1)
+        self.assertIn("model provider error", self.messages[0][2])
+        # Second error of same class does not repost a duplicate fallback notice.
+        await provider_errors.handle_provider_error(
+            adapter, "quota or rate limit exceeded [details redacted]")
+        self.assertEqual(len(self.messages), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

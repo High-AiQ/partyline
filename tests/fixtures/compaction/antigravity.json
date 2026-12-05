@@ -1,0 +1,9 @@
+{
+  "step_index": 215,
+  "source": "SYSTEM",
+  "type": "CHECKPOINT",
+  "status": "DONE",
+  "created_at": "2026-09-22T00:13:14Z",
+  "content": "# Resuming from a compaction\n\n<truncated 1200 bytes>",
+  "truncated_fields": ["content"]
+}

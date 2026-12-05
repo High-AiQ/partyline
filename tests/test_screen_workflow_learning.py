@@ -18,7 +18,7 @@ from partyline.screen_workflow_learning import (
     stop,
     walkthrough_narration,
 )
-from partyline.screen_workflow_transcripts import _native_calls, _opencode_calls
+from partyline.screen_workflow_transcripts import _native_calls, _opencode_calls, read_attachment_calls
 
 
 class MemoryDb:
@@ -121,6 +121,32 @@ class DemonstrationTests(unittest.TestCase):
             self.assertEqual(calls[0]["observation"]["targets"][0]["name"], "Save")
             with patch.dict("os.environ", {"OPENCODE_DB": "relative-store.db"}):
                 self.assertEqual(_opencode_calls(attachment, 1767225599, 1767225601), [])
+
+    def test_antigravity_transcript_recovers_screen_calls(self):
+        with tempfile.TemporaryDirectory() as directory:
+            brain = Path(directory)
+            transcript = brain / "conv-1" / ".system_generated" / "logs" / "transcript.jsonl"
+            transcript.parent.mkdir(parents=True)
+            records = [
+                {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+                 "created_at": "2026-01-01T00:00:00Z", "tool_calls": [
+                     {"name": "call_mcp_tool", "args": {
+                         "ServerName": '"partyline"', "ToolName": '"extras"',
+                         "Arguments": json.dumps({"op": "screen_window_snapshot",
+                                                  "args": {"window": "Editor"}}),
+                     }},
+                     {"name": "mcp_partyline_screen_elements", "args": {"window": '"Editor"'}},
+                 ]},
+            ]
+            transcript.write_text("\n".join(json.dumps(r) for r in records) + "\n")
+            att = {"adapter": "antigravity", "cli_session": "conv-1"}
+            with patch("partyline.adapters.bundled.antigravity.adapter.BRAIN_ROOT", brain):
+                calls = read_attachment_calls(att, 1767225599, 1767225601)
+                self.assertEqual(read_attachment_calls({"adapter": "antigravity", "cli_session": "../x"},
+                                                       1767225599, 1767225601), [])
+            self.assertEqual([c["operation"] for c in calls],
+                             ["screen_window_snapshot", "screen_elements"])
+            self.assertEqual([c["window"] for c in calls], ["Editor", "Editor"])
 
     def test_record_narration_stop_and_expiry(self):
         db = MemoryDb()

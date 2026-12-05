@@ -20,7 +20,12 @@ def _operation(name, arguments):
     """Return a fixed screen operation and its native arguments, when recognized."""
     if not isinstance(name, str) or not isinstance(arguments, dict):
         return None, None
-    name = name.rsplit("__", 1)[-1]
+    for prefix in ("mcp__partyline__", "mcp_partyline_", "partyline_"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+    else:
+        name = name.rsplit("__", 1)[-1]
     if name in ("extras", "captain"):
         operation = arguments.get("op")
         args = arguments.get("args")
@@ -193,11 +198,60 @@ def _jsonl(path, start, end):
     return records
 
 
+def _antigravity_calls(attachment, start, end):
+    """Read Antigravity PLANNER_RESPONSE screen tool calls from its transcript JSONL."""
+    from .adapters.bundled.antigravity.adapter import BRAIN_ROOT
+    from .turn_usage_parse import _agy_value, stamp
+
+    session = str(attachment.get("cli_session") or "")
+    if not session or Path(session).name != session or session in (".", ".."):
+        return []
+    path = BRAIN_ROOT / session / ".system_generated" / "logs" / "transcript.jsonl"
+    if not path.is_file():
+        return []
+    calls = []
+    try:
+        lines = scan_lines(path)
+    except OSError:
+        return []
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("type") != "PLANNER_RESPONSE":
+            continue
+        at = stamp(record.get("created_at"))
+        if at is None or not start <= at <= end:
+            continue
+        for call in record.get("tool_calls") or ():
+            if not isinstance(call, dict):
+                continue
+            name, raw_args = call.get("name"), call.get("args")
+            raw_args = raw_args if isinstance(raw_args, dict) else {}
+            if name == "call_mcp_tool":
+                if _agy_value(raw_args.get("ServerName")) != "partyline":
+                    continue
+                name = _agy_value(raw_args.get("ToolName"))
+                decoded = _agy_value(raw_args.get("Arguments"))
+                args = decoded if isinstance(decoded, dict) else None
+            else:
+                args = {k: _agy_value(v) for k, v in raw_args.items()}
+            op, norm = _operation(name, args)
+            if op:
+                calls.append({"at": at, "completed_at": None, "operation": op, "arguments": norm,
+                              "window": norm.get("window") if isinstance(norm, dict) else None,
+                              "outcome": "unknown", "observation": None})
+    return calls
+
+
 def read_attachment_calls(attachment, start, end):
     """Read only a selected attachment's existing transcript; unsupported evidence is absent."""
     if not attachment:
         return []
     kind = attachment.get("adapter", "").lower()
+    if kind == "antigravity":
+        return _antigravity_calls(attachment, start, end)
     if kind == "claude":
         from .adapters.bundled.claude.session import pinned_transcript_glob
 

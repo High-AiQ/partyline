@@ -7,6 +7,12 @@ def is_compaction_record(adapter: str, record: object) -> bool:
     """Recognize only shapes observed in the named CLI's structured transcript."""
     if not isinstance(record, dict):
         return False
+    if adapter == "antigravity":
+        return (
+            record.get("source") == "SYSTEM"
+            and record.get("type") == "CHECKPOINT"
+            and record.get("status") == "DONE"
+        )
     if adapter == "claude":
         return record.get("type") == "system" and record.get("subtype") == "compact_boundary"
     if adapter == "codex":

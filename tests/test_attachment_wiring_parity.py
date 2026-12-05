@@ -74,14 +74,14 @@ class WiringParityTest(unittest.IsolatedAsyncioTestCase):
         return made["att"]
 
     async def test_both_paths_wire_the_same_keys_for_every_adapter(self):
-        for adapter in ("claude", "codex", "opencode-v2"):
+        for adapter in ("antigravity", "claude", "codex", "opencode-v2"):
             with self.subTest(adapter=adapter):
                 fresh, resumed = set(self.fresh_keys(adapter)), set(await self.resumed_keys(adapter))
                 self.assertEqual(fresh - resumed, FRESH_ONLY_KEYS)
                 self.assertEqual(resumed - fresh, RESUME_ONLY_KEYS)
 
     async def test_a_resumed_process_gets_every_hook_the_fresh_one_does(self):
-        for adapter in ("claude", "codex", "opencode-v2"):
+        for adapter in ("antigravity", "claude", "codex", "opencode-v2"):
             with self.subTest(adapter=adapter):
                 att = await self.resumed_keys(adapter)
                 for hook in HOOKS:

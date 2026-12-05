@@ -4,7 +4,7 @@ from functools import lru_cache
 import re
 
 SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
-PARTYLINE_PREFIXES = ("mcp__partyline__", "partyline_")
+PARTYLINE_PREFIXES = ("mcp__partyline__", "mcp_partyline_", "partyline_")
 DOORS = ("extras", "captain")
 
 

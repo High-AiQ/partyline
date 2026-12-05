@@ -31,8 +31,12 @@ from pathlib import Path
 from partyline.adapters.events import watch_files
 
 from partyline.adapters import Adapter
+from partyline.adapters.bundled.antigravity import errors as provider_errors
 from partyline.adapters.bundled.antigravity import interrupt as interrupts
+from partyline.adapters.compaction import is_compaction_record
+from partyline.adapters.turn_usage import TurnUsage
 from partyline.interrupts import InterruptStatus
+from partyline.turn_usage_parse import AntigravityTurns
 from partyline.adapters.bundled.antigravity.conversation_log import (
     conversation_from_log,
     log_mark,
@@ -55,8 +59,9 @@ ECHO_PROBE = 40
 PASTE_PACE = 5.0
 
 
-class PartylineAdapter(WakeSettlement, Adapter):
+class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
     kind = "antigravity"
+    turn_parser = AntigravityTurns
     jsonl_paste_receipts = True
 
     MAX_NOTICES = 2
@@ -82,6 +87,9 @@ class PartylineAdapter(WakeSettlement, Adapter):
         # Notices already spent confirming an interruption. A replayed record
         # must not answer for a later Esc.
         self.interrupt_records_used: set[str] = set()
+        self.provider_failed = False
+        self._seen_provider_errors: set[str] = set()
+        self.last_transcript_progress = time.monotonic()
         self._log_mark = None
 
     async def start(self):
@@ -236,6 +244,8 @@ class PartylineAdapter(WakeSettlement, Adapter):
         seen: set[str] = set()
 
         async def handle(record):
+            self.last_transcript_progress = time.monotonic()
+            await self.note_turn_usage(record)
             if not self._fresh(record.get("created_at")):
                 return
             # step_index alone repeats across chunks; created_at pins the write.
@@ -243,29 +253,24 @@ class PartylineAdapter(WakeSettlement, Adapter):
             if key in seen:
                 return
             seen.add(key)
+            if is_compaction_record("antigravity", record):
+                if noted := self.att.get("on_compaction"):
+                    await noted("auto")
+                return
             content = record.get("content") or ""
-            source = record.get("source")
-            record_type = record.get("type")
-            status = record.get("status")
-            if (
-                source == "MODEL"
-                and record_type == "GENERIC"
-                and status == "RUNNING"
-                and isinstance(content, str)
-            ):
-                if started := TASK_STARTED.search(content):
+            source, record_type, status = record.get("source"), record.get("type"), record.get("status")
+            text = content if isinstance(content, str) else ""
+            if source == "MODEL" and record_type == "GENERIC" and status == "RUNNING" and text:
+                if started := TASK_STARTED.search(text):
                     self._background_tasks.add(started.group(1))
-            elif interrupts.is_interrupt_record(
-                record, self.interrupt_since, self.interrupt_records_used
-            ):
+            elif interrupts.is_interrupt_record(record, self.interrupt_since, self.interrupt_records_used):
                 self.interrupt_records_used.add(interrupts.record_key(record))
                 self.interrupt_confirmed.set()
-            elif (
-                source == "SYSTEM"
-                and record_type == "SYSTEM_MESSAGE"
-                and isinstance(content, str)
-            ):
-                if settled := TASK_SETTLED.search(content):
+            elif cause := provider_errors.provider_error(record):
+                if await provider_errors.handle_provider_error(self, cause):
+                    await receipt(self.att, ENDED)
+            elif source == "SYSTEM" and record_type == "SYSTEM_MESSAGE" and text:
+                if settled := TASK_SETTLED.search(text):
                     self._background_tasks.discard(settled.group(1))
             elif source == "USER_EXPLICIT" and record_type == "USER_INPUT":
                 await self._settle_user_input_record(record, content)
@@ -279,6 +284,7 @@ class PartylineAdapter(WakeSettlement, Adapter):
                     self._schedule_settle()
                     await receipt(self.att, ENDED)
                 elif status == "DONE":
+                    self.provider_failed = False
                     if not record.get("tool_calls") and not self._background_tasks:
                         self._turn_open = False
                         self._schedule_settle()

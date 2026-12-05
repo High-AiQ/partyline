@@ -1,10 +1,10 @@
 """Read one model response's real token usage out of a structured transcript record.
 
-Verified against real Claude Code JSONL, Codex rollout JSONL and OpenCode v2 session rows.
-Every parser yields the same canonical turn: ``input`` is uncached prompt, ``cache_read`` and
-``cache_write`` are cached prompt, ``output`` includes reasoning, and ``reasoning`` is only a
-breakdown of ``output``. Tool names and sub-operation names are kept; arguments, results and
-text are never read into a turn.
+Verified against real Antigravity JSONL, Claude Code JSONL, Codex rollout JSONL and OpenCode v2
+session rows. Every parser yields the same canonical turn: ``input`` is uncached prompt,
+``cache_read`` and ``cache_write`` are cached prompt, ``output`` includes reasoning, and
+``reasoning`` is only a breakdown of ``output``. Tool names and sub-operation names are kept;
+arguments, results and text are never read into a turn.
 """
 
 from collections import OrderedDict
@@ -209,3 +209,62 @@ def opencode_turn(ident, data) -> dict | None:
         reasoning=reasoning, calls=calls)
     turn["context"] = turn["input"] + turn["cache_read"] + turn["cache_write"]
     return turn if turn["input"] + turn["cache_read"] + turn["cache_write"] + turn["output"] else None
+
+
+def _agy_value(raw):
+    """Decode one JSON-encoded argument value from an Antigravity transcript tool_call."""
+    if not isinstance(raw, str) or len(raw) > 4096:
+        return raw if isinstance(raw, dict) else None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
+
+
+def _agy_call_label(call: dict) -> str | None:
+    name = call.get("name")
+    raw_args = call.get("args") if isinstance(call.get("args"), dict) else {}
+    if name == "call_mcp_tool":
+        server = _agy_value(raw_args.get("ServerName"))
+        tool = _agy_value(raw_args.get("ToolName"))
+        if server == "partyline" and isinstance(tool, str) and tool:
+            inner = _agy_value(raw_args.get("Arguments"))
+            return tool_label(f"partyline_{tool}", inner if isinstance(inner, dict) else None)
+    args = {k: _agy_value(v) for k, v in raw_args.items() if k in ("op", "args", "action")}
+    return tool_label(name, args)
+
+
+class AntigravityTurns:
+    """Antigravity JSONL: DONE PLANNER_RESPONSE steps carry uncached input, cache_read, and output."""
+
+    def __init__(self, keep: int = 64):
+        self._seen: OrderedDict[str, None] = OrderedDict()
+        self._keep = keep
+
+    def feed(self, record) -> dict | None:
+        if not isinstance(record, dict):
+            return None
+        if (record.get("source") != "MODEL" or record.get("type") != "PLANNER_RESPONSE"
+                or record.get("status") != "DONE"):
+            return None
+        step = record.get("step_index")
+        if step is None or isinstance(step, bool):
+            return None
+        created = record.get("created_at")
+        ident = f"{step}:{created}" if created else str(step)
+        if ident in self._seen:
+            return None
+        prompt, cached = count(record.get("input_tokens")), count(record.get("cache_read_tokens"))
+        output = count(record.get("output_tokens"))
+        if prompt + cached + output == 0:
+            return None
+        calls = [label for call in record.get("tool_calls") or ()
+                 if isinstance(call, dict) and (label := _agy_call_label(call))]
+        turn = make_turn(
+            ident, epoch(created), model=record.get("model"), input=prompt, cache_read=cached,
+            output=output, reasoning=record.get("thinking_tokens"),
+            context=prompt + cached, calls=calls)
+        self._seen[ident] = None
+        while len(self._seen) > self._keep:
+            self._seen.popitem(last=False)
+        return turn

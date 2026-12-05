@@ -1,6 +1,6 @@
 """Adapter side of model usage telemetry: parse a transcript record, hand it to the runtime.
 
-Only the Claude Code, Codex and OpenCode v2 adapters mix this in. The runtime sets
+Only the Antigravity, Claude Code, Codex and OpenCode v2 adapters mix this in. The runtime sets
 ``att["on_turn_usage"]``; without it (plain test attachments, other adapters) nothing happens,
 and a telemetry failure can never reach speech.
 """
