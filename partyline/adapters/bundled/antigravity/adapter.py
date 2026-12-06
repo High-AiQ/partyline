@@ -10,6 +10,7 @@ tool-free `PLANNER_RESPONSE` ends them once background tasks settle.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import time
@@ -67,12 +68,8 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
         self._settle_task: asyncio.Task | None = None
         self._settle_queued = False
         self._output_event = asyncio.Event()
-        # Set when the transcript records an interruption, so `@!` can confirm
-        # from Antigravity's own account rather than from the keystroke.
         self.interrupt_confirmed = asyncio.Event()
         self.interrupt_since: float | None = None
-        # Notices already spent confirming an interruption. A replayed record
-        # must not answer for a later Esc.
         self.interrupt_records_used: set[str] = set()
         self.provider_failed = False
         self._seen_provider_errors: set[str] = set()
@@ -173,6 +170,11 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
         cmd = list(self.att["command"]) or ["agy"]
         if "--log-file" not in cmd:
             cmd += ["--log-file", self.log_path()]
+        if (cwd := self.att.get("cwd")) and not any(
+            arg == "--settings" or arg.startswith("--settings=") for arg in cmd
+        ):
+            paths = list(dict.fromkeys((str(cwd), os.path.realpath(str(cwd)))))
+            cmd += ["--settings", json.dumps({"trustedWorkspaces": paths})]
         if self.resume and self.att.get("cli_session"):
             if "--conversation" not in cmd:
                 cmd += ["--conversation", str(self.att["cli_session"])]
@@ -282,12 +284,12 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
                     await receipt(self.att, ENDED)
                 elif status == "DONE":
                     self.provider_failed = False
+                    if isinstance(content, str) and content.strip():
+                        await self.post(self.att["name"], "agent", content)
                     if not record.get("tool_calls") and not self._background_tasks:
                         self._turn_open = False
                         self._schedule_settle()
                         await receipt(self.att, ENDED)
-                    if isinstance(content, str) and content.strip():
-                        await self.post(self.att["name"], "agent", content)
 
         log_tail = asyncio.create_task(self._tail_log())
         try:

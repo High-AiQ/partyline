@@ -54,6 +54,23 @@ def working(runtime, att_id):
     return bool(presence is not None and presence.is_working(att_id))
 
 
+def has_pending_delivery(runtime, att):
+    """Whether a wake is queued or awaiting pre-claim retry for this attachment."""
+    att_id = att['id']
+    queue = getattr(getattr(runtime, 'presence', None), 'queue', None)
+    if queue is not None and queue.held_ids(att_id):
+        return True
+    queued = getattr(getattr(runtime, 'db', None), 'queued_delivery_ids', None)
+    if queued is not None and queued(att_id):
+        return True
+    uncredited = getattr(runtime, 'uncredited', None)
+    entry = uncredited.get(att_id) if isinstance(uncredited, dict) else None
+    return bool(
+        entry is not None and entry.get('owner') == att.get('runtime_owner')
+        and (entry.get('claim_pending') or entry.get('claim_retry_pending'))
+    )
+
+
 GENERIC = 'This task has no hand-off. Call request_review or blocked(reason).'
 EXPRESS_GENERIC = ('This express task has no hand-off. Call deliver(what, where) with the '
                    'results, or blocked(reason).')
@@ -129,9 +146,8 @@ async def settle(runtime, att, review=None):
     if holds_any_lease(db, att['id']):
         # A granted lease means a long exclusive job is the work; a queue place does not.
         return
-    if working(runtime, att['id']):
-        # A tool call in flight keeps the harness turn open, so the implementer
-        # is busy and a hand-off is not due yet.
+    if working(runtime, att['id']) or has_pending_delivery(runtime, att):
+        # A tool call in flight or a queued wake waiting to flush is not a stall.
         return
     if row['reviewer_id'] == att['id']:
         await reviewer_progress.settle(runtime, att, review)

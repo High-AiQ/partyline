@@ -282,3 +282,25 @@ class ReviewerProgressTest(TaskFixture):
         self.assertTrue(self.row()['reviewer_env_gap'])
         delivered(self.db, self.db.get_attachment(row['reviewer_id']), [{'id': 123}])
         self.assertFalse(self.row()['reviewer_env_gap'])
+
+    async def test_hello_turn_with_queued_or_preclaim_review_request_does_not_stall(self):
+        row = await self.open_review()
+        att = self.db.get_attachment(row['reviewer_id'])
+        owner = att.get('runtime_owner')
+        await self.db.queue_delivery_ids(att['id'], [999], owner)
+        await self.end()
+        await settle(self.runtime, att)
+        self.assertEqual(self.records(), [])
+        self.db.clear_queued_delivery_ids(att['id'], [999])
+
+        self.runtime.uncredited = {
+            att['id']: {'owner': owner, 'ids': {999}, 'claim_pending': True},
+        }
+        await self.end()
+        await settle(self.runtime, att)
+        self.assertEqual(self.records(), [])
+        self.runtime.uncredited.clear()
+
+        await self.end()
+        self.assertEqual(len(self.records()), 1)
+        self.assertIn(STALL, self.records()[0]['body'])

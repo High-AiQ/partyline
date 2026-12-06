@@ -1,5 +1,20 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-06 — Workspace trust overlays can swallow the first turn-end paste while briefing runs
+
+The false assumptions were that `--prompt-interactive` implied `agy` had already dismissed its
+workspace trust prompt for a new worktree, and that a reviewer ending its startup hello turn
+while its review request was still queued counted as a stalled review. In a fresh worktree,
+`agy` ran the briefing turn in the background behind the trust dialog, so the first flushed
+paste at turn end was ignored while the trailing Enter dismissed the trust dialog instead, and
+emitting `ENDED` before posting the reply left `return_path` scheduling a stall notice for the
+hello turn before the review wake was even delivered. Antigravity now passes session-only
+`--settings` trusting the attachment's `cwd` and posts final `PLANNER_RESPONSE` speech before
+emitting `ENDED`, and `return_path` / task stall settlement defer whenever a queued or
+pre-claim delivery is still pending. Regressions in `tests/test_antigravity_adapter.py` and
+`tests/test_reviewer_progress.py` cover trust settings, post-before-ended ordering, and
+pending-wake stall suppression.
+
 ## 2026-12-05 — Pre-ready PTY pastes race CLI startup and lose transcripts
 
 The false assumptions in the Antigravity adapter were that a freshly spawned CLI could receive
