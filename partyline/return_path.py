@@ -175,11 +175,12 @@ class ReturnPath:
         for line_id, body, source_att in owed:
             source = self._row(source_att) or {}
             if self.presence is not None:
-                self.presence.goal_stall.return_notice(
-                    self._row(att_id) or {}, source
-                )
+                self.presence.goal_stall.return_notice(self._row(att_id) or {}, source)
             await post_private(self.runtime, line_id, "system", "system", body,
                                audience=att_id, source=(source_att, source.get("conv_id")))
+        if finisher and task_stall.has_pending_delivery(self.runtime, finisher):
+            self._close_speech(att_id)
+            return
         if not delivered_deferred:
             self.idle.schedule(finisher)
         if att_id in self.pending:

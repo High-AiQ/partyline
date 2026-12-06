@@ -19,14 +19,15 @@ def candidate(row, att):
 
 
 async def settle(runtime, att, review=None):
-    from .orchestrator_stall import working
+    from .orchestrator_stall import has_pending_delivery, working
 
     db = runtime.db
     async with task_lock(runtime, att['conv_id']):
         row = task(db, att['conv_id'])
         if review and (row['round'], row['sha']) != (review['round'], review['sha']):
             return
-        if not candidate(row, att) or live_wait(row) or working(runtime, att['id']):
+        if (not candidate(row, att) or live_wait(row) or working(runtime, att['id'])
+                or has_pending_delivery(runtime, att)):
             return
         record, wake = reports.add(db, row['root_id'], row['conv_id'], 'task server',
                                    f"Task {row['conv_id']}, round {row['round']}: {STALL}", notify=True)

@@ -125,30 +125,33 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         return path
 
     async def test_build_command_pins_log_file_and_resume_conversation(self):
+        trust = ["--settings", json.dumps({"trustedWorkspaces": ["/project"]})]
         fresh = self.make()
         self.assertEqual(
             fresh.build_command(),
             [
                 "agy", "--log-file", os.path.join(self.log_root, "agent-id.log"),
+                *trust,
                 "--prompt-interactive", fresh.briefing(),
             ],
         )
         explicit = self.make(command=["agy", "--log-file", "custom.log", "--model", "x"])
         self.assertEqual(
             explicit.build_command(),
-            ["agy", "--log-file", "custom.log", "--model", "x",
+            ["agy", "--log-file", "custom.log", "--model", "x", *trust,
              "--prompt-interactive", explicit.briefing()],
         )
-        explicit_prompt = self.make(command=["agy", "-i", "custom"])
+        explicit_settings = self.make(command=["agy", "--settings", '{"model":"x"}', "-i", "custom"])
         self.assertEqual(
-            explicit_prompt.build_command(),
-            ["agy", "-i", "custom", "--log-file", os.path.join(self.log_root, "agent-id.log")],
+            explicit_settings.build_command(),
+            ["agy", "--settings", '{"model":"x"}', "-i", "custom",
+             "--log-file", os.path.join(self.log_root, "agent-id.log")],
         )
 
         resumed = self.make(resume=True, cli_session=CONV_ID)
         self.assertEqual(
             resumed.build_command(),
-            ["agy", "--log-file", os.path.join(self.log_root, "agent-id.log"),
+            ["agy", "--log-file", os.path.join(self.log_root, "agent-id.log"), *trust,
              "--conversation", CONV_ID],
         )
         staged = self.make(resume=True, cli_session=CONV_ID)
@@ -161,7 +164,8 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             flagged.build_command(),
-            ["agy", "--conversation", "old", "--log-file", os.path.join(self.log_root, "agent-id.log")],
+            ["agy", "--conversation", "old", "--log-file", os.path.join(self.log_root, "agent-id.log"),
+             *trust],
         )
         no_session = self.make(resume=True)
         no_session_cmd = no_session.build_command()
@@ -1405,6 +1409,35 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
                 b"\x1b[200~short second\x1b[201~",
                 b"\r",
             ],
+        )
+
+    async def test_done_planner_response_posts_speech_before_ended_receipt(self):
+        """Final speech must reach chat before ENDED triggers return-path checks."""
+        adapter = self.make()
+        adapter.proc = Process()
+        adapter.spawned_at = time.time()
+        self.write_log(adapter)
+        self.write_transcript([
+            step(0, "USER_EXPLICIT", "USER_INPUT", "<USER_REQUEST>\nhi\n</USER_REQUEST>"),
+            step(1, "MODEL", "PLANNER_RESPONSE", "Connected and ready."),
+        ])
+        events = []
+
+        async def post(sender, sender_type, body):
+            events.append(("post", body))
+            await self.post(sender, sender_type, body)
+
+        async def fake_receipt(_att, kind):
+            events.append(("receipt", kind))
+            if kind == ENDED:
+                adapter.proc.stop()
+
+        adapter.post = post
+        with patch("partyline.adapters.bundled.antigravity.adapter.receipt", new=fake_receipt):
+            await adapter._run()
+        self.assertEqual(
+            events,
+            [("receipt", BEGAN), ("post", "Connected and ready."), ("receipt", ENDED)],
         )
 
 
