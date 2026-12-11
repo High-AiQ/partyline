@@ -8,6 +8,7 @@
   import { session } from "../../state/session.svelte.js";
   import { dialogs } from "../../state/dialogs.svelte.js";
   import ProcessTraits from "../ProcessTraits.svelte";
+  import PresetPicker from "./PresetPicker.svelte";
   import PresetDialog from "../dialogs/PresetDialog.svelte";
   import PresetsDialog from "../dialogs/PresetsDialog.svelte";
   import ImportAdaptersDialog from "../dialogs/ImportAdaptersDialog.svelte";
@@ -50,8 +51,9 @@
     return Boolean(cmd && cmd.length > 0);
   }
 
-  function applyPreset(): void {
-    const preset = availablePresets.find((p) => p.id === presetId);
+  function applyPreset(id: string): void {
+    presetId = id;
+    const preset = availablePresets.find((p) => p.id === id);
     if (!preset) return;
     name = preset.name;
     adapter = preset.adapter;
@@ -105,13 +107,8 @@
 
 <form id="attach" class="flex flex-col gap-[7px] px-3 pt-1 pb-5" onsubmit={attach}>
   <label for="aPreset" class="mb-[-4px] text-[10px] tracking-[0.05em] text-cream-faint">preset</label>
-  <div id="presetRow" class="flex items-center gap-1.5">
-    <select id="aPreset" class="min-w-0 flex-1" bind:value={presetId} onchange={applyPreset}>
-      <option value="">— none —</option>
-      {#each availablePresets as preset (preset.id)}
-        <option value={preset.id}>{preset.title}{isEmitter(preset) ? " · emitter" : ""}</option>
-      {/each}
-    </select>
+  <div id="presetRow" class="flex items-start gap-1.5">
+    <PresetPicker presets={availablePresets} selectedId={presetId} onselect={applyPreset} />
     <button
       type="button"
       id="presetSave"

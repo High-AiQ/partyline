@@ -48,7 +48,8 @@ describe("AttachForm process traits", () => {
         .map((node) => (node.textContent ?? "").trim())
         .filter(Boolean);
       expect(stray).toEqual([]);
-      expect(row.textContent.replace(/\s+/g, " ").trim()).toBe("— none — save manage");
+      expect(row.querySelector("input")?.placeholder).toBe("— none —");
+      expect(row.textContent.replace(/\s+/g, " ").trim()).toBe("save manage");
     } finally {
       void unmount(form);
     }
@@ -134,16 +135,36 @@ describe("AttachForm process traits", () => {
     }
   });
 
-  it("copies a preset's trait flags onto the attach checkboxes", async () => {
-    session.adapters = [adapter];
+  it("applies a preset, clears unsupported updates, and preserves form edits when cleared", async () => {
+    session.adapters = [{ ...adapter, id: "other", update_command: ["update"] }, adapter];
     session.presets = [preset];
     const form = mount(AttachForm, { target: document.body });
     try {
-      const select = document.querySelector("#aPreset");
-      if (!(select instanceof HTMLSelectElement)) throw new Error("missing preset select");
-      select.value = preset.id;
-      select.dispatchEvent(new Event("change", { bubbles: true }));
+      const picker = document.querySelector<HTMLInputElement>("#aPreset");
+      const name = document.querySelector<HTMLInputElement>("#aName");
+      const command = document.querySelector<HTMLInputElement>("#aCmd");
+      const update = document.querySelector<HTMLInputElement>("#aUpdate");
+      if (!picker || !name || !command || !update) throw new Error("missing form inputs");
       await tick();
+      expect(update.disabled).toBe(false);
+      update.click();
+      picker.focus();
+      picker.value = "capt";
+      picker.dispatchEvent(new Event("input", { bubbles: true }));
+      await tick();
+      const submit = vi.fn();
+      document.querySelector("#attach")?.addEventListener("submit", submit);
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      picker.dispatchEvent(enter);
+      await tick();
+
+      expect(enter.defaultPrevented).toBe(true);
+      expect(submit).not.toHaveBeenCalled();
+      expect(name.value).toBe(preset.name);
+      expect(command.value).toBe(preset.command);
+      expect(document.querySelector<HTMLSelectElement>("#aAdapter")?.value).toBe(preset.adapter);
+      expect(update.checked).toBe(false);
+      expect(update.disabled).toBe(true);
 
       const details = document.querySelector("#processTraits");
       if (!(details instanceof HTMLDetailsElement)) throw new Error("missing #processTraits");
@@ -163,8 +184,41 @@ describe("AttachForm process traits", () => {
       expect(reads.checked).toBe(true);
       expect(manage.checked).toBe(true);
       expect(implementsBox.checked).toBe(false);
+
+      command.value = "custom command";
+      command.dispatchEvent(new Event("input", { bubbles: true }));
+      picker.click();
+      await tick();
+      document.querySelector<HTMLElement>('[role="option"]')?.click();
+      await tick();
+      expect(picker.value).toBe("");
+      expect(name.value).toBe(preset.name);
+      expect(command.value).toBe("custom command");
+      expect(reads.checked).toBe(true);
     } finally {
       void unmount(form);
+    }
+  });
+
+  it("only shows emitter presets on a task line", async () => {
+    session.presets = [
+      preset,
+      { ...preset, id: "emitter", title: "Monitor", emitter: true },
+      { ...preset, id: "raw", title: "Raw", adapter: "raw" },
+    ];
+    const form = mount(AttachForm, { target: document.body, props: { emitterOnly: true } });
+    try {
+      document.querySelector<HTMLInputElement>("#aPreset")?.focus();
+      await tick();
+      const options = Array.from(document.querySelectorAll('[role="option"]'), (option) =>
+        option.textContent.trim(),
+      );
+      expect(options).toHaveLength(3);
+      expect(options[0]).toBe("— none —");
+      expect(options[1]).toContain("Monitor · emitter");
+      expect(options[2]).toContain("Raw · emitter");
+    } finally {
+      await unmount(form);
     }
   });
 
