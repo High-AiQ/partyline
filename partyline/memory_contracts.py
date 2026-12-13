@@ -32,7 +32,10 @@ class MemoryLimitRequest(BaseModel):
 class MemorySettings(BaseModel):
     configured_limit: str | None = None
     effective_limit: str
+    default_limit: str = "4G"
     maximum_bytes: int
+    live: bool = False
+    applied_live: bool | None = None
     last_incident: MemoryIncident | None = None
 
 

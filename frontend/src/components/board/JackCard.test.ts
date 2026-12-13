@@ -478,3 +478,30 @@ describe("JackCard agent-control badge", () => {
     }
   });
 });
+
+describe("memory allowance control", () => {
+  it.each(["running", "exited"] as const)("opens from a %s card and labels overrides", async (status) => {
+    const card = mount(JackCard, {
+      target: document.body,
+      props: {
+        attachment: { ...attachment, status, memory_limit: "8G" },
+        resumable: false,
+        overridesBundled: false,
+        onmention: vi.fn(),
+      },
+    });
+    try {
+      await tick();
+      const button = document.querySelector<HTMLButtonElement>(
+        '[aria-label="adjust memory allowance for sol"]',
+      );
+      expect(button?.textContent).toContain("mem · 8G");
+      button?.click();
+      const { dialogs } = await import("../../state/dialogs.svelte.js");
+      expect(dialogs.stack.at(-1)?.props.attachment).toMatchObject({ memory_limit: "8G", status });
+      dialogs.closeAll();
+    } finally {
+      await unmount(card);
+    }
+  });
+});

@@ -23,13 +23,19 @@ VERBS = {
 def record(db, kind: str, request_id: str, conv_id: str, outcome: str, *,
            actor: str = "", detail: str = "") -> None:
     """Store the outcome. Call it in the same step that removes the request."""
-    now = time.time()
     with db.lock, db.conn:
-        db.conn.execute("DELETE FROM request_outcomes WHERE resolved_at<?", (now - KEEP_SECONDS,))
-        db.conn.execute(
-            "INSERT OR REPLACE INTO request_outcomes"
-            "(kind,request_id,conv_id,outcome,actor,detail,resolved_at) VALUES(?,?,?,?,?,?,?)",
-            (kind, request_id, conv_id, outcome, actor, detail[:MAX_DETAIL], now))
+        record_in_transaction(db.conn, kind, request_id, conv_id, outcome, actor=actor, detail=detail)
+
+
+def record_in_transaction(conn, kind: str, request_id: str, conv_id: str, outcome: str, *,
+                          actor: str = "", detail: str = "") -> None:
+    """Store an outcome as part of a caller's locked database transaction."""
+    now = time.time()
+    conn.execute("DELETE FROM request_outcomes WHERE resolved_at<?", (now - KEEP_SECONDS,))
+    conn.execute(
+        "INSERT OR REPLACE INTO request_outcomes"
+        "(kind,request_id,conv_id,outcome,actor,detail,resolved_at) VALUES(?,?,?,?,?,?,?)",
+        (kind, request_id, conv_id, outcome, actor, detail[:MAX_DETAIL], now))
 
 
 def outcome(db, kind: str, request_id: str) -> dict | None:

@@ -21,6 +21,7 @@
   import WorkingBadge from "./WorkingBadge.svelte";
   import ControlBadge from "../chat/ControlBadge.svelte";
   import PeekDialog from "../dialogs/PeekDialog.svelte";
+  import MemoryControl from "./MemoryControl.svelte";
   import EditJackDialog from "../dialogs/EditJackDialog.svelte";
   import FreshJackDialog from "../dialogs/FreshJackDialog.svelte";
   import RemoveJackDialog from "../dialogs/RemoveJackDialog.svelte";
@@ -58,11 +59,9 @@
     room.attention.delete(attachment.id);
     dialogs.open(PeekDialog, { attachment, compactable });
   }
-
   function edit(): void {
     dialogs.open(EditJackDialog, { attachment });
   }
-
   function fresh(): void {
     dialogs.open(FreshJackDialog, { attachment });
   }
@@ -109,6 +108,7 @@
       class="tag flex-none whitespace-nowrap rounded-[3px] border border-copper/35 px-[5px] text-[9.5px] tracking-[0.05em] text-copper"
       >{attachment.adapter}{isEmitter(attachment) ? " · emitter" : ""}</span
     >
+    <MemoryControl {attachment} />
     {#if captain}
       <span
         class="captain-badge inline-flex flex-none items-center gap-1 rounded-[3px] border border-copper-hot/80 bg-copper-hot/15 px-[5px] py-px text-[9px] font-semibold tracking-[0.05em] text-copper-hot"

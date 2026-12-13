@@ -236,3 +236,7 @@ something on this server.
 Settings → Storage loads `cleanup_status` with its inventory. The shared runes state
 receives `storage_cleanup_status` WebSocket events for startup and manual sweeps.
 A completion or wire reconnect refreshes both inventory and usage totals when the tab is shown.
+
+Process cards include a memory allowance control for live and stopped processes. The dialog
+shows the host ceiling and whether a change applies immediately or on the next activation;
+updates arrive on the existing attachment and resource events.

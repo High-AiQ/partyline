@@ -54,6 +54,7 @@ export const AttachmentSchema = z.object({
   created_at: z.number(),
   cli_session: z.string().nullable().default(null),
   cwd_git: CwdGitStateSchema.nullable().default(null),
+  memory_limit: z.string().nullable().optional(),
   memory_usage_bytes: z.number().int().nonnegative().nullable().optional(),
   memory_raw_bytes: z.number().int().nonnegative().nullable().optional(),
   memory_anon_bytes: z.number().int().nonnegative().nullable().optional(),
