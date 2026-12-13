@@ -26,6 +26,17 @@ export type ConversationStarResponse = z.infer<typeof ConversationStarResponseSc
 export const ConversationSchema = z.object({
   captain_mode: z.literal("orchestrator").optional().catch(undefined),
   default_review_policy: z.string().optional(),
+  captain_can_implement: z.boolean().optional().catch(false),
+  default_verification_scope: z
+    .enum(["visual_manual", "affected_checks", "full_integration"])
+    .optional()
+    .catch(undefined),
+  min_verification_scope: z
+    .enum(["visual_manual", "affected_checks", "full_integration"])
+    .optional()
+    .catch(undefined),
+  min_review_policy: z.string().optional(),
+  require_new_tests: z.boolean().optional().catch(false),
   task_status: z
     .enum(["implementing", "idle", "in_review", "approved", "done", "blocked"])
     .nullable()

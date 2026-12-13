@@ -4,7 +4,6 @@ from .mention_relay import task_root_captain
 from .orchestrator_store import task
 from .orchestrator_suite import suite_brief
 from .task_workspaces import workspaces
-from .worker_pack import FILE_ALL_PATHS
 
 
 def _root_sentence(db, conv_id, root_id):
@@ -13,8 +12,8 @@ def _root_sentence(db, conv_id, root_id):
     line = f"Root line «{root.get('name', root_id)}»"
     if captain is None:
         return f'{line} has no live captain right now. '
-    return (f"{line}, root captain @{captain['name']}. To reach the root captain, "
-            f"mention @{captain['name']}; line names are not mentionable. ")
+    return (f"{line}, captain @{captain['name']}; mention @{captain['name']} "
+            '(line names are not mentionable). ')
 
 
 def _handles(row, role):
@@ -36,40 +35,47 @@ def _workspace_sentence(db, conv_id, role):
         return ''
     if role == 'reviewer':
         return 'The task changed one or more repositories; review each checkout you are given. '
-    return (f"Your folder holds a git worktree of each repository ({len(spaces)}), every one on branch "
-            f"{spaces[0]['branch']}. Commit in the repository folder you changed, never push. "
-            'request_review() with no arguments reviews every repository whose branch moved. ')
+    return (f"Worktree per repository ({len(spaces)} on branch {spaces[0]['branch']}). "
+            'Commit where changed; never push. request_review() includes every moved repository branch. ')
 
 
-EXPRESS = (
-    'Express task: do the assignment and report results with deliver. No tests, no test suite, '
-    'no gates, no commits or review required unless the goal explicitly asks. '
-    'If the goal requests tests, run only tests reaching changed code; never full suites, e2e suites '
-    'or whole-suite coverage. List any test commands run in the report. '
-    'deliver(what, where) takes text only, posts your report to the root captain and finishes the task. ')
+def _express_guidance(row):
+    if row['require_new_tests']:
+        return ('The active task policy requires new tests where applicable. Run only tests reaching '
+                'changed code; never full suites, e2e suites or whole-suite coverage. List test commands '
+                'in the report. ')
+    return ('No tests, no test suite, no gates, no commits or review required unless the goal explicitly '
+            'asks. If requested, run only tests reaching changed code; never full suites, e2e suites or '
+            'whole-suite coverage. List test commands in the report. ')
 RESOURCES = (
-    'Before starting a job needing a captain-declared resource, call acquire_resource(name, note). '
-    'If queued, wait for the private grant; release_resource(name) when done. Leases are advisory. ')
+    'For a declared resource, call acquire_resource(name, note) before the job; wait for a queued grant, '
+    'then release_resource(name) when done. Leases are advisory. ')
 FENCE = (
-    'If the write fence blocks a path (read-only or EROFS), POST /api/conversations/<your task line id>'
-    '/write-set with {"paths":[...]}. ' + FILE_ALL_PATHS)
+    'Read-only/EROFS? POST /api/conversations/<task-id>/write-set {"paths":[...]}. '
+    'File every path in one request up front; each request waits for its own decision, '
+    'so path-by-path filing stalls. ')
 UPKEEP = (
-    'If blocked, call blocked(reason); the server notifies the root. '
-    'While a long command runs, call waiting(reason, seconds); the server will not call you '
-    'stalled while that wait is live. '
-    'If you were blocked and resume work, call resume_work(note) — your task state must '
-    'always reflect what you are doing. '
-    'Never send acknowledgment-only replies to the root captain or anyone else: reply only '
-    'with results, questions or a status change, or react instead. ')
+    'If blocked, blocked(reason) notifies root. For long commands call waiting(reason, seconds) to avoid '
+    'stalled status. After resuming, call resume_work(note) and update task state. No ack-only replies; '
+    'give results, questions, status changes or react. ')
 
 
 def _express_pack(db, conv_id, role, row):
+    scope = row['verification_scope']
+    verification = (f'Promotion verification scope: {scope}. ' + (
+        'Coordinate the integration suite with the root after promotion. ' if scope == 'full_integration' else
+        'Supply scoped evidence before promotion. '))
     return (
         '\n\n## Task line pack\n'
         f"You are the {role}. Your task line id is {conv_id}; its root line id is {row['root_id']}. "
         f"{_handles(row, role)}"
         f"{_root_sentence(db, conv_id, row['root_id'])}"
-        f'{EXPRESS}{RESOURCES}{FENCE}{UPKEEP}'
+        'Express task: do the assignment and report results with deliver. '
+        f'{_express_guidance(row)}{verification}'
+        'Express tasks deliver results with deliver(what, where); they have no review before promotion. '
+        'Commit only if promoting; use captain(op="promote_task", '
+        'args={conv_id, sha?, review?, verification_scope?, evidence?}) for review/acceptance at that SHA. '
+        f'{RESOURCES}{FENCE}{UPKEEP}'
         'New work on a done task arrives only through the root captain\'s reopen_task. '
         'Never archive or retire this task line. Processes detach after work ships. '
         f"Task goal: {row['goal']}\n"
@@ -78,11 +84,23 @@ def _express_pack(db, conv_id, role, row):
 
 
 LIGHT = (
-    'Full task: gates scale with the diff. Run only tests that reach the changed code; '
-    'never the full suite, never e2e suites, never whole-suite coverage. '
-    'List every test command run and its result in your report or verdict. '
-    'For partyline, `uv run --locked python -m partyline.task_gates` prints the scoped gates '
-    '(docs, markdown and skills only: none). This applies to implementers and reviewers. ')
+    'Full task: gates scale with the diff. Test changed code only; never the full suite, never e2e suites, '
+    'never whole-suite coverage. List every test command and result. Partyline `uv run --locked python -m '
+    'partyline.task_gates` prints scoped gates (docs/markdown/skills: none); '
+    'applies to implementers/reviewers. ')
+
+
+def _verification_guidance(row):
+    scope = row['verification_scope']
+    guidance = {
+        'visual_manual': 'Use scoped visual/manual evidence; scale up when shared risk requires it.',
+        'affected_checks': 'Run scoped checks reaching changed code.',
+        'full_integration': 'Coordinate the integration suite with the root captain.',
+    }[scope]
+    tests = ('Author new tests where applicable.' if row['require_new_tests'] else
+             'There is no automatic requirement to author new tests; focus on relevant evidence.')
+    return (f"verification_scope={scope} require_new_tests="
+            f"{str(bool(row['require_new_tests'])).lower()}. {guidance} {tests} ")
 
 
 def _suite_pack(db, conv_id, role, row):
@@ -112,25 +130,23 @@ def task_pack(db, conv_id, role):
         f"One implementer, policy {row['policy']}. "
         f"{_handles(row, role)}"
         f"{_root_sentence(db, conv_id, row['root_id'])}"
+        f'{_verification_guidance(row)}'
         f"{_workspace_sentence(db, conv_id, role)}"
         f'{RESOURCES}{FENCE}'
-        'When a reviewer reports an environment gap, prefer setup or test commands the implementer '
-        'already reported in its gates; use captain(op=review_env) to resolve it. '
-        'The implementer follows the assigned goal and calls request_review(sha, what, where). '
-        'request_review is the hand-off: the server staffs the reviewer and notifies it — '
-        'never @mention review-<tag>/impl-<tag> handles, your task, or its line name, '
-        'because a handle with no live process reaches nobody. '
+        'For reviewer environment gaps, reuse setup/test commands from implementer gates; resolve via '
+        'captain(op=review_env). The implementer follows the assigned goal and calls '
+        'request_review(sha, what, where). request_review is the hand-off: the server staffs the reviewer '
+        'and notifies it; never @mention review-<tag>/impl-<tag> handles, your task, or its line name: '
+        'handles without live processes reach nobody. '
         f'{UPKEEP}'
         'Without a structured call or peer, one reminder precedes a stalled report. '
-        'The server selects and reuses the reviewer; workers cannot attach one. '
-        'A reviewer works only in the managed review checkout at the exact requested SHA, '
-        'does not implement or push, and calls review_verdict(approve|changes, findings). '
-        'New work on an approved or done task arrives only through the root captain\'s '
-        'reopen_task, which returns it to implementing with a new goal. '
-        'Approval is acceptance. Changes ring the implementer and increase the round count; '
-        'there is no round cap. Use structured tools for state, never chat verdicts. '
-        'While reviewing, hand off only between the implementer and reviewer. '
-        'The root captain receives one terminal report and always merges and pushes. '
+        'The server selects/reuses reviewers; workers cannot attach. Reviewers use the managed checkout '
+        'at the exact SHA, do not implement/push, and call review_verdict(approve|changes, findings). '
+        'Approval is acceptance; changes ring the implementer and increment the round. The root captain '
+        'alone uses reopen_task to reopen approved/done tasks with a new goal, returning them to '
+        'implementing; rounds are unlimited. Use structured state/verdict, not chat verdicts. During review, '
+        'hand off only between implementer and reviewer. Root captain gets one terminal report and '
+        'merges/pushes. '
         'Never archive or retire this task line. Processes detach after work ships. '
         f'{LIGHT}'
         f"Task goal: {row['goal']}\n"
@@ -138,7 +154,7 @@ def task_pack(db, conv_id, role):
         f"review checkout {row['review_worktree']}. "
         f"Request: {row['what'][:300]} — {row['location'][:200]}. "
         f"Findings: {row['findings'][:400]}. "
-        f"Full current task state: GET /api/conversations/{conv_id}/task."
+        f"Task state: GET /api/conversations/{conv_id}/task."
     )
 
 

@@ -94,6 +94,11 @@ describe("Board captain status", () => {
         expect(appoint).toHaveBeenCalledWith("line", attachment.id, {
           captain_mode: "orchestrator",
           default_review_policy: "captain",
+          captain_can_implement: false,
+          default_verification_scope: "full_integration",
+          min_verification_scope: "affected_checks",
+          min_review_policy: "none",
+          require_new_tests: false,
         });
         expect(document.querySelector(".captain-badge")).not.toBeNull();
       });

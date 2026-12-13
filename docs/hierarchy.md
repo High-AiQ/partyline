@@ -1325,7 +1325,13 @@ All captains use the orchestrator pack. Existing lines are migrated to
 `manager_tree` value. Hierarchies and sub-captains remain available. A person can
 set a root's `default_review_policy` using `PUT /api/conversations/<root>/captain-style`;
 it defaults to `captain` and may also be `none` or an exact reviewer preset name.
-A task's mode (full, express or suite) is chosen separately at creation.
+A person also sets `captain_can_implement`, `min_review_policy`, `default_verification_scope`,
+`min_verification_scope` and `require_new_tests`. Defaults must meet their floors. The root
+captain's pack is generated from this effective policy; each task snapshots its verification
+scope and new-test requirement. Full tasks cannot go below the person-set floors.
+A task's mode (full, express or suite) is chosen separately at creation. A successful express
+prototype can be promoted in place with `promote_task` at its committed SHA, retaining its
+worktree, branch and implementer; it is then accepted directly or reviewed at that SHA.
 
 Preset role traits govern agent staffing. Implementers need **Fast implementer**. Captains,
 successors and reviewers need **Can manage a line**. A preset can combine either or both

@@ -162,8 +162,17 @@ class ExpressTest(TaskFixture):
         self.assertIn('calls request_review(sha, what, where)', full)
         self.assertLess(len(express), len(full))
 
+    async def test_express_pack_keeps_delivery_and_applies_test_requirement(self):
+        await self.express(require_new_tests=True, verification_scope='affected_checks')
+        pack = task_pack(self.db, self.conv_id, 'implementer')
+        self.assertIn('Express task: do the assignment and report results with deliver.', pack)
+        self.assertIn('active task policy requires new tests where applicable', pack)
+        self.assertIn('Promotion verification scope: affected_checks', pack)
+        self.assertIn('deliver(what, where)', pack)
+        self.assertNotIn('No tests, no test suite', pack)
+
     async def test_captain_pack_documents_the_choice(self):
-        for text in ('mode="express"', 'its commits cannot be merged', 'mode="suite"', '"full" (default)'):
+        for text in ('mode="express"', 'promote_task', 'mode="suite"', '"full" (default)'):
             self.assertIn(text, ORCHESTRATOR)
 
     async def test_mode_column_migration_is_idempotent(self):

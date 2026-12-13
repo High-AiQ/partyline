@@ -30,15 +30,12 @@ from .orchestrator_store import (
     EXPRESS_BRIEF, EXPRESS_NO_REVIEW, require_override, require_root, require_task, task,
     validate_policy)
 
-
 logger = logging.getLogger(__name__)
-
 
 async def create_task(runtime, actor, root_id, body):
     # Serialize retries through placement, staffing and the response snapshot.
     async with task_lock(runtime, f'create:{root_id}'):
         return await _create_task(runtime, actor, root_id, body)
-
 
 async def _create_task(runtime, actor, root_id, body):
     db = runtime.db
@@ -55,6 +52,13 @@ async def _create_task(runtime, actor, root_id, body):
         policy = 'none'
     else:
         policy = validate_policy(db, body.review or root['default_review_policy'])
+    from .orchestrator_store import VERIFICATION_ORDER
+    scope = body.verification_scope or root['default_verification_scope']
+    new_tests = root['require_new_tests'] if body.require_new_tests is None else body.require_new_tests
+    if body.mode == 'full' and VERIFICATION_ORDER[scope] < VERIFICATION_ORDER[root['min_verification_scope']]:
+        raise HTTPException(403, 'verification scope is below the person-set minimum')
+    if body.mode == 'full' and policy == 'none' and root['min_review_policy'] != 'none':
+        raise HTTPException(403, 'review policy is below the person-set minimum')
     if body.review_model is not None or body.review_effort is not None:
         if policy in ('none', 'captain'):
             raise HTTPException(422, 'review overrides require a reviewer preset')
@@ -70,6 +74,8 @@ async def _create_task(runtime, actor, root_id, body):
         if (not pending or pending['goal'] not in (body.goal.strip(), expected_goal)
                 or pending['implementer_preset'] != body.implementer or pending['policy'] != policy
                 or pending['mode'] != body.mode
+                or pending.get('verification_scope') != scope
+                or bool(pending.get('require_new_tests')) != bool(new_tests)
                 or any(pending.get(k) != getattr(body, k) for k in
                        ('model', 'effort', 'review_model', 'review_effort'))
                 or (suite and [{key: item[key] for key in ('repository', 'batch')}
@@ -87,21 +93,21 @@ async def _create_task(runtime, actor, root_id, body):
     else:
         base = 'upstream' if body.base == 'upstream' else 'checkout'
         conv_id, ident = None, str(uuid.uuid4())
-
         def reserve(conv):
             nonlocal conv_id
             conv_id = conv['id']
             db._exec(
                 'INSERT INTO task_reviews(conv_id,root_id,implementer_id,implementer_preset,policy,tag,'
-                'created_at,mode,model,effort,review_model,review_effort) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                'created_at,mode,model,effort,review_model,review_effort,verification_scope,'
+                'require_new_tests) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (conv_id, root_id, ident, body.implementer, policy, pick_tag(db, conv_id), time.time(),
-                 body.mode, body.model, body.effort, body.review_model, body.review_effort))
+                 body.mode, body.model, body.effort, body.review_model, body.review_effort, scope, new_tests))
             record_task_overrides(db, conv_id, actor, body, policy)
             if suite:
                 save_repositories(db, conv_id, suite)
                 from .goal import set_goal
                 set_goal(db, conv_id, suite_goal(body.goal, task(db, conv_id)))
-
         try:
             await create_child(runtime, actor, root_id,
                                TaskChildIn(name=body.name, goal=body.goal, base=base),
@@ -174,8 +180,6 @@ async def _create_task(runtime, actor, root_id, body):
             {'repository': item['repository'], 'sha': item['base_sha'], 'path': item['path']}
             for item in workspaces(db, conv_id)]
     return row
-
-
 async def request_review(runtime, actor, conv_id, body):
     db = runtime.db
     row = require_task(db, actor, conv_id)
@@ -246,13 +250,9 @@ async def request_review(runtime, actor, conv_id, body):
         await runtime.broadcast_all(ConversationsChangedEvent())
         await flag(runtime, row, f"{body.what} {body.where}")
         return task(db, conv_id, visibility=True)
-
-
 async def review_verdict(runtime, actor, conv_id, body):
     async with task_lock(runtime, conv_id):
         return await _review_verdict(runtime, actor, conv_id, body)
-
-
 async def _review_verdict(runtime, actor, conv_id, body):
     db = runtime.db
     captain = None

@@ -98,16 +98,28 @@ def validate_policy(db, policy):
     return policy
 
 
-def write_captain_style(db, actor, conv_id, captain_mode, policy):
+VERIFICATION_ORDER = {'visual_manual': 0, 'affected_checks': 1, 'full_integration': 2}
+
+
+def write_captain_style(db, actor, conv_id, body):
     """Person-only, root-only style write shared by captain-style and appointing."""
     if actor.kind != 'user':
         raise HTTPException(403, 'only a person changes captain style')
     conv = db.get_conversation(conv_id)
     if conv['parent_id'] is not None:
         raise HTTPException(409, 'captain style can only be set on a root line')
-    validate_policy(db, policy)
-    db._exec('UPDATE conversations SET captain_mode=?,default_review_policy=? WHERE id=?',
-             (captain_mode, policy, conv_id))
+    validate_policy(db, body.default_review_policy)
+    validate_policy(db, body.min_review_policy)
+    if VERIFICATION_ORDER[body.default_verification_scope] < VERIFICATION_ORDER[body.min_verification_scope]:
+        raise HTTPException(422, 'default verification scope cannot be below its minimum floor')
+    if body.default_review_policy == 'none' and body.min_review_policy != 'none':
+        raise HTTPException(422, 'default review policy cannot be below its minimum floor')
+    db._exec('UPDATE conversations SET captain_mode=?,default_review_policy=?,captain_can_implement=?, '
+             'default_verification_scope=?,min_verification_scope=?,min_review_policy=?,require_new_tests=? '
+             'WHERE id=?',
+             ('orchestrator', body.default_review_policy, body.captain_can_implement,
+              body.default_verification_scope, body.min_verification_scope, body.min_review_policy,
+              body.require_new_tests, conv_id))
     return db.get_conversation(conv_id)
 
 
@@ -178,6 +190,8 @@ def task_actions(db, actor, conv_id):
     if not row:
         return set()
     actions = set()
+    if actor.is_lead and actor.conv_id == row['root_id'] and row['mode'] == 'express':
+        actions.add('promote_task')
     if actor.attachment_id == row['implementer_id']:
         actions.update(('blocked', 'resume_work', 'waiting'))
         if row['mode'] != 'suite':

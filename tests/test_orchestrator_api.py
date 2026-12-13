@@ -50,6 +50,7 @@ class ApiTest(TaskFixture):
         response = self.client.put(route, json={'captain_mode': 'orchestrator'})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()['default_review_policy'], 'captain')
+        self.assertEqual(response.json()['min_verification_scope'], 'affected_checks')
         setting = '/api/settings/auto_clean_task_history'
         self.assertEqual(self.client.get(setting).json(), {'enabled': False})
         self.assertEqual(self.client.put(setting, json={'enabled': True}).json(), {'enabled': True})
@@ -64,6 +65,143 @@ class ApiTest(TaskFixture):
         self.assertEqual(self.client.put(route, json={'captain_mode': 'manager_tree'}).status_code, 422)
         self.assertEqual(self.client.put(route, json={'captain_mode': 'orchestrator',
                                                       'default_review_policy': 'missing'}).status_code, 400)
+
+    async def test_policy_change_rebriefs_live_captain_and_machine_cannot_change_policy(self):
+        route = '/api/conversations/root/captain-style'
+        self.actor = self.captain
+        denied = self.client.put(route, json={
+            'captain_mode': 'orchestrator', 'captain_can_implement': True,
+        })
+        self.assertEqual(denied.status_code, 403)
+        self.actor = self.human
+        response = self.client.put(route, json={
+            'captain_mode': 'orchestrator', 'default_review_policy': 'captain',
+            'captain_can_implement': True, 'default_verification_scope': 'affected_checks',
+            'min_verification_scope': 'visual_manual', 'min_review_policy': 'none',
+            'require_new_tests': True,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        messages = self.db._exec(
+            "SELECT body FROM messages WHERE audience_attachment_id='captain' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        self.assertIn('Captain policy changed', messages['body'])
+        self.assertIn('can_implement=true', messages['body'])
+
+    async def test_appointment_applies_policy_sent_with_the_lead(self):
+        self.actor = self.human
+        response = self.client.post('/api/conversations/root/lead', json={
+            'attachment_id': 'captain', 'captain_mode': 'orchestrator',
+            'default_review_policy': 'captain', 'captain_can_implement': True,
+            'default_verification_scope': 'full_integration',
+            'min_verification_scope': 'affected_checks', 'min_review_policy': 'captain',
+            'require_new_tests': True,
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        root = self.db.get_conversation('root')
+        self.assertTrue(root['captain_can_implement'])
+        self.assertEqual(root['min_review_policy'], 'captain')
+        self.assertTrue(root['require_new_tests'])
+
+    async def test_policy_floors_reject_invalid_defaults_and_full_task_downgrades(self):
+        route = '/api/conversations/root/captain-style'
+        self.actor = self.human
+        invalid = self.client.put(route, json={
+            'captain_mode': 'orchestrator', 'default_review_policy': 'none',
+            'min_review_policy': 'captain',
+        })
+        self.assertEqual(invalid.status_code, 422)
+        changed = self.client.put(route, json={
+            'captain_mode': 'orchestrator', 'default_review_policy': 'captain',
+            'default_verification_scope': 'full_integration',
+            'min_verification_scope': 'affected_checks', 'min_review_policy': 'captain',
+        })
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.actor = self.captain
+        denied = self.client.post('/api/conversations/root/tasks', json={
+            'name': 'below floor', 'goal': 'Do scoped work', 'implementer': 'builder',
+            'review': 'none', 'verification_scope': 'visual_manual',
+        })
+        self.assertEqual(denied.status_code, 403, denied.text)
+        accepted = self.client.post('/api/conversations/root/tasks', json={
+            'name': 'at floor', 'goal': 'Do scoped work', 'implementer': 'builder',
+            'review': 'captain', 'verification_scope': 'affected_checks',
+        })
+        self.assertEqual(accepted.status_code, 201, accepted.text)
+        detail = self.client.get(f"/api/conversations/{accepted.json()['conv_id']}/task")
+        self.assertEqual(detail.json()['verification_scope'], 'affected_checks')
+
+    async def test_express_promotion_keeps_the_committed_sha_and_worktree(self):
+        from partyline.orchestrator_contracts import TaskIn
+        from partyline.orchestrator_service import create_task
+        row = await create_task(self.runtime, self.captain, 'root', TaskIn(
+            name='prototype', goal='Build a prototype', implementer='builder',
+            mode='express', review='none'))
+        self.conv_id = row['conv_id']
+        sha = self.commit()
+        workspace = self.db.get_conversation(self.conv_id)['cwd']
+        self.actor = self.captain
+        response = self.client.post(f"/api/conversations/{self.conv_id}/task/promote", json={
+            'sha': sha, 'review': 'none', 'verification_scope': 'affected_checks',
+            'evidence': 'Prototype checked at the committed revision.',
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        promoted = response.json()
+        self.assertEqual(promoted['mode'], 'full')
+        self.assertEqual(promoted['sha'], sha)
+        self.assertEqual(promoted['status'], 'approved')
+        self.assertEqual(self.db.get_conversation(self.conv_id)['cwd'], workspace)
+        self.assertEqual(self.db.get_conversation(self.conv_id)['accepted_sha'], sha)
+
+    async def _promotable_express(self, name='prototype'):
+        row = await create_task(self.runtime, self.captain, 'root', TaskIn(
+            name=name, goal='Build a prototype', implementer='builder', mode='express', review='none'))
+        self.conv_id = row['conv_id']
+        return row, self.commit()
+
+    async def test_express_promotion_to_captain_review_uses_exact_sha(self):
+        row, sha = await self._promotable_express()
+        self.actor = self.captain
+        response = self.client.post(f"/api/conversations/{row['conv_id']}/task/promote", json={
+            'review': 'captain', 'verification_scope': 'affected_checks', 'evidence': 'targeted check passed',
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        promoted = response.json()
+        reviewed = self.row()
+        self.assertEqual(promoted['mode'], 'full')
+        self.assertEqual(promoted['status'], 'in_review')
+        self.assertEqual(promoted['sha'], sha)
+        self.assertEqual(git(reviewed['review_worktree'], 'rev-parse', 'HEAD'), sha)
+        self.assertIn('targeted check passed', self.row()['what'])
+
+    async def test_express_promotion_to_preset_review_staffs_exact_sha(self):
+        row, sha = await self._promotable_express()
+        self.actor = self.captain
+        response = self.client.post(f"/api/conversations/{row['conv_id']}/task/promote", json={
+            'review': 'inspector', 'verification_scope': 'affected_checks', 'evidence': 'prototype checks',
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        promoted = response.json()
+        reviewed = self.row()
+        self.assertEqual(promoted['status'], 'in_review')
+        self.assertEqual(promoted['sha'], sha)
+        self.assertEqual(git(reviewed['review_worktree'], 'rev-parse', 'HEAD'), sha)
+        self.assertEqual(self.db.get_attachment(promoted['reviewer_id'])['preset'], 'inspector')
+
+    async def test_failed_express_promotion_rolls_back_for_retry(self):
+        from fastapi import HTTPException
+
+        row, sha = await self._promotable_express()
+        self.actor = self.captain
+        with patch('partyline.orchestrator_service.ensure_reviewer',
+                   side_effect=HTTPException(503, 'staffing unavailable')):
+            response = self.client.post(f"/api/conversations/{row['conv_id']}/task/promote", json={
+                'review': 'inspector', 'verification_scope': 'affected_checks',
+            })
+        self.assertEqual(response.status_code, 503, response.text)
+        restored = self.client.get(f"/api/conversations/{row['conv_id']}/task").json()
+        self.assertEqual(restored['mode'], 'express')
+        self.assertNotEqual(restored['sha'], sha)
+        self.assertEqual(restored['status'], row['status'])
 
     async def test_task_endpoints_authorized_for_exact_implementer_and_reviewer(self):
         self.actor = self.captain

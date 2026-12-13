@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 describe("orchestrator controls", () => {
-  it("defaults to captain review, loads presets and saves the chosen style", async () => {
+  it("loads presets and saves the effective captain policy", async () => {
     vi.spyOn(api, "presets").mockResolvedValue([
       {
         id: "p",
@@ -61,11 +61,23 @@ describe("orchestrator controls", () => {
       const review = document.querySelector("#defaultReviewPolicy");
       expect(review instanceof HTMLSelectElement && review.value).toBe("captain");
       select("#defaultReviewPolicy", "inspector");
+      select("#captainMode", "true");
+      select("#defaultVerification", "affected_checks");
+      select("#minimumVerification", "affected_checks");
+      select("#minimumReviewPolicy", "captain");
+      const requireTests = document.querySelector<HTMLInputElement>("#requireNewTests");
+      if (!requireTests) throw new Error("missing require new tests toggle");
+      requireTests.click();
       document.querySelector<HTMLButtonElement>("button")?.click();
       await vi.waitFor(() => {
         expect(save).toHaveBeenCalledWith("root", {
           captain_mode: "orchestrator",
           default_review_policy: "inspector",
+          captain_can_implement: true,
+          default_verification_scope: "affected_checks",
+          min_verification_scope: "affected_checks",
+          min_review_policy: "captain",
+          require_new_tests: true,
         });
       });
       await vi.waitFor(() => {

@@ -53,6 +53,13 @@ class BlockedArchiveResponse(BaseModel):
 class ConversationResponse(BaseModel):
     captain_mode: Literal["orchestrator"] = "orchestrator"
     default_review_policy: str = "captain"
+    captain_can_implement: bool = False
+    default_verification_scope: Literal[
+        "visual_manual", "affected_checks", "full_integration"] = "full_integration"
+    min_verification_scope: Literal[
+        "visual_manual", "affected_checks", "full_integration"] = "affected_checks"
+    min_review_policy: str = "none"
+    require_new_tests: bool = False
     task_status: Literal["implementing", "idle", "in_review", "approved", "done", "blocked"] | None = None
     task_round: int | None = None
     task_mode: TaskMode | None = None

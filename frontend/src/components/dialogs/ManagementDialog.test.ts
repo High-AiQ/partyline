@@ -87,6 +87,11 @@ describe("management dialog captain control", () => {
         expect(appoint).toHaveBeenCalledWith("child", "att-1", {
           captain_mode: "orchestrator",
           default_review_policy: "captain",
+          captain_can_implement: false,
+          default_verification_scope: "full_integration",
+          min_verification_scope: "affected_checks",
+          min_review_policy: "none",
+          require_new_tests: false,
         });
       });
     } finally {
@@ -124,19 +129,32 @@ describe("management dialog captain control", () => {
         expect(document.querySelector("#defaultReviewPolicy")).not.toBeNull();
         expect(document.querySelector("#captainStyle")).toBeNull();
       });
-      expect(document.body.textContent).not.toContain("save captain style");
-      const choices: [string, string][] = [["#captain", "att-1"]];
+      expect(document.body.textContent).toContain("save captain policy");
+      const choices: [string, string][] = [
+        ["#captain", "att-1"],
+        ["#captainMode", "true"],
+        ["#defaultReviewPolicy", "none"],
+        ["#minimumReviewPolicy", "captain"],
+        ["#defaultVerification", "visual_manual"],
+        ["#minimumVerification", "full_integration"],
+      ];
       for (const [id, value] of choices) {
         const field = document.querySelector(id);
         if (!(field instanceof HTMLSelectElement)) throw new Error(`missing ${id}`);
         field.value = value;
         field.dispatchEvent(new Event("change", { bubbles: true }));
       }
+      document.querySelector<HTMLInputElement>("#requireNewTests")?.click();
       document.querySelector<HTMLButtonElement>("#appointCaptain")?.click();
       await vi.waitFor(() => {
         expect(appoint).toHaveBeenCalledWith("child", "att-1", {
           captain_mode: "orchestrator",
           default_review_policy: "captain",
+          captain_can_implement: true,
+          default_verification_scope: "full_integration",
+          min_verification_scope: "full_integration",
+          min_review_policy: "captain",
+          require_new_tests: true,
         });
       });
       expect(save).not.toHaveBeenCalled();
