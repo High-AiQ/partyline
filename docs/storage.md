@@ -58,6 +58,16 @@ Fence mirrors are keyed by **line ID** (`sessions/fence/<line>/git-<repository h
 For purged lines and orphans, cleanup inspects all loose and packed refs and anchors
 any unpublished tips in recovery refs in the real owning repository before
 removing the mirror. Missing owners or failed recovery retain it with a reason.
+A ref whose commit exists in neither the repository nor the mirror's own `objects/` (its commit was
+collected) is a dangling pointer: it is skipped, not retried forever. Each mirror records its
+repository's `.git` path in `.partyline-owner` (never copied from the repository, never read through a
+link, trusted only when it hashes to the folder name), and owner discovery also scans a few levels
+(depth 3, skipping `node_modules`, `.partyline-worktrees`, `.review`, `.scratch`) below known folders for
+nested repositories, so purged or nested repositories stay findable while they exist on disk.
+When the repository is truly gone the mirror is kept ("owning repository is unavailable") until a person
+chooses **Remove N unavailable mirrors** (`POST /api/storage/cleanup` with
+`{"remove_unavailable_mirrors": true}`). That removes only mirrors with no private `objects/` or
+`lfs/objects/` files, and still skips any line that is live, open or restart-planned.
 A mirror is kept while its line is unarchived. Archiving or retiring a line reclaims its mirror
 (after the worktree step, anchoring first) once none of its attachments is live or restart-planned;
 an archived line restored while its mirror is being preserved keeps it; a worktree still on disk loses nothing, because every mirror tip is anchored in a recovery ref.
@@ -108,7 +118,8 @@ described above.
 
 **Clean up now** invokes the same cleanup in one click (`POST /api/storage/cleanup`),
 returns `{removed, freed_bytes, skipped}`, and shows bytes freed plus every kept
-path, size and reason. `GET /api/storage/details` lists kept worktrees/orphans and
+path, size and reason, grouped by reason with a count, total size and a bounded preview
+(20 paths, then "Show more") so thousands of kept items stay fast. `GET /api/storage/details` lists kept worktrees/orphans and
 open lines with no live process and no messages for more than 14 days, including
 worktree sizes. It also returns `cleanup_status` with the current or last full sweep.
 While a sweep runs, `storage_cleanup_status` events update Settings with the phase,

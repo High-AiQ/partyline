@@ -19,6 +19,7 @@ from .system_notice import post_system_notice
 from .storage_cleanup import collect
 from . import storage_sweep_state as sweeps
 from .storage_details import CleanupResult, StorageDetails, details
+from .storage_unavailable_mirrors import removable
 
 CLEARABLE = {"sessions": survey.session_candidates, "tmp": survey.tmp_candidates,
              "review": survey.review_candidates, "scratch": survey.scratch_candidates}
@@ -30,6 +31,7 @@ CLEARABLE_LABELS = {"sessions": "CLI session homes", "tmp": "temporary files",
 
 class CleanupIn(BaseModel):
     remove_anyway: list[str] = Field(default_factory=list, max_length=100)
+    remove_unavailable_mirrors: bool = False
 
 
 class ClearIn(BaseModel):
@@ -106,15 +108,17 @@ def clear(db, key: str) -> dict:
     return {"removed": removed, "freed_bytes": freed, "skipped": skipped}
 
 
-def clean_all(db, remove_anyway=()):
-    return sweeps.run(db, "manual", lambda: _clean_all(db, remove_anyway))
+def clean_all(db, remove_anyway=(), remove_unavailable_mirrors=False):
+    return sweeps.run(db, "manual", lambda: _clean_all(db, remove_anyway, remove_unavailable_mirrors))
 
 
-def _clean_all(db, remove_anyway):
-    report = collect(db, retry_failed=True, remove_anyway=remove_anyway)
+def _clean_all(db, remove_anyway, remove_unavailable_mirrors=False):
+    report = collect(db, retry_failed=True, remove_anyway=remove_anyway,
+                     remove_unavailable_mirrors=remove_unavailable_mirrors)
     for item in report['skipped']:
         item['size_bytes'] = survey.Budget().size(item['path'])
         item['remove_anyway_allowed'] = 'ignored files outside known caches' in item['reason']
+        item['unavailable_mirror'] = removable(item['reason'], item['path'])
     return report
 
 
@@ -156,7 +160,8 @@ def storage_router(runtime, media_root) -> APIRouter:
         _human(request)
         try:
             return await sweeps.run_async(
-                runtime, "manual", lambda: _clean_all(db, body.remove_anyway if body else ()))
+                runtime, "manual", lambda: _clean_all(
+                    db, body.remove_anyway if body else (), bool(body and body.remove_unavailable_mirrors)))
         except sweeps.SweepAlreadyRunning as exc:
             raise HTTPException(409, str(exc)) from exc
 

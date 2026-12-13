@@ -123,7 +123,8 @@ def cleanup(db, *, attachment_id=None, line=None, **options):
     return collect(db, attachment_id=attachment_id, line=line, **options)
 
 
-def collect(db, *, attachment_id=None, line=None, purging=False, retry_failed=False, remove_anyway=()):
+def collect(db, *, attachment_id=None, line=None, purging=False, retry_failed=False, remove_anyway=(),
+            remove_unavailable_mirrors=False):
     full_sweep = attachment_id is None and line is None
     report = result()
     recovery = RecoveryAccounting()
@@ -146,8 +147,9 @@ def collect(db, *, attachment_id=None, line=None, purging=False, retry_failed=Fa
                                                            retry_failed=retry_failed, recovery=recovery,
                                                            remove_anyway=remove_anyway)))
         if line is None or purging or line.get('archived_at'):  # retired lines free their mirrors
+            bulk = {'remove_unavailable_mirrors': True} if remove_unavailable_mirrors else {}
             steps.append(('fences', lambda: clean_fences(db, report, line, retry_failed=retry_failed,
-                                                         recovery=recovery, discard=purging)))
+                                                         recovery=recovery, discard=purging, **bulk)))
     for name, step in steps:
         if full_sweep:
             sweeps.phase(name, report)

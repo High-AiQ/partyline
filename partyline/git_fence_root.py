@@ -7,7 +7,9 @@ import shutil
 import tempfile
 
 
-_EXCLUDES = {"config", "hooks", "lfs", "objects", "packed-refs", "refs", "logs", "worktrees"}
+# The owner record belongs to the mirror, never to the shared repository it overlays.
+OWNER_FILE = ".partyline-owner"
+_EXCLUDES = {"config", "hooks", "lfs", "objects", "packed-refs", "refs", "logs", "worktrees", OWNER_FILE}
 
 
 def ensure_directory(path: str) -> None:

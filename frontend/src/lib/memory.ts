@@ -27,3 +27,29 @@ export function memoryLabel(attachment: MemoryLabelAttachment): string {
   }
   return raw != null ? `${workingSet} (raw ${mib(raw)})` : workingSet;
 }
+
+export function normalizeMemoryLimit(value: string): string | null {
+  const normalized = value.trim().toUpperCase();
+  return /^[1-9][0-9]{0,5}[KMG]$/.test(normalized) ? normalized : null;
+}
+
+export function memoryLimitBytes(value: string): number {
+  const unit = value.slice(-1);
+  const factor = unit === "G" ? 1024 ** 3 : unit === "M" ? 1024 ** 2 : 1024;
+  return Number(value.slice(0, -1)) * factor;
+}
+
+export function memoryPresets(maximum: number): string[] {
+  return ["2G", "4G", "8G", "12G", "16G", "24G"].filter((value) => memoryLimitBytes(value) <= maximum);
+}
+
+export function formatMemoryBytes(bytes: number): string {
+  for (const [unit, factor] of [
+    ["G", 1024 ** 3],
+    ["M", 1024 ** 2],
+    ["K", 1024],
+  ] as const) {
+    if (bytes >= factor) return `${String(Math.round((bytes / factor) * 10) / 10)}${unit}`;
+  }
+  return `${String(bytes)} bytes`;
+}

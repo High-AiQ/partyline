@@ -10,6 +10,7 @@ from . import storage_kept, storage_sweep_state
 from .storage_cleanup_contracts import StorageCleanupStatus
 from .storage_fence_inventory import folders, mirrors, retention, summarize
 from .storage_survey import Budget
+from .storage_unavailable_mirrors import removable
 from .storage_worktree_protection import ancestors, ProtectionSnapshot
 from .worktree_storage import kept_reason, repositories
 
@@ -19,6 +20,7 @@ class StoragePath(BaseModel):
     reason: str
     size_bytes: int
     remove_anyway_allowed: bool = False
+    unavailable_mirror: bool = False
 
 
 class IdleLine(BaseModel):
@@ -47,6 +49,7 @@ class CleanupKept(BaseModel):
     reason: str
     size_bytes: int = 0
     remove_anyway_allowed: bool = False
+    unavailable_mirror: bool = False
 
 
 class CleanupResult(BaseModel):
@@ -90,7 +93,8 @@ def details(db, now=None):
             continue
         for mirror in entries:
             reason = storage_kept.reason(db, mirror) or 'awaiting mirror recovery and cleanup'
-            kept.append(StoragePath(path=str(mirror), reason=reason, size_bytes=budget.size(mirror)))
+            kept.append(StoragePath(path=str(mirror), reason=reason, size_bytes=budget.size(mirror),
+                                    unavailable_mirror=removable(reason, mirror)))
     idle = []
     for line in db.list_conversations():
         if line['id'] in snapshot.attachments.running_lines:

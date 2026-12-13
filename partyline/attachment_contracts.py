@@ -38,6 +38,7 @@ class AttachmentResponse(StaffingTraits):
     created_at: float
     cli_session: str | None = None
     cwd_git: CwdGitState | None = None
+    memory_limit: str | None = None
     memory_usage_bytes: int | None = Field(default=None, ge=0)
     memory_raw_bytes: int | None = Field(default=None, ge=0)
     memory_anon_bytes: int | None = Field(default=None, ge=0)

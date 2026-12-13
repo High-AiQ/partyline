@@ -36,7 +36,7 @@ import shutil
 import tempfile
 
 from .git_fence_lfs import darwin_lfs_paths, lfs_bind
-from .git_fence_root import refresh as refresh_root_mirror
+from .git_fence_root import OWNER_FILE, refresh as refresh_root_mirror
 from .git_fence_packed import merged_packed_refs
 
 # Mirror state lives beside the other per-attachment session state.
@@ -184,6 +184,7 @@ def refresh_mirror(common: str, gitdir: str, conv_id: str, *,
     packed = merged_packed_refs(common, mirror, keep_refs)
     if packed is not None:
         _write_mirror_text(mirror, "packed-refs", packed)
+    _write_mirror_text(mirror, OWNER_FILE, common + "\n")  # findable after its rows are purged
     return mirror
 
 

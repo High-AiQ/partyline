@@ -213,6 +213,61 @@ class MemoryRoutesTest(unittest.TestCase):
         self.assertEqual(self.client.put(self.path, json={'limit': '6G'}).status_code, 409)
         self.assertEqual(self.client.get('/api/attachments/missing/memory').status_code, 404)
 
+    def test_human_live_change_and_lowering_guard(self):
+        unit = "partyline-process-" + "a" * 32 + ".scope"
+        adapter = SimpleNamespace(att=self.db.get_attachment('worker'), memory_scope=unit,
+                                  memory_limit='4G')
+        self.runtime.live['worker'] = adapter
+        self.db.set_attachment_status('worker', 'running', 'owner')
+        self.runtime.memory_usage['worker'] = {'usage_bytes': 1024**3, 'raw_bytes': 2 * 1024**3,
+                                                'cap_bytes': 4 * 1024**3, 'percent': 25}
+        with patch('partyline.memory_override._raise_sync', return_value=True) as apply:
+            response = self.client.put(self.path, json={'limit': '6G'})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()['applied_live'])
+            self.assertEqual(adapter.memory_limit, '6G')
+            self.assertEqual(adapter.att['memory_limit'], '6G')
+            self.assertEqual(self.runtime.memory_usage['worker']['percent'], 16)
+            with patch('partyline.memory_override.read_usage', return_value=(1, None, 'cgroup', 2 * 1024**3)):
+                refused = self.client.put(self.path, json={'limit': '2G'})
+            self.assertEqual(refused.status_code, 409)
+            self.assertIn('current raw live usage is 2.0 GiB', refused.json()['detail'])
+            apply.assert_called_once()
+            self.assertEqual(self.db.get_attachment('worker')['memory_limit'], '6G')
+
+    def test_live_apply_failure_and_machine_ceiling(self):
+        self.db.set_attachment_status('worker', 'running', 'owner')
+        self.runtime.live['worker'] = SimpleNamespace(memory_scope='partyline-process-' + 'a' * 32 + '.scope')
+        with patch('partyline.memory_override._raise_sync', return_value=False):
+            self.assertEqual(self.client.put(self.path, json={'limit': '6G'}).status_code, 409)
+        self.assertIsNone(self.db.get_attachment('worker')['memory_limit'])
+        self.db.set_attachment_status('worker', 'exited', 'owner')
+        self.runtime.live.clear()
+        self.db.set_setting('memory_captain_ceiling_bytes', str(4 * 1024**3))
+        self.actor = Principal(kind='machine', name='captain', conv_id='line',
+                               attachment_id='captain', is_lead=True)
+        self.assertEqual(self.client.put(self.path, json={'limit': '6G'}).status_code, 403)
+
+    def test_human_override_clears_only_satisfied_pending_request(self):
+        self.db._exec("INSERT INTO memory_limit_requests "
+                      "(id, attachment_id, conv_id, requester, requester_attachment_id, "
+                      "requested_limit, reason, created_at) "
+                      "VALUES ('req', 'worker', 'line', 'worker', 'worker', '6G', 'more room', 1)")
+        self.assertEqual(self.client.put(self.path, json={'limit': '5G'}).status_code, 200)
+        self.assertIsNotNone(self.db._exec("SELECT id FROM memory_limit_requests WHERE id='req'").fetchone())
+        with patch.object(self.runtime, 'route_mentions', new_callable=AsyncMock) as route:
+            self.assertEqual(self.client.put(self.path, json={'limit': '6G'}).status_code, 200)
+        self.assertTrue(any(call.kwargs.get('force') is True for call in route.await_args_list))
+        self.assertIsNone(self.db._exec("SELECT id FROM memory_limit_requests WHERE id='req'").fetchone())
+        from partyline.request_outcomes import outcome
+        result = outcome(self.db, 'memory', 'req')
+        self.assertEqual((result['outcome'], result['actor'], result['detail']),
+                         ('approved', 'operator', 'cap 6G (override)'))
+        self.assertTrue(any(m['audience_attachment_id'] == 'worker' and
+                            'approved by @operator' in m['body'] for m in self.db.list_messages('line')))
+        self.assertTrue(any(getattr(call.args[1], 'type', '') == 'memory_request'
+                            for call in self.runtime.broadcast.await_args_list))
+
     def test_fresh_attachment_keeps_approved_limit(self):
         from partyline.attachment_lifecycle import FreshAttachmentRequest, create_fresh_record
         self.client.put(self.path, json={'limit': '6G'})

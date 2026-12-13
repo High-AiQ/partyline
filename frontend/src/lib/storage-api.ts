@@ -40,7 +40,9 @@ export const StoragePathSchema = z.object({
   reason: z.string(),
   size_bytes: z.number().int().nonnegative(),
   remove_anyway_allowed: z.boolean().optional(),
+  unavailable_mirror: z.boolean().optional(),
 });
+export type StoragePath = z.infer<typeof StoragePathSchema>;
 export const MirrorRetentionSchema = z.object({
   owner_id: z.string(),
   name: z.string(),
@@ -75,10 +77,10 @@ export const storageCleanupApi = {
       schema: StorageDetailsSchema,
       fallback: "could not load storage details",
     }),
-  cleanup: (removeAnyway: string[] = []) =>
+  cleanup: (removeAnyway: string[] = [], removeUnavailableMirrors = false) =>
     request("/api/storage/cleanup", {
       method: "POST",
-      body: { remove_anyway: removeAnyway },
+      body: { remove_anyway: removeAnyway, remove_unavailable_mirrors: removeUnavailableMirrors },
       schema: StorageCleanupSchema,
       fallback: "could not clean up storage",
     }),
