@@ -150,7 +150,15 @@ no `--force` (a dirty one stays and is named), then the task folder; the branche
 clean worktree registered to another clone is not a "nested repository" to the P0 guard; an
 independent clone (a `.git` directory) still keeps the folder.
 
-Suite delivery records each worktree's integration branch in `task_workspaces`. Retirement
+Retirement and its preview compare both the index and working files with each worktree's
+private mirror tip when present, falling back to host HEAD otherwise. Untracked files still
+count as changes. When ancestry fails, retirement accepts cherry-picks only if `git cherry`
+confirms an equivalent patch for every missing commit against one parent or default branch.
+Unmatched commits and merges skipped by Git still block normal retirement.
+
+Suite delivery records each task's accepted SHA and the delivered integration SHA per
+repository in `task_integrations`. This record alone cannot establish a merge. Delivery
+also records each worktree's integration branch in `task_workspaces`. Retirement
 accepts that recorded branch while the suite worktree is still checked out on it, and reads
 its host or private mirror tip even when the host sees an unborn branch. Recovery refs retain
 the integration commits before the worktree is removed. Ordinary full and express tasks still
@@ -1586,7 +1594,8 @@ shield (full), bolt (express) or 🧪 (suite). Legacy `light` API inputs and sto
 
 The flow is **tasks accepted → suite on the merged batch → reopen failures or create fixes →
 suite again → PR**. The suite implementer creates an integration branch from current main
-in each repository's worktree and cherry-picks that repository's commits in order. Report
+in each repository's worktree and uses `git cherry-pick --ff` in batch order to preserve
+accepted SHAs whenever possible. Report
 conflicts that cannot be resolved trivially; version conflicts keep the batch numbers the
 captain supplies in the goal.
 Run every suite named by the repository's `AGENTS.md`. For partyline that means the capped

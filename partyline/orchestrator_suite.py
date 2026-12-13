@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 
 from fastapi import HTTPException
 
@@ -16,8 +17,8 @@ from .suite_batch import task_commits
 SUITE = (
     'Suite run: no reviewer. In each selected repository worktree, create an integration branch '
     'from current main (or the repository default branch; fetch it in this worktree first), '
-    'then cherry-pick that repository\'s resolved batch '
-    'commits in order. '
+    'then apply the resolved batch commits in order with git cherry-pick --ff '
+    'to preserve accepted SHAs whenever possible. '
     'Fetch and switch only in the assigned suite worktrees; never switch shared main checkouts. '
     'Report conflicts you cannot resolve trivially; for version-number conflicts keep the batch '
     'numbers the captain gives in the goal. Run every suite the repository has, following its '
@@ -55,8 +56,11 @@ def resolve_batch(db, root_id, repository, batch):
                 raise HTTPException(422, f'batch task {name} has no accepted SHA for this repository')
             sha = _commit(repository, selected[1]['sha'])
             source = row['conv_id']
-            resolved.extend({'sha': commit, 'task': source}
-                            for commit in task_commits(db, row, repository, sha))
+            commits = task_commits(db, row, repository, sha)
+            resolved.extend({'sha': commit, 'task': source} for commit in commits)
+            # A final merge commit is omitted from the picks. Pin its accepted SHA too.
+            if commits and commits[-1] != sha:
+                resolved[-1]['accepted_sha'] = sha
         else:
             if not re.fullmatch(r'[0-9a-f]{4,64}', name):
                 raise HTTPException(422, f'unknown batch task or commit SHA: {name}')
@@ -135,3 +139,16 @@ def record_integration(db, row, repositories=None):
     anchor(db, row['conv_id'])
     db._exec('UPDATE task_reviews SET sha=?,repositories=? WHERE conv_id=?',
              (entries[0]['sha'], json.dumps(entries), row['conv_id']))
+    # Use the frozen batch, never a possibly reopened task's current SHA.
+    # The final pick per task normally carries its accepted SHA.
+    for repo, entry in zip(row['suite_repositories'], entries, strict=True):
+        accepted = {pick['task']: pick.get('accepted_sha', pick['sha'])
+                    for pick in repo['batch'] if pick['task']}
+        for source, sha in accepted.items():
+            db._exec(
+                'INSERT INTO task_integrations(task_conv_id,repository,accepted_sha,integrated_sha,'
+                'suite_conv_id,recorded_at) VALUES(?,?,?,?,?,?) '
+                'ON CONFLICT(task_conv_id,repository) DO UPDATE SET accepted_sha=excluded.accepted_sha,'
+                'integrated_sha=excluded.integrated_sha,suite_conv_id=excluded.suite_conv_id,'
+                'recorded_at=excluded.recorded_at',
+                (source, entry['repository'], sha, entry['sha'], row['conv_id'], time.time()))

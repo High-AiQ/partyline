@@ -13,9 +13,9 @@ import os
 import subprocess
 
 from .line_worktree import WORKTREES_DIR, _git, rev
-from .nested_repositories import nested_repositories
+from .nested_repositories import git_clean, nested_repositories
 from .retirement_worktree import remove_directory
-from .task_workspaces import GUIDES, anchor, tip, workspaces
+from .task_workspaces import GUIDES, anchor, checkout, tip, workspaces
 
 
 def _descends(repo: str, older: str, newer: str) -> bool:
@@ -44,8 +44,9 @@ def remove_nested(db, conv_id: str, cwd: str) -> list[str]:
             from .retirement_orphan import remove_empty
             if remove_empty(item["repository"], path, item["branch"], conv_id):
                 continue
-            done = _git("status", "--porcelain", cwd=path)
-            if done.returncode or done.stdout.strip() or nested_repositories(path):
+            current = checkout(path, conv_id, item["branch"])
+            if (not (current.head or current.mirror) or not git_clean(path, current.mirror)
+                    or nested_repositories(path)):
                 kept.append(path)
                 continue
             remove_directory(path, item["repository"])

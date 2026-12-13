@@ -170,3 +170,15 @@ PROCESS_TRAIT_MIGRATIONS = [
         WHEN {_INVALID_TASK_PROCESS}
         BEGIN SELECT RAISE(ABORT, 'task attachment identity is server-owned'); END""",
 ]
+
+MIGRATIONS += [
+    """CREATE TABLE IF NOT EXISTS task_integrations(
+        task_conv_id TEXT NOT NULL,
+        repository TEXT NOT NULL,
+        accepted_sha TEXT NOT NULL,
+        integrated_sha TEXT NOT NULL,
+        suite_conv_id TEXT NOT NULL,
+        recorded_at REAL NOT NULL,
+        PRIMARY KEY(task_conv_id, repository)
+    )""",
+]

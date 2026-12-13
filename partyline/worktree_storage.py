@@ -137,7 +137,7 @@ class _BoundedWriter:
         return self.file.write(data)
 
 
-def save_snapshot(db, root: str, path: str, line_id: str | None = None) -> str:
+def save_snapshot(db, root: str, path: str, line_id: str | None = None, *, base="HEAD") -> str:
     """Preserve index, working diff, and non-ignored untracked files before removal.
 
     Restore at manifest HEAD: apply index.patch with --index, then worktree.patch,
@@ -149,14 +149,14 @@ def save_snapshot(db, root: str, path: str, line_id: str | None = None) -> str:
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix=".pending-", dir=directory) as pending:
         dest = Path(pending)
-        head = _git("rev-parse", "HEAD", cwd=path)
+        head = _git("rev-parse", "--verify", f"{base}^{{commit}}", cwd=path)
         conflicts = _git("ls-files", "--unmerged", cwd=path)
         if conflicts.returncode or conflicts.stdout:
             raise ValueError("cannot snapshot an unresolved merge")
         names = _git("ls-files", "--others", "--exclude-standard", "-z", cwd=path)
         if head.returncode or names.returncode:
             raise ValueError("cannot inspect snapshot state")
-        used = _patch(path, dest / "index.patch", ["--cached", "HEAD"], SNAPSHOT_CAP)
+        used = _patch(path, dest / "index.patch", ["--cached", head.stdout.strip()], SNAPSHOT_CAP)
         used += _patch(path, dest / "worktree.patch", [], SNAPSHOT_CAP - used)
         with (dest / "untracked.tar").open("wb") as output, tarfile.open(
             fileobj=_BoundedWriter(output, SNAPSHOT_CAP - used), mode="w",

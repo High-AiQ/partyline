@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from typing import NamedTuple
 
 from .checkout_health import fetch_upstream
 from .git_fence import mirror_branch_ref
@@ -153,6 +154,35 @@ def tip(workspace: dict, conv_id: str) -> str | None:
     return (mirror_branch_ref(workspace["path"], conv_id, workspace["branch"])
             or rev(workspace["repository"], "rev-parse", "--verify", "--quiet",
                    f"refs/heads/{workspace['branch']}"))
+
+
+class Checkout(NamedTuple):
+    branch: str | None
+    head: str | None
+    mirror: str | None
+
+
+def checkout(path: str, conv_id: str | None, assigned: str | None = None) -> Checkout:
+    """Resolve the actual HEAD even if a new branch exists only inside the fence."""
+    try:
+        result = _git("symbolic-ref", "-q", "HEAD", cwd=path)
+        if result.returncode not in (0, 1):
+            return Checkout(None, None, None)
+        branch = result.stdout.strip().removeprefix("refs/heads/") if not result.returncode else None
+        head = rev(path, "rev-parse", "--verify", "HEAD^{commit}")
+        # A detached checkout still has a real HEAD. Only a symbolic HEAD can
+        # legitimately resolve exclusively in the private mirror.
+        name = branch or (assigned if head else None)
+        mirror = mirror_branch_ref(path, conv_id, name) if conv_id and name else None
+        return Checkout(branch, head, mirror)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return Checkout(None, None, None)
+
+
+def workspace_mirrors(spaces: list[dict], conv_id: str) -> dict[str, str]:
+    """Only a registered worktree can supply a private baseline for its files."""
+    return {item["path"]: sha for item in spaces
+            if (sha := checkout(item["path"], conv_id, item["branch"]).mirror)}
 
 
 def moved(db, conv_id: str) -> list[tuple[str, str]]:

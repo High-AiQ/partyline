@@ -59,30 +59,28 @@ def cleanup(db, root: str, path: str, merged: bool, *, force: bool = False) -> t
                 record_kept(db, root, path, ignored)
                 reclaim_ignored(path)
                 return False, ignored
-            status = _git("status", "--porcelain", cwd=path)
-            if status.returncode:
-                reason = "cannot inspect Git state"
-            elif status.stdout.strip() and not force:
-                save_snapshot(db, root, path, owner["id"] if owner else None)
-            if reason is None:
-                from .storage_git import recover, state
-                before = recover(root, path, owner["id"] if owner else None, merged=merged)
-                if force and not merged:
-                    _preserve_head(root, path)
-                record_kept(db, root, path, None)
-                with db._runtime_serialized():
-                    if protection := in_use(db, path, dict(owner) if owner else None):
-                        return False, protection
-                    if before != state(root, path, owner["id"] if owner else None):
-                        return False, "worktree changed after recovery; retained"
-                    if ignored := ignored_reason(path):
-                        return False, ignored
-                    remove_directory(path, root)
-                try:
-                    _git("worktree", "remove", "--force", "--force", path, cwd=root)
-                except (OSError, subprocess.SubprocessError):
-                    pass  # Never report failure after successful removal.
-                return not os.path.isdir(path), None
+            from .storage_git import recover, state
+            ident = owner["id"] if owner else None
+            before = state(root, path, ident)
+            if before["files"] and not force:
+                save_snapshot(db, root, path, ident, base=before["mirror_tip"] or before["head"])
+            recover(root, path, ident, merged=merged, before=before)
+            if force and not merged:
+                _preserve_head(root, path)
+            record_kept(db, root, path, None)
+            with db._runtime_serialized():
+                if protection := in_use(db, path, dict(owner) if owner else None):
+                    return False, protection
+                if before != state(root, path, ident):
+                    return False, "worktree changed after recovery; retained"
+                if ignored := ignored_reason(path):
+                    return False, ignored
+                remove_directory(path, root)
+            try:
+                _git("worktree", "remove", "--force", "--force", path, cwd=root)
+            except (OSError, subprocess.SubprocessError):
+                pass  # Never report failure after successful removal.
+            return not os.path.isdir(path), None
     except (OSError, ValueError, subprocess.SubprocessError, HTTPException) as exc:
         reason = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
     try:
