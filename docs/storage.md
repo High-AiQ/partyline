@@ -57,6 +57,17 @@ Fence mirrors are keyed by **line ID** (`sessions/fence/<line>/git-<repository h
 For purged lines and orphans, cleanup inspects all loose and packed refs and anchors
 any unpublished tips in recovery refs in the real owning repository before
 removing the mirror. Missing owners or failed recovery retain it with a reason.
+A mirror is kept while its line is unarchived. Archiving or retiring a line reclaims its mirror
+(after the worktree step, anchoring first) once none of its attachments is live or restart-planned;
+an archived line restored while its mirror is being preserved keeps it; a worktree still on disk loses nothing, because every mirror tip is anchored in a recovery ref.
+Older folders keyed by **attachment ID** are dead once that attachment is neither live nor
+planned, whatever its line does. Retained open-line mirrors are judged from database rows alone,
+with no Git subprocess each.
+Before a mirror is deleted, any private `lfs/objects` it holds (from before Git LFS storage was
+shared) is copied into the repository's `.git/lfs/objects`: only blobs missing there, never
+following links, checksum-verified, and after a free-space check. An existing entry only counts as a duplicate
+when it is a regular unlinked file whose digest matches; a corrupt file, directory, link or linked parent
+retains the mirror.
 
 **Deleting a line is permanent. The delete dialog calls
 `DELETE /api/conversations/{id}/erase` (`?include_children=true` for the whole subtree, deepest

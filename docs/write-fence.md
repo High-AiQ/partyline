@@ -517,6 +517,22 @@ need:
 - `objects/` is shared and writable — content-addressed and immutable
   once written, and the commit a line hands its captain must exist in the
   real object store or the accept fast-forward cannot find it.
+- `lfs/` (Git LFS object storage, only when the repository uses LFS: an
+  existing `.git/lfs`, a `filter "lfs"` config section, or `filter=lfs` in the
+  worktree's `.gitattributes`) is shared and writable as **one** bind mount
+  (`partyline/git_fence_lfs.py`). git-lfs stages output in `lfs/tmp` and
+  `rename()`s it into `lfs/objects`, which Linux refuses (`EXDEV`) across two
+  bind mounts, so the directory is never split. Without it every line copied
+  the whole object store into its private mirror and hid unpushed LFS objects
+  from the person's checkout and from review worktrees. `lfs/` holds only
+  objects, staging and caches — no config, hooks or refs. A symbolic or
+  non-directory `.git/lfs` is never followed, and plain repositories never
+  get a `.git/lfs`. Mirrors made before this change keep a private store whose objects
+  are copied into the real one (digest-checked, never over an existing entry)
+  at the next launch and before any review or task-review checkout is made (the private copy stays
+  until cleanup, as an older process may still use it); if one cannot be
+  merged safely the line keeps its private store, and storage cleanup retries
+  before deleting the mirror (`docs/storage.md`).
 - `refs/`, `logs/`, and `packed-refs` are a **copy-on-write mirror** under
   `~/.partyline/sessions/fence/<line>/`, mounted over the real paths. The
   line reads fresh sibling refs and commits to its own branch freely;
@@ -537,7 +553,7 @@ create root-level transient files such as `ORIG_HEAD`, `FETCH_HEAD`, and
 On Darwin there are no mounts, so the private overlays cannot exist and
 the guarantee is weaker by construction (`git_fence.darwin_write_paths`):
 the profile allows file-write under the common `.git` root for transient
-root files and shared `objects/`, `refs/`, `logs/`, and `packed-refs`.
+root files and shared `objects/`, `lfs/`, `refs/`, `logs/`, and `packed-refs`.
 More-specific denies keep `config`, `hooks`, `description`, `HEAD`, `info`,
 `branches`, and sibling `.git/worktrees/` metadata protected; this line's
 own metadata is allowed back. **Sibling refs and common transient Git

@@ -12,6 +12,7 @@ from . import storage_kept, storage_decisions
 from .storage_mirror import MirrorUnreadable, repository_view
 from .storage_recovery_space import require_space
 from .storage_fence_inventory import folders, mirrors, retention, summarize
+from .storage_lfs_rescue import rescue
 
 
 def owners(db, line=None):
@@ -44,7 +45,10 @@ def preserve(mirror, root, common):
     if mirror.is_symlink():
         return 'symbolic mirror retained'
     with repository_view(mirror, common) as view:
-        return preserve_view(mirror, view, root, common)
+        if reason := preserve_view(mirror, view, root, common):
+            return reason
+    rescue(str(mirror), common)  # a pre-share private LFS store may hold unpushed objects
+    return None
 
 
 def mirror_refs(view):
@@ -89,7 +93,7 @@ def preserve_view(mirror, view, root, common):
 def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None, discard=False):
     repositories = None
     for folder in folders(db, line):
-        reason = retention(db, folder, line)
+        reason = retention(db, folder, line, purging=discard)
         entries = mirrors(folder, lambda path, error: kept(report, path, error))
         if reason:
             summarize(report['retained_mirrors'], db, folder, reason, len(entries))
@@ -104,7 +108,7 @@ def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None, di
                 repositories = owners(db, line)
 
             def clean(mirror=mirror, folder=folder, repositories=repositories):
-                if reason := retention(db, folder, line):
+                if reason := retention(db, folder, line, purging=discard):
                     return reason
                 if mirror.name not in repositories and not discard:
                     reason = 'owning repository is unavailable; mirror refs retained'
@@ -126,7 +130,7 @@ def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None, di
                     storage_kept.remember(db, mirror, reason, suppress_retry=suppress)
                     return reason
                 with db._runtime_serialized():
-                    if reason := retention(db, folder, line):
+                    if reason := retention(db, folder, line, purging=discard):
                         return reason
                     remove_path(mirror)
                     storage_kept.forget(db, mirror)

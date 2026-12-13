@@ -18,7 +18,7 @@ from .review_scope import (
     ReviewError, accepted_repositories, branch_candidates, describe, on_line_branch,
     resolve_repository)
 from .nested_repositories import keep_reason
-from .review_worktrees import _SHA, _registered
+from .review_worktrees import _SHA, _adopt_private_lfs, _registered
 from .review_dependencies import provision, sources_for
 
 
@@ -76,6 +76,7 @@ def resolve_commit(db, conv_id: str, repository: str, sha: str) -> tuple[str, st
 
 def _move(db, conv_id: str, root: str, full: str) -> dict:
     path = task_review_path(root, conv_id)
+    _adopt_private_lfs(root, conv_id)  # before either branch smudges LFS files
     if os.path.isdir(path) and not _registered(root, path):
         if (kept := keep_reason(path)):
             raise ReviewError(409, kept)
