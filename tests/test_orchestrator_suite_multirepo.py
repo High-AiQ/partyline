@@ -95,6 +95,7 @@ class MultiRepositorySuiteTest(TaskFixture):
             self.assertIn(repo['path'], row['goal'])
             self.assertIn(repo['path'], task_pack(self.db, self.conv_id, 'implementer'))
         self.assertIn('one combined end-to-end run', task_pack(self.db, self.conv_id, 'implementer'))
+        self.assertIn('git cherry-pick --ff', task_pack(self.db, self.conv_id, 'implementer'))
         self.assertEqual(TaskReview.model_validate(row).suite_repositories[1].path,
                          row['suite_repositories'][1]['path'])
         again = Db(self.db.path)
@@ -136,6 +137,15 @@ class MultiRepositorySuiteTest(TaskFixture):
         done = await deliver(self.runtime, self.worker, self.conv_id,
                              DeliverIn(what='Rerun PASS', where='integration/combined'))
         self.assertEqual(len(done['repositories']), 2)
+        delivered = {item['repository']: item['sha'] for item in tips}
+        expected = {(source['conv_id'], item['repository'], item['sha'],
+                     delivered[item['repository']], self.conv_id)
+                    for source in self.sources for item in source['repositories']}
+        again = Db(self.db.path)
+        self.addCleanup(again.close)
+        mappings = again._exec('SELECT task_conv_id, repository, accepted_sha, integrated_sha, '
+                               'suite_conv_id FROM task_integrations').fetchall()
+        self.assertEqual({tuple(mapping) for mapping in mappings}, expected)
         register_accept_route(self.app, self.runtime)
         self.actor = self.captain
         response = self.client.post(f'/api/conversations/{self.conv_id}/accept', json={'sha': done['sha']})
@@ -169,6 +179,7 @@ class MultiRepositorySuiteTest(TaskFixture):
             'what': 'PASS', 'where': 'integration', 'repositories': [tips[0], wrong]})
         self.assertEqual(response.status_code, 409, response.text)
         self.assertEqual(self.row()['status'], 'implementing')
+        self.assertIsNone(self.db._exec('SELECT * FROM task_integrations').fetchone())
 
     async def test_reopen_updates_one_batch_and_preserves_other_repository(self):
         row = await self.suite()

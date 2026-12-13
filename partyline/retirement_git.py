@@ -10,11 +10,11 @@ import tempfile
 from fastapi import HTTPException
 
 from .git_fence import mirror_branch_ref
-from .line_worktree import _git
+from .line_worktree import _git, line_cwd
 from .retirement_nested import file_kind, nested_evidence
 from .retirement_errors import git_reason, operation_reason, safe_text
 from .retirement_worktree import check_line
-from .worktree_lifecycle import _base_ref, _default_branch
+from .worktree_lifecycle import _base_ref, _default_branch, _in_history
 from .worktree_paths import branch_name, managed_root
 
 MAX_FILES = 2000
@@ -162,6 +162,8 @@ def inspect_git(db, conv):
             branch_tips[name] = result.stdout.strip()
         tip = mirror_branch_ref(cwd, conv["id"], name)
         if tip:
+            if git(cwd, "rev-parse", "--verify", "--end-of-options", f"{tip}^{{commit}}").strip() != tip:
+                raise HTTPException(409, "cannot verify retirement mirror commit")
             mirror_tips[name] = tip
     host_tip = branch_tips.get(branch)
     mirror_tip = mirror_tips.get(branch)
@@ -172,12 +174,14 @@ def inspect_git(db, conv):
                                            *mirror_tips.values()) if t))
     if not head and not tips:
         raise HTTPException(409, "cannot inspect retirement Git state")
-    parent = db.get_conversation(conv.get("parent_id")) or {}
-    bases = [b for b in (_base_ref(parent.get("cwd")), _default_branch(root)) if b]
-    commits = git(cwd, "log", "--format=%H %s", "-101", *tips, "--not", *bases).splitlines()
-    diff_base = head or tips[0]
-    tracked = set(_paths(cwd, "diff", "--name-only", "-z", diff_base))
-    tracked.update(_paths(cwd, "diff", "--cached", "--name-only", "-z", diff_base))
+    parent = line_cwd(db, conv["parent_id"]) if conv.get("parent_id") else None
+    bases = [b for b in (_base_ref(parent), _default_branch(root)) if b]
+    pending = [t for t in tips if not _in_history(cwd, t, bases, reconcile=True)]
+    commits = (git(cwd, "log", "--format=%H %s", "-101", *pending, "--not", *bases).splitlines()
+               if pending else [])
+    diff_base = mirror_tip or head or tips[0]
+    tracked = set(_paths(cwd, "diff", "--name-only", "-z", diff_base, "--"))
+    tracked.update(_paths(cwd, "diff", "--cached", "--name-only", "-z", diff_base, "--"))
     untracked = _paths(cwd, "ls-files", "--others", "--exclude-standard", "-z")
     ignored = _paths(cwd, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
     modes = tracked_modes(cwd)

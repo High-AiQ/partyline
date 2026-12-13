@@ -178,8 +178,10 @@ periods plus include-sublines, and disappears when the selected scope has no com
 per-response browser tables were removed to keep management uncluttered; their collection and REST read APIs remain
 for agents. `lib/computer-usage-api.ts` owns the Zod response contract and local-day period calculation.
 
-Orchestrator controls live in `CaptainStyleSection` (root-line management only)
-and `TaskHistorySetting` (beside the resource budget). Line responses carry derived
+Orchestrator controls live in `CaptainStyleSection` (root-line management only): people set
+captain editing mode, default review and verification policy, minimum floors, and whether new
+tests are required by default. Raising a floor automatically raises its default. `TaskHistorySetting`
+is beside the resource budget. Line responses carry derived
 task status, round and participant names, shared by `TaskStatusChip` and
 `TaskLineHeader`. The header reads the refreshed rail entry so a task verdict
 updates it through `conversations_changed`, including after reconnect; it needs

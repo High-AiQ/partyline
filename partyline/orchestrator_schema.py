@@ -138,6 +138,19 @@ MIGRATIONS += [
     "new TEXT NOT NULL, created_at REAL NOT NULL)",
 ]
 
+# Effective captain policy lives on the root; each task snapshots the verification
+# choices that were in force when it was created.
+MIGRATIONS += [
+    "ALTER TABLE conversations ADD COLUMN captain_can_implement INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE conversations ADD COLUMN default_verification_scope TEXT NOT NULL "
+    "DEFAULT 'full_integration'",
+    "ALTER TABLE conversations ADD COLUMN min_verification_scope TEXT NOT NULL DEFAULT 'affected_checks'",
+    "ALTER TABLE conversations ADD COLUMN min_review_policy TEXT NOT NULL DEFAULT 'none'",
+    "ALTER TABLE conversations ADD COLUMN require_new_tests INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE task_reviews ADD COLUMN verification_scope TEXT NOT NULL DEFAULT 'affected_checks'",
+    "ALTER TABLE task_reviews ADD COLUMN require_new_tests INTEGER NOT NULL DEFAULT 0",
+]
+
 _EMITTER = "(NEW.adapter='raw' OR COALESCE(json_extract(NEW.process_traits, '$.emitter'), 0)=1)"
 _INVALID_TASK_PROCESS = f"""EXISTS(SELECT 1 FROM task_reviews t WHERE t.conv_id=NEW.conv_id
     AND (NEW.is_lead!=0 OR NEW.is_successor!=0
@@ -156,4 +169,16 @@ PROCESS_TRAIT_MIGRATIONS = [
         BEFORE UPDATE OF conv_id,id,is_lead,is_successor,adapter,process_traits ON attachments
         WHEN {_INVALID_TASK_PROCESS}
         BEGIN SELECT RAISE(ABORT, 'task attachment identity is server-owned'); END""",
+]
+
+MIGRATIONS += [
+    """CREATE TABLE IF NOT EXISTS task_integrations(
+        task_conv_id TEXT NOT NULL,
+        repository TEXT NOT NULL,
+        accepted_sha TEXT NOT NULL,
+        integrated_sha TEXT NOT NULL,
+        suite_conv_id TEXT NOT NULL,
+        recorded_at REAL NOT NULL,
+        PRIMARY KEY(task_conv_id, repository)
+    )""",
 ]

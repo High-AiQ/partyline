@@ -33,6 +33,11 @@ class ContractTest(unittest.TestCase):
             {
                 "captain_mode": "orchestrator",
                 "default_review_policy": "captain",
+                "captain_can_implement": False,
+                "default_verification_scope": "full_integration",
+                "min_verification_scope": "affected_checks",
+                "min_review_policy": "none",
+                "require_new_tests": False,
                 "task_status": None,
                 "task_round": None,
                 "task_mode": None,

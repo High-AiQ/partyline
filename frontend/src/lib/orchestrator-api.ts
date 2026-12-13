@@ -6,6 +6,11 @@ import { ConversationSchema } from "./conversation-contracts";
 export const CaptainStyleSchema = z.object({
   captain_mode: z.literal("orchestrator"),
   default_review_policy: z.string().min(1),
+  captain_can_implement: z.boolean(),
+  default_verification_scope: z.enum(["visual_manual", "affected_checks", "full_integration"]),
+  min_verification_scope: z.enum(["visual_manual", "affected_checks", "full_integration"]),
+  min_review_policy: z.string().min(1),
+  require_new_tests: z.boolean(),
 });
 export type CaptainStyle = z.infer<typeof CaptainStyleSchema>;
 export const TaskHistorySettingSchema = z.object({ enabled: z.boolean() });

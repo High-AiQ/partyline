@@ -12,7 +12,7 @@ from partyline.auth_guard import Principal
 from partyline.hierarchy import create_child_conversation
 from partyline.machine_scope import allows, capability_state
 from partyline.orchestrator_contracts import ReviewRequestIn, TaskIn, VerdictIn
-from partyline.orchestrator_notices import report, peer
+from partyline.orchestrator_notices import compact_wake, report, peer
 from partyline.orchestrator_contracts import BlockedIn
 from partyline.orchestrator_stall import blocked
 from partyline.orchestrator_service import create_task, request_review, review_verdict
@@ -174,7 +174,9 @@ class WorkflowTest(TaskFixture):
                  if message.get('audience_attachment_id') == 'captain'
                  and 'needs attention: report' in message['body']]
         self.assertEqual(wakes, [
-            f"@captain {reports.report_pointer(record['id'], 'root')}"])
+            f"@captain {compact_wake(self.db, row, record)}"])
+        self.assertIn('blocked', wakes[0])
+        self.assertIn('need creds', wakes[0])
         self.assertIn(f"GET /api/conversations/root/reports/{record['id']}", wakes[0])
         self.assertEqual(record['child_conv_id'], self.conv_id)
 

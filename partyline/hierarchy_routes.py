@@ -15,7 +15,6 @@ from .contracts import (
     ConversationResponse,
     ConversationsChangedEvent,
 )
-from .orchestrator_store import write_captain_style
 from .mention_relay import live_manager, post_private, ring_workers
 from .message_routing import post_identified
 from .hierarchy import (
@@ -105,14 +104,19 @@ def hierarchy_router(runtime) -> APIRouter:
         require_captain_assignment(db, conv_id, body.attachment_id, before, person=principal.kind == "user")
         prior = db.get_conversation(conv_id)
         restyled = False
-        if body.captain_mode is not None:
+        style_fields = ('captain_mode', 'default_review_policy', 'captain_can_implement',
+                        'default_verification_scope', 'min_verification_scope',
+                        'min_review_policy', 'require_new_tests')
+        if any(getattr(body, key) is not None for key in style_fields):
             # Before the captain is marked lead and briefed, so its first pack matches.
-            write_captain_style(db, principal, conv_id, body.captain_mode,
-                                body.default_review_policy or prior["default_review_policy"])
-            restyled = (body.captain_mode, body.default_review_policy or prior["default_review_policy"]) != (
-                prior["captain_mode"], prior["default_review_policy"])
+            from .hierarchy_style import apply_appointment_style
+            apply_appointment_style(db, principal, conv_id, body, prior)
+            updated = db.get_conversation(conv_id)
+            restyled = any(updated.get(key) != prior.get(key) for key in (
+                'captain_mode', 'default_review_policy', 'captain_can_implement',
+                'default_verification_scope', 'min_verification_scope',
+                'min_review_policy', 'require_new_tests'))
             if restyled:
-                updated = db.get_conversation(conv_id)
                 await runtime.broadcast(conv_id, ConversationEvent(conversation=updated))
                 await runtime.broadcast_all(ConversationsChangedEvent())
         if not restyled and (before["id"] if before else None) == body.attachment_id:
@@ -121,8 +125,8 @@ def hierarchy_router(runtime) -> APIRouter:
             set_lead(db, conv_id, body.attachment_id)
         except HierarchyError as exc:
             if restyled:
-                db._exec("UPDATE conversations SET captain_mode=?,default_review_policy=? WHERE id=?",
-                         (prior["captain_mode"], prior["default_review_policy"], conv_id))
+                from .hierarchy_style import restore_appointment_style
+                restore_appointment_style(db, conv_id, prior)
             raise _http(exc) from exc
         await broadcast_captain(runtime, conv_id)
         att = db.get_attachment(body.attachment_id) if body.attachment_id else None

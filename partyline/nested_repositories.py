@@ -12,13 +12,32 @@ import logging
 import os
 import subprocess
 
+from .line_worktree import _git, rev
+
 logger = logging.getLogger(__name__)
 
 SKIP = frozenset({"node_modules"})
 MAX_DEPTH = 8
 
 
-def clean_worktree(directory: str) -> bool:
+def git_clean(directory: str, mirror: str | None = None) -> bool:
+    """A shared index can be ahead of host HEAD. Check it and the files separately."""
+    try:
+        if mirror:
+            if rev(directory, "rev-parse", "--verify", "--end-of-options", f"{mirror}^{{commit}}") != mirror:
+                return False
+            for args in (("diff", "--quiet"), ("diff", "--cached", "--quiet")):
+                if _git(*args, mirror, "--", cwd=directory).returncode:
+                    return False
+            done = _git("ls-files", "--others", "--exclude-standard", "-z", cwd=directory)
+        else:
+            done = _git("status", "--porcelain", "--untracked-files=all", cwd=directory)
+        return done.returncode == 0 and not done.stdout
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return False
+
+
+def clean_worktree(directory: str, mirror: str | None = None) -> bool:
     """A git worktree of another clone (its `.git` file points back at it) with nothing uncommitted."""
     link = os.path.join(directory, ".git")
     try:
@@ -32,15 +51,13 @@ def clean_worktree(directory: str) -> bool:
         registered = os.path.basename(os.path.dirname(gitdir)) == "worktrees"
         if not registered or os.path.realpath(back) != os.path.realpath(link):
             return False
-        done = subprocess.run(["git", "status", "--porcelain"], cwd=directory, capture_output=True,
-                              text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError, UnicodeError):
+    except (OSError, UnicodeError):
         return False
-    return done.returncode == 0 and not done.stdout.strip()
+    return git_clean(directory, mirror)
 
 
 def nested_repositories(path: str, max_depth: int = MAX_DEPTH, skip: frozenset = SKIP,
-                        lenient: bool = False) -> list[str]:
+                        lenient: bool = False, mirrors: dict[str, str] | None = None) -> list[str]:
     """Every directory under ``path`` holding a ``.git`` (directory or file), relative.
 
     ``lenient`` leaves out a clean, registered worktree of a clone: its commits live in that
@@ -52,7 +69,7 @@ def nested_repositories(path: str, max_depth: int = MAX_DEPTH, skip: frozenset =
 
     def walk(directory: str, depth: int) -> None:
         if directory != path and os.path.lexists(os.path.join(directory, ".git")):
-            if not (lenient and clean_worktree(directory)):
+            if not (lenient and clean_worktree(directory, (mirrors or {}).get(directory))):
                 found.append(os.path.relpath(directory, path))
             return
         try:
@@ -68,11 +85,12 @@ def nested_repositories(path: str, max_depth: int = MAX_DEPTH, skip: frozenset =
     return sorted(found)
 
 
-def keep_reason(path: str, lenient: bool = False) -> str | None:
+def keep_reason(path: str, lenient: bool = False,
+                mirrors: dict[str, str] | None = None) -> str | None:
     """``kept <path>: contains repositories …`` when ``path`` must not be deleted, else None."""
     if not os.path.isdir(path):
         return None
-    nested = nested_repositories(path, lenient=lenient)
+    nested = nested_repositories(path, lenient=lenient, mirrors=mirrors)
     if not nested:
         return None
     reason = f"kept {path}: contains repositories {', '.join(nested)}"

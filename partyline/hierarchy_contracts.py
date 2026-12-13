@@ -18,6 +18,13 @@ class LeadIn(BaseModel):
     # The style chosen in the same dialog, applied before the captain is briefed.
     captain_mode: Literal["orchestrator"] | None = None
     default_review_policy: str | None = Field(default=None, min_length=1, max_length=120)
+    captain_can_implement: bool | None = None
+    default_verification_scope: Literal[
+        "visual_manual", "affected_checks", "full_integration"] | None = None
+    min_verification_scope: Literal[
+        "visual_manual", "affected_checks", "full_integration"] | None = None
+    min_review_policy: str | None = Field(default=None, min_length=1, max_length=120)
+    require_new_tests: bool | None = None
 
 
 class ChildIn(BaseModel):

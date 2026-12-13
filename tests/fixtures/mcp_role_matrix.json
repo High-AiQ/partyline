@@ -526,6 +526,7 @@
    "notes",
    "offer_handover",
    "post_message",
+   "promote_task",
    "process_overview",
    "react",
    "read_messages",

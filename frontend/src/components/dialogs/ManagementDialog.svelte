@@ -9,6 +9,7 @@
   import { room } from "../../state/room.svelte";
   import { isEmitter } from "../../lib/preset-traits";
   import { isLive } from "../../lib/attachments";
+  import type { CaptainStyle } from "../../lib/orchestrator-api";
 
   interface Props {
     conversation: Conversation;
@@ -20,6 +21,7 @@
   let captainId = $state("");
   let appointedId = $state("");
   let review = $state("captain");
+  let draftStyle = $state<CaptainStyle | null>(null);
   let appointing = $state(false);
   let loading = $state(true);
   let saving = $state(false);
@@ -33,6 +35,18 @@
   const parentName = $derived(
     room.conversations.find((line) => line.id === parentId)?.name ?? "the parent line",
   );
+
+  function storedStyle(line: Conversation): CaptainStyle {
+    return {
+      captain_mode: "orchestrator",
+      default_review_policy: review,
+      captain_can_implement: line.captain_can_implement ?? false,
+      default_verification_scope: line.default_verification_scope ?? "full_integration",
+      min_verification_scope: line.min_verification_scope ?? "affected_checks",
+      min_review_policy: line.min_review_policy ?? "none",
+      require_new_tests: line.require_new_tests ?? false,
+    };
+  }
 
   $effect(() => {
     let cancelled = false;
@@ -71,10 +85,7 @@
     saved = "";
     try {
       // The style on screen travels with the appointment, so the captain's first brief matches it.
-      const style =
-        managed && !managed.parent_id
-          ? { captain_mode: "orchestrator" as const, default_review_policy: review }
-          : undefined;
+      const style = managed && !managed.parent_id ? (draftStyle ?? storedStyle(managed)) : undefined;
       const lead = await hierarchyApi.appoint(conversation.id, captainId || null, style);
       captainId = lead.attachment_id ?? "";
       appointedId = captainId;
@@ -91,6 +102,7 @@
   async function updateStyle(updated: Conversation): Promise<void> {
     managed = updated;
     review = updated.default_review_policy ?? "captain";
+    draftStyle = storedStyle(updated);
     if (room.conversation?.id === updated.id) room.conversation = updated;
     await room.loadConversations();
   }
@@ -122,8 +134,11 @@
       <CaptainStyleSection
         conversation={managed}
         bind:review
-        showSave={Boolean(appointedId)}
+        showSave={true}
         onupdate={updateStyle}
+        onpolicychange={(style: CaptainStyle) => {
+          draftStyle = style;
+        }}
       />
     {/if}
     {#if managed?.task_status}

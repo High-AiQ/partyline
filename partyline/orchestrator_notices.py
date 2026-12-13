@@ -1,12 +1,76 @@
 """Durable task reports, with deduplicated and retryable notification delivery."""
 
 import asyncio
+import re
 import time
 
 from . import reports
 from .mention_relay import LIVE, live_manager, post_private
-from .orchestrator_sha_check import clip, report_text
+from .orchestrator_sha_check import WARNING, UNVERIFIED, clip, lead, sides, status, report_text
 from .orchestrator_store import attachment_task, task
+
+# One line the root captain reads whole: the report's own head, both ends of its
+# text, and the lookups that expand it. Past this a wake costs more than the fetch.
+WAKE_LIMIT = 650
+_TASK = re.compile(r"^Task \S+[,:]\s*")
+
+
+def _one_line(text: str) -> str:
+    """Worker text flattened: a wake is one line, and the resume filters
+    (``resolved_notices``) recognise only a one-line wake."""
+    flat = re.sub(r"\s+", " ", re.sub(r"\s*\n\s*", "; ", text or "")).strip("; ")
+    return re.sub(r"^(?:—[; ]*)+", "", flat)
+
+
+def _summary_head(row) -> list[str]:
+    """Compact header fields for a wake: state, optional hold, round (>0), exact SHA(s)."""
+    state, mode = status(row), row.get("mode")
+    items = [f"{mode} {state}" if mode in ("express", "suite") else state]
+    if row.get("review_hold_sha") and row["status"] != "blocked" and mode not in ("express", "suite"):
+        items.append(f"review held: captain changes after {row['review_hold_sha'][:7]}")
+    if row.get("round"):
+        items.append(f"round {row['round']}")
+    repos = [item for item in (row.get("repositories") or []) if item.get("sha")]
+    if len(repos) > 1:
+        items.extend(f"{item['repository']} {item['sha']}" for item in repos)
+    elif row.get("sha"):
+        items.append(f"SHA {row['sha']}")
+    return items
+
+
+def compact_wake(db, row, record) -> str:
+    """The line that wakes the root captain for ``record``: the report, squeezed, then its lookups.
+
+    A bare pointer cost the captain a turn and a tool call before it could read
+    a status, a SHA or a blocker. Nothing here is inferred from prose: a
+    report's own head is recognised only by exact match with what
+    ``report_text`` writes for the row, and whatever does not match is shown as
+    stored. The ``needs attention: report <id>`` opening stays, because the
+    resume filters key an acknowledged wake on it.
+    """
+    body = str(record.get("body") or "")
+    name = _one_line((db.get_conversation(row["conv_id"]) or {}).get("name") or row["conv_id"])
+    tag = f" {row['tag']}" if row.get("tag") else ""
+    ident = f"«{clip(name, max(20, 76 - len(tag)))}»{tag}"
+    opening = f"Task {row['conv_id']}: " + "; ".join(lead(row))
+    shown = _summary_head(row)
+    if body.startswith(opening):
+        detail = body[len(opening):]
+    else:
+        detail = _TASK.sub("", body, count=1)
+        if row.get("round"):
+            detail = re.sub(rf"^round {row['round']}:\s*", "", detail, count=1)
+    warned = WARNING.search(detail)
+    if warned:
+        shown.append("⚠ unverified SHAs: " + warned.group(0)[len(UNVERIFIED):])
+        detail = detail.replace(warned.group(0), "", 1)
+    head = f"needs attention: report {record['id']} — {ident}: " + "; ".join(shown)
+    tail = f"; full report: {reports.report_lookup(record['id'], row['root_id'])}"
+    room = WAKE_LIMIT - len(head) - len(tail) - 2
+    if room < 24:  # the head alone overflowed (a long name, many repositories): it gives way too
+        return clip(head, max(0, WAKE_LIMIT - len(tail))) + tail
+    detail = _one_line(detail)
+    return head + (f"; {sides(detail, room)}" if detail else "") + tail
 
 
 async def tell(runtime, ident, text, source=None):
@@ -75,7 +139,7 @@ async def wake_root(runtime, row, record, wake):
         if captain is None:
             reports.release_wake_claim(db, record['id'], claim)
             return
-        await tell(runtime, captain['id'], reports.report_pointer(record['id'], row['root_id']))
+        await tell(runtime, captain['id'], compact_wake(db, row, record))
     except Exception:
         reports.release_wake_claim(db, record['id'], claim)
         raise
@@ -84,6 +148,7 @@ async def wake_root(runtime, row, record, wake):
 
 async def notify_root(runtime, row, text):
     """One notified report that is not the task's terminal one, so it holds no report_id."""
+    row = task(runtime.db, row['conv_id']) or row
     body = clip(f"Task {row['conv_id']}: {text}", reports.MAX_BODY)
     record, wake = reports.add(runtime.db, row['root_id'], row['conv_id'], 'task server',
                                body, notify=True)

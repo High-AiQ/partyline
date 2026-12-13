@@ -8,7 +8,8 @@ from .machine_scope import deny_unless
 from .orchestrator_contracts import (
     BlockedIn, EnvGapIn, CaptainStyleIn, DeliverIn, MessageTaskIn, NudgeReviewerIn, ReopenIn, ResumeIn,
     ReviewRequestIn, ShareRefIn,
-    ReviewHoldIn, ShareRefOut, SuiteReopenIn, TaskIn, TaskReview, TaskStatus, VerdictIn, WaitingIn)
+    ReviewHoldIn, ShareRefOut, SuiteReopenIn, TaskIn, TaskReview, TaskStatus, VerdictIn, WaitingIn,
+    PromoteIn)
 from .orchestrator_handles import message_task, review_hold, task_line
 from .orchestrator_stall import blocked, resume_work
 from .orchestrator_wait import waiting as declare_wait
@@ -29,8 +30,20 @@ def orchestrator_router(runtime):
     async def captain_style(request: Request, conv_id: str, body: CaptainStyleIn):
         actor = request_principal(request)
         deny_unless(db, actor, conv_id, 'read')
-        conv = write_captain_style(db, actor, conv_id, body.captain_mode, body.default_review_policy)
+        previous = db.get_conversation(conv_id)
+        conv = write_captain_style(db, actor, conv_id, body)
         await runtime.broadcast(conv_id, ConversationEvent(conversation=conv))
+        changed = any(previous.get(key) != conv.get(key) for key in (
+            'captain_can_implement', 'default_review_policy', 'default_verification_scope',
+            'min_verification_scope', 'min_review_policy', 'require_new_tests'))
+        if changed:
+            from .hierarchy import lead_attachment
+            from .orchestrator_notices import tell
+            from .orchestrator_captain_pack import orchestrator_pack_for
+            captain = lead_attachment(db, conv_id)
+            if captain:
+                await tell(runtime, captain['id'], 'Captain policy changed. Updated active pack follows:\n\n'
+                           + orchestrator_pack_for(conv))
         await runtime.broadcast_all(ConversationsChangedEvent())
         return conv
 
@@ -61,6 +74,11 @@ def orchestrator_router(runtime):
     @router.post('/api/conversations/{conv_id}/request-review', response_model=TaskStatus)
     async def review(request: Request, conv_id: str, body: ReviewRequestIn):
         return await request_review(runtime, request_principal(request), conv_id, body)
+
+    @router.post('/api/conversations/{conv_id}/task/promote', response_model=TaskStatus)
+    async def promote(request: Request, conv_id: str, body: PromoteIn):
+        from .orchestrator_promote import promote_task
+        return await promote_task(runtime, request_principal(request), conv_id, body)
 
     @router.post('/api/conversations/{conv_id}/deliver', response_model=TaskStatus)
     async def deliver(request: Request, conv_id: str, body: DeliverIn):

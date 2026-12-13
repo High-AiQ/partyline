@@ -136,6 +136,11 @@ def flagged(db, row) -> list[str]:
 
 ELLIPSIS = ' …'
 TRUNCATED = ' …[truncated; full text via tasks]'
+CUT = ' …[cut]… '
+UNVERIFIED = '⚠ unverified SHAs (not a commit in this task\'s worktrees or their clones): '
+# The warning line a report adds for SHAs no worktree holds. The server writes it, on one
+# line, so a wake can lift it out of a report whole, wherever worker text put the rest.
+WARNING = re.compile(re.escape(UNVERIFIED) + r'[^\n]+')
 
 
 def clip(text: str, budget: int, mark: str = ELLIPSIS) -> str:
@@ -156,6 +161,57 @@ def clip(text: str, budget: int, mark: str = ELLIPSIS) -> str:
     return cut.rstrip() + mark
 
 
+def sides(text: str, budget: int) -> str:
+    """The start and the end of *text* within *budget*, the gap between them marked.
+
+    A report keeps different things at its two ends — what was done opens it, a
+    reviewer's findings or a released lease closes it — so a wake that showed
+    only the longest prefix lost the end every time. Half the room goes to each
+    end, neither opens or closes inside a word, and the visible *CUT* says what
+    went.
+    """
+    text = text or ''
+    if len(text) <= budget:
+        return text
+    if budget < len(CUT) + 16:
+        return clip(text, budget)
+    tail = text[len(text) - (budget - len(CUT)) // 2:]
+    if re.match(r'\S', tail) and re.search(r'\S$', text[:-len(tail)]):
+        tail = re.sub(r'^\S*', '', tail).lstrip()
+    if not tail:
+        half = (budget - len(CUT)) // 2
+        head = clip(text, budget - len(CUT) - half, '').rstrip()
+        return (head or text[:half]) + CUT + text[-half:]
+    head = clip(text, budget - len(CUT) - len(tail), '').rstrip()
+    return (head + CUT + tail) if head else (CUT.lstrip() + tail)
+
+
+def status(row) -> str:
+    """The word a report uses for the task's state: ``stalled`` once that was reported."""
+    return "stalled" if row["stall_stage"] == 3 else row["status"]
+
+
+def lead(row) -> list[str]:
+    """The fields that open a task report, in the order ``report_text`` writes them.
+
+    The wake the root captain is read shows these same fields, so it repeats the
+    stored report's own head instead of deriving a state from report text.
+    """
+    state, mode = status(row), row.get('mode')
+    if row['status'] == 'blocked':
+        return [f"{mode + ' ' if mode in ('express', 'suite') else ''}{state}"]
+    commits = [f"{item['repository']} {item['sha']}" for item in row["repositories"]]
+    if mode == 'express':
+        return [f"express {state}"]
+    if mode == 'suite':
+        return [f"suite {state}", f"SHA {row['sha']}", *commits]
+    held = (f"review held: captain changes after {row['review_hold_sha'][:7]}"
+            if row.get('review_hold_sha') else None)
+    sha = f"SHA {row['sha']}" + (f" {'; '.join(commits)}" if len(commits) > 1 else '')
+    return [state, *([held] if held else []), f"round {row['round']}", sha,
+            f"review {row['review_worktree']}"]
+
+
 def report_text(db, row) -> str:
     """The captain's report body, within reports.MAX_BODY without a blind cut.
 
@@ -167,33 +223,23 @@ def report_text(db, row) -> str:
     header, many unverified SHAs in the warning — the whole body is clipped
     behind that marker rather than stored over the cap and refused.
     """
-    status = "stalled" if row["stall_stage"] == 3 else row["status"]
+    opening = f"Task {row['conv_id']}: " + "; ".join(lead(row))
     if row['status'] == 'blocked':
-        mode = f"{row['mode']} " if row.get('mode') in ('express', 'suite') else ''
-        text = f"Task {row['conv_id']}: {mode}{status}; Reason: {row['findings']}"
+        text = f"{opening}; Reason: {row['findings']}"
         missing = flagged(db, row)
         if missing:
-            text += '\n⚠ unverified SHAs (not a commit in this task\'s worktrees or their clones): '
-            text += ', '.join(missing)
+            text += '\n' + UNVERIFIED + ', '.join(missing)
         return clip(text, reports.MAX_BODY, TRUNCATED)
     if row.get("mode") == "express":
-        return clip(f"Task {row['conv_id']}: express {status}; {row['what'] or ''} — "
+        return clip(f"{opening}; {row['what'] or ''} — "
                     f"{row['location'] or ''}\n{row['findings'] or ''}".rstrip(),
                     reports.MAX_BODY, TRUNCATED)
     if row.get("mode") == "suite":
-        commits = '; '.join(f"{item['repository']} {item['sha']}" for item in row['repositories'])
-        return clip(f"Task {row['conv_id']}: suite {status}; SHA {row['sha']}; {commits}; "
+        return clip(f"{opening}; "
                     f"{row['findings']}\n{row['what']} — {row['location']}", reports.MAX_BODY, TRUNCATED)
-    repos = row["repositories"]
-    where = (' ' + '; '.join(f"{item['repository']} {item['sha']}" for item in repos)
-             if len(repos) > 1 else '')
-    hold = (f"review held: captain changes after {row['review_hold_sha'][:7]}; "
-            if row.get('review_hold_sha') else '')
-    head = (f"Task {row['conv_id']}: {status}; {hold}round {row['round']}; "
-            f"SHA {row['sha']}{where}; review {row['review_worktree']}; ")
+    head = opening + "; "
     missing = flagged(db, row)
-    warning = ('⚠ unverified SHAs (not a commit in this task\'s worktrees or their clones): '
-               + ', '.join(missing)) if missing else ''
+    warning = (UNVERIFIED + ', '.join(missing)) if missing else ''
     what, location, findings = row['what'] or '', row['location'] or '', row['findings'] or ''
     # Everything except the three flexible fields: the head, the ' — ', and
     # the newlines that separate the parts, one of them only when warned.

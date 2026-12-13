@@ -39,11 +39,15 @@ MAX_BODY = 2000
 NOTIFY_CLAIM_SECONDS = 30.0
 
 
-def report_pointer(report_id: int, parent_conv_id: str) -> str:
-    """Name the parent-scoped lookups that actually resolve this report."""
-    return (f"needs attention: report {report_id}; fetch with "
-            f"reports(operation=\"get\", report_id={report_id}) or GET "
+def report_lookup(report_id: int, parent_conv_id: str) -> str:
+    """The parent-scoped lookups that actually resolve this report."""
+    return (f"reports(operation=\"get\", report_id={report_id}) or GET "
             f"/api/conversations/{parent_conv_id}/reports/{report_id}")
+
+
+def report_pointer(report_id: int, parent_conv_id: str) -> str:
+    """The fixed wake: the inbox row's lookups, never report text or names."""
+    return f"needs attention: report {report_id}; fetch with " + report_lookup(report_id, parent_conv_id)
 
 
 def wake_message(lead_name: str, report_id: int, parent_conv_id: str = "") -> str:

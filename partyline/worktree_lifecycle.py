@@ -3,7 +3,7 @@
 A worktree a line was placed in is not removed unconditionally the way purge
 removes it — archive and a captain's own retirement both need to know
 whether removing it would lose real work first. SAFE means the working tree
-is clean and every reachable commit is in the parent or default branch.
+is clean and every commit or equivalent patch is in the parent or default branch.
 Anything Git cannot verify stays unsafe.
 """
 
@@ -17,16 +17,16 @@ from .worktree_cleanup import cleanup, reclaim_task, task_disposable
 from .worktree_storage import reclaim_ignored, record_kept
 from .git_fence import mirror_branch_ref
 from .hierarchy import parent_id_of
-from .line_worktree import WORKTREES_DIR, _git, line_cwd, repo_root
+from .line_worktree import WORKTREES_DIR, _git, line_cwd, repo_root, rev
 from .worktree_paths import branch_name, managed_root
 from .worktree_recovery import locked_paths
 from .retirement_worktree import remove_directory
 from .retirement_orphan import empty_merged, empty_task, remove_empty, remove_task
 from .storage_ignored import ignored_reason
-from .nested_repositories import keep_reason, nested_repositories
+from .nested_repositories import git_clean, keep_reason, nested_repositories
 from .review_worktrees import sweep_review_worktrees
 from .task_teardown import teardown
-from .task_workspaces import tip, workspaces
+from .task_workspaces import Checkout, checkout, tip, workspace_mirrors, workspaces
 from .scratch_worktrees import sweep_scratch_worktrees
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,9 @@ def remove_for_line(conv: dict | None, db=None) -> None:
         return
     if db and remove_task(db, conv):
         return
-    if root is not None and keep_reason(cwd, lenient=True):
+    spaces = workspaces(db, conv["id"]) if db and root else []
+    mirrors = workspace_mirrors(spaces, conv["id"]) if spaces else {}
+    if root is not None and keep_reason(cwd, lenient=True, mirrors=mirrors):
         return
     if db is not None and root is not None:
         teardown(db, conv["id"], cwd)  # a task's commits and nested worktrees first
@@ -63,14 +65,6 @@ def remove_for_line(conv: dict | None, db=None) -> None:
         pass
 
 
-def _current_branch(cwd: str) -> str | None:
-    try:
-        done = _git("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
-
-
 def _base_ref(cwd: str | None) -> str | None:
     """A merge base for the SAFE test: the checkout's branch, or its commit.
 
@@ -80,54 +74,54 @@ def _base_ref(cwd: str | None) -> str | None:
     """
     if not cwd:
         return None
-    branch = _current_branch(cwd)
+    branch = rev(cwd, "rev-parse", "--abbrev-ref", "HEAD")
     if branch and branch != "HEAD":
         return branch
-    try:
-        done = _git("rev-parse", "HEAD", cwd=cwd)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return done.stdout.strip() or None
+    return rev(cwd, "rev-parse", "HEAD")
 
 
 def _default_branch(root: str) -> str | None:
     """The repository's real default branch, not whatever the main checkout
     happens to have live right now — a root left on a feature branch must
     not make an already-merged child read as unmerged."""
+    return rev(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD") or _base_ref(root)
+
+
+def _is_clean(cwd: str, mirror: str | None = None) -> bool:
+    """Clean to Git, and holding no repository of its own that Git cannot see."""
+    return not nested_repositories(cwd, lenient=True) and git_clean(cwd, mirror)
+
+
+def _in_history(cwd: str, tip: str, bases: list[str], *, reconcile=False) -> bool:
+    """Check ancestry first. Only line retirement may also reconcile cherry-picks."""
     try:
-        done = _git("symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", cwd=root)
-    except (OSError, subprocess.SubprocessError):
-        done = None
-    if done is not None and done.returncode == 0 and done.stdout.strip():
-        return done.stdout.strip()
-    return _base_ref(root)
-
-
-def _is_clean(cwd: str) -> bool:
-    """Clean to git, and holding no repository of its own that git cannot see."""
-    if nested_repositories(cwd, lenient=True):
+        if not bases or tip.startswith("-"):
+            return False
+        done = _git("rev-list", f"{tip}^{{commit}}", "--not", *bases, cwd=cwd)
+        if done.returncode:
+            return False
+        missing = set(done.stdout.splitlines())
+        if not missing or not reconcile:
+            return not missing
+        for base in dict.fromkeys(bases):
+            result = _git("cherry", "--no-abbrev", base, tip, cwd=cwd)
+            lines = result.stdout.splitlines()
+            # Git cherry skips merges. Require evidence for every missing commit,
+            # including a merge that could contain an independent resolution.
+            if (not result.returncode and all(line.startswith("- ") for line in lines)
+                    and missing.issubset({line[2:] for line in lines})):
+                return True
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         return False
-    if not os.path.lexists(os.path.join(cwd, ".git")):
-        return True  # a task folder of worktrees only: each was checked as nested
-    try:
-        done = _git("status", "--porcelain", cwd=cwd)
-    except (OSError, subprocess.SubprocessError):
+    return False
+
+
+def _checkout_merged(path: str, current: Checkout, assigned: str | None, bases: list[str]) -> bool:
+    """An assigned tip cannot vouch for a different or unresolved checked-out branch."""
+    if not (current.head or current.mirror):
         return False
-    return done.returncode == 0 and not done.stdout.strip()
-
-
-def _in_history(cwd: str, tip: str, bases: list[str]) -> bool:
-    """True when every commit reachable from ``tip`` is reachable from ``bases``.
-
-    Run in the worktree, not the main repository: ``HEAD`` there means the
-    worktree's own checkout, so a detached tip's commits are counted instead
-    of resolving to whatever the main checkout happens to have live.
-    """
-    try:
-        done = _git("rev-list", tip, "--not", *bases, cwd=cwd)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0 and not done.stdout.strip()
+    tips = {current.head, current.mirror, assigned} - {None}
+    return all(_in_history(path, sha, bases, reconcile=True) for sha in tips)
 
 
 def _workspace_merged(db, conv_id: str, item: dict) -> bool:
@@ -136,15 +130,15 @@ def _workspace_merged(db, conv_id: str, item: dict) -> bool:
     if empty_merged(repo, item["path"], item["branch"], conv_id):
         return True
     bases = [b for b in (_base_ref(repo), _default_branch(repo)) if b]
-    tips = [t for t in (tip(item, conv_id), _base_ref(item["path"])) if t]
-    return bool(bases) and bool(tips) and all(_in_history(item["path"], t, bases) for t in tips)
+    current = checkout(item["path"], conv_id, item["branch"])
+    return _checkout_merged(item["path"], current, tip(item, conv_id), bases)
 
 
 def worktree_state(db, conv: dict | None) -> dict | None:
     """Return clean/merged/nested evidence, or None for an inherited directory.
 
-    Every reachable tip must be in the parent or default branch. Git failures
-    are unsafe. Empty pruned checkouts use their surviving assigned branches.
+    Verify every tip against the parent or default branch. Git failures are
+    unsafe. Empty pruned checkouts use their surviving assigned branches.
     """
     conv = conv or {}
     cwd = conv.get("cwd") or ""
@@ -154,15 +148,19 @@ def worktree_state(db, conv: dict | None) -> dict | None:
     if empty_merged(root, cwd, conv_id=conv.get("id")) or empty_task(db, conv):
         return {"clean": True, "merged": True, "nested": []}
     if (spaces := workspaces(db, conv.get("id") or "")):
-        return {"clean": _is_clean(cwd), "nested": nested_repositories(cwd, lenient=True),
+        mirrors = workspace_mirrors(spaces, conv["id"])
+        nested = nested_repositories(cwd, lenient=True, mirrors=mirrors)
+        plain = not os.path.lexists(os.path.join(cwd, ".git"))
+        clean = not nested and (plain or git_clean(cwd, mirrors.get(cwd)))
+        return {"clean": clean, "nested": nested,
                 "merged": all(_workspace_merged(db, conv["id"], item) for item in spaces)}
-    branch = _current_branch(cwd)
     parent_cwd = line_cwd(db, parent_id_of(conv)) if parent_id_of(conv) else None
     bases = [b for b in (_base_ref(parent_cwd), _default_branch(root)) if b]
-    mirror = mirror_branch_ref(cwd, conv.get("id") or "", branch_name(cwd))
-    tips = [tip for tip in dict.fromkeys((branch, "HEAD", mirror)) if tip]
-    merged = bool(bases) and bool(tips) and all(_in_history(cwd, t, bases) for t in tips)
-    return {"clean": _is_clean(cwd), "merged": merged, "nested": nested_repositories(cwd)}
+    name, ident = branch_name(cwd), conv.get("id") or ""
+    current = checkout(cwd, ident, name)
+    assigned = mirror_branch_ref(cwd, ident, name) or rev(cwd, "rev-parse", "--verify", f"refs/heads/{name}")
+    merged = _checkout_merged(cwd, current, assigned, bases)
+    return {"clean": _is_clean(cwd, current.mirror), "merged": merged, "nested": nested_repositories(cwd)}
 
 
 def worktree_removal_reason(db, conv: dict | None) -> str | None:
@@ -175,8 +173,8 @@ def worktree_removal_reason(db, conv: dict | None) -> str | None:
     if state is None:
         return None
     conv_cwd = (conv or {}).get("cwd") or ""
-    if (reason := keep_reason(conv_cwd, lenient=True)):
-        return reason
+    if state["nested"]:
+        return f"kept {conv_cwd}: contains repositories {', '.join(state['nested'])}"
     if not state["clean"]:
         return "uncommitted changes"
     if not state["merged"]:

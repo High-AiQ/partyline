@@ -6,12 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .goal import MAX_TASK_GOAL
 from .task_modes import TaskMode
-
-
-class CaptainStyleIn(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    captain_mode: Literal['orchestrator']
-    default_review_policy: str = Field(default='captain', min_length=1, max_length=120)
+from .orchestrator_policy_contracts import CaptainStyleIn, PromoteIn, RepositoryShaIn  # noqa: F401
 
 
 class SuiteRepositoryIn(BaseModel):
@@ -26,6 +21,10 @@ class TaskIn(BaseModel):
     goal: str = Field(min_length=1, max_length=MAX_TASK_GOAL, pattern=r'\S')
     implementer: str = Field(min_length=1, max_length=120)
     review: str | None = Field(default=None, min_length=1, max_length=120)
+    verification_scope: Literal['visual_manual', 'affected_checks', 'full_integration'] | None = Field(
+        default=None, description='Override the root line default for a full task; floors still apply.')
+    require_new_tests: bool | None = Field(
+        default=None, description='Override the root line requirement to author new tests where applicable.')
     model: str | None = None
     effort: str | None = None
     review_model: str | None = None
@@ -63,11 +62,6 @@ class TaskIn(BaseModel):
         if self.mode != 'suite' and (self.repositories or self.repository or self.batch):
             raise ValueError('repositories, repository and batch are for suite tasks')
         return self
-
-class RepositoryShaIn(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    repository: str = Field(min_length=1, max_length=4096)
-    sha: str = Field(pattern=r'^[0-9a-f]{4,64}$')
 
 
 class ReviewedRepository(BaseModel):
@@ -195,6 +189,8 @@ class TaskReview(BaseModel):
     review_effort: str | None = None
     policy: str
     mode: TaskMode = 'full'
+    verification_scope: Literal['visual_manual', 'affected_checks', 'full_integration'] = 'affected_checks'
+    require_new_tests: bool = False
     suite_repository: str | None = None
     suite_batch: list[SuiteCommit] = Field(default_factory=list)
     suite_repositories: list[SuiteRepository] = Field(default_factory=list)

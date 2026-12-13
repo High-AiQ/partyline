@@ -4,17 +4,19 @@ from urllib.parse import quote
 
 from ..orchestrator_contracts import (
     BlockedIn, EnvGapIn, DeliverIn, MessageTaskIn, ReopenIn, ResumeIn, ReviewRequestIn,
-    SuiteReopenIn, TaskIn, VerdictIn, WaitingIn)
+    SuiteReopenIn, TaskIn, VerdictIn, WaitingIn, PromoteIn)
 from .client import ApiError
 from .validation import validate_arguments
 
 _MODELS = {'env_gap': EnvGapIn, 'blocked': BlockedIn, 'deliver': DeliverIn, 'create_task': TaskIn,
+           'promote_task': PromoteIn,
            'request_review': ReviewRequestIn,
            'review_verdict': VerdictIn,
            'resume_work': ResumeIn, 'reopen_task': SuiteReopenIn, 'message_task': MessageTaskIn,
            'waiting': WaitingIn, 'set_task_goal': ReopenIn}
 _PATHS = {'env_gap': ('POST', 'env-gap'), 'blocked': ('POST', 'blocked'), 'deliver': ('POST', 'deliver'),
           'create_task': ('POST', 'tasks'), 'tasks': ('GET', 'tasks'),
+          'promote_task': ('POST', 'task/promote'),
           'request_review': ('POST', 'request-review'), 'review_verdict': ('POST', 'review-verdict'),
           'restart_reviewer': ('POST', 'task/reviewer'),
           'restart_implementer': ('POST', 'task/implementer'), 'resume_work': ('POST', 'task/resume'),
@@ -48,7 +50,8 @@ _DESCRIBE = {
                     'Optional memory_limit (e.g. "8G") starts a heavy line with a bigger budget, '
                     'within the host ceiling and, for a captain, the captain approval ceiling '
                     '(above it: 403, file a memory request for a person). '
-                    'mode is full (default: review as needed, only affected tests), express '
+                    'mode is full (default: use the root line review and verification policy; optional '
+                    'verification_scope and require_new_tests override those task defaults), express '
                     '(no review or tests, when a person says so or the captain decides), or suite '
                     '(no reviewer: run every suite on the merged batch before every batch PR). '
                     'Suite requires repositories=[{repository, batch}, ...], or the legacy repository '
@@ -76,6 +79,9 @@ _DESCRIBE = {
                 'suite and best-effort failure attribution; optionally pass '
                 'repositories=[{repository, sha}, ...] '
                 'to verify every integration tip. Neither mode has a reviewer.'),
+    'promote_task': ('Promote an express task in place at its exact committed SHA. Pass conv_id for the '
+                     'task, optionally sha for one workspace or repositories for several, plus review, '
+                     'verification_scope and evidence. Preserves its worktree, branch and implementer.'),
     'request_review': ('Hand a full task to review (sha, what, where). '
                        'Refused (409) on an express or suite task.'),
     'set_task_goal': ('CHANGE the direction of an EXISTING active task. conv_id is the task line id (from '
@@ -136,13 +142,19 @@ def _refusal(name):
 def tool_list(state):
     result = []
     for name in _PATHS:
-        if name not in state.get('actions', []):
+        if (name == 'promote_task' and state.get('is_lead')
+                and state.get('parent_id') is None and 'assign' in state.get('actions', [])):
+            pass
+        elif name not in state.get('actions', []):
             continue
         schema = _MODELS[name].model_json_schema() if name in _MODELS else {
             'type': 'object', 'properties': {}, 'additionalProperties': False}
         if name in ('restart_reviewer', 'restart_implementer'):
             schema = {'type': 'object', 'properties': {'conv_id': {'type': 'string', 'minLength': 1}},
                       'required': ['conv_id'], 'additionalProperties': False}
+        if name == 'promote_task':
+            schema['properties']['conv_id'] = {'type': 'string', 'minLength': 1}
+            schema['required'] = ['conv_id']
         if name in ('reopen_task', 'message_task', 'set_task_goal'):
             schema['properties']['conv_id'] = {'type': 'string', 'minLength': 1, 'description': (
                 'Task line id, or the task tag, impl-/review- handle, or line name.')}

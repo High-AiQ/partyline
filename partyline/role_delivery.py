@@ -75,7 +75,8 @@ def _instructions(state: RoleState, db=None) -> str:
     if state.role == "emitter":
         return f"Your own line id is {state.conv_id}. You are attached as an auxiliary emitter."
     pack = task_pack(db, state.conv_id, state.role) or role_instructions(
-        state.actions, state.conv_id, state.parent_id, state.depth, state.staffed
+        state.actions, state.conv_id, state.parent_id, state.depth, state.staffed,
+        db.get_conversation(state.conv_id) if db is not None else None
     ) or worker_instructions(state.captained)
     if state.role != "lead" and state.role != "attachment":
         pack = f"Your own line id is {state.conv_id}.\n" + pack

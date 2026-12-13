@@ -1,5 +1,14 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-13 — Host HEAD can lag the shared index and suite picks can change SHAs
+
+Retirement assumed host HEAD described the files a fenced worker committed and that a
+merged patch always retained its SHA. A private ref can advance alone, and a suite
+cherry-pick can change the committer timestamp. Check the index and files against the
+mirror and verify every missing patch against upstream history. Git skips merges in
+`git cherry`, so compare the results with the complete missing commit list. See
+`tests/test_retirement_reconciliation.py`.
+
 ## 2026-12-06 — Workspace trust overlays can swallow the first turn-end paste while briefing runs
 
 The false assumptions were that `--prompt-interactive` implied `agy` had already dismissed its

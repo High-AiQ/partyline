@@ -13,8 +13,10 @@ import re
 
 from .memory_sampler_state import warning_still_crosses
 
+# A wake opens with the report's id and then carries either the bare pointer,
+# legacy line tag, or the task server's compact summary (orchestrator_notices.compact_wake).
 REPORT_WAKE_RE = re.compile(
-    r"(?:@\S+ )?needs attention: report (\d+)(?: from line \S+|; fetch with .*)?")
+    r"(?:@\S+ )?needs attention: report (\d+)(?: from line \S+|; fetch with .*| — .*)?")
 APPROVAL_APPROVE_RE = (
     ("write-set", re.compile(
         r"⚑ (?:approval pending|write-set decision needed).*"

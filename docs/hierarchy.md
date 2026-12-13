@@ -150,7 +150,15 @@ no `--force` (a dirty one stays and is named), then the task folder; the branche
 clean worktree registered to another clone is not a "nested repository" to the P0 guard; an
 independent clone (a `.git` directory) still keeps the folder.
 
-Suite delivery records each worktree's integration branch in `task_workspaces`. Retirement
+Retirement and its preview compare both the index and working files with each worktree's
+private mirror tip when present, falling back to host HEAD otherwise. Untracked files still
+count as changes. When ancestry fails, retirement accepts cherry-picks only if `git cherry`
+confirms an equivalent patch for every missing commit against one parent or default branch.
+Unmatched commits and merges skipped by Git still block normal retirement.
+
+Suite delivery records each task's accepted SHA and the delivered integration SHA per
+repository in `task_integrations`. This record alone cannot establish a merge. Delivery
+also records each worktree's integration branch in `task_workspaces`. Retirement
 accepts that recorded branch while the suite worktree is still checked out on it, and reads
 its host or private mirror tip even when the host sees an unborn branch. Recovery refs retain
 the integration commits before the worktree is removed. Ordinary full and express tasks still
@@ -1325,7 +1333,13 @@ All captains use the orchestrator pack. Existing lines are migrated to
 `manager_tree` value. Hierarchies and sub-captains remain available. A person can
 set a root's `default_review_policy` using `PUT /api/conversations/<root>/captain-style`;
 it defaults to `captain` and may also be `none` or an exact reviewer preset name.
-A task's mode (full, express or suite) is chosen separately at creation.
+A person also sets `captain_can_implement`, `min_review_policy`, `default_verification_scope`,
+`min_verification_scope` and `require_new_tests`. Defaults must meet their floors. The root
+captain's pack is generated from this effective policy; each task snapshots its verification
+scope and new-test requirement. Full tasks cannot go below the person-set floors.
+A task's mode (full, express or suite) is chosen separately at creation. A successful express
+prototype can be promoted in place with `promote_task` at its committed SHA, retaining its
+worktree, branch and implementer; it is then accepted directly or reviewed at that SHA.
 
 Preset role traits govern agent staffing. Implementers need **Fast implementer**. Captains,
 successors and reviewers need **Can manage a line**. A preset can combine either or both
@@ -1403,6 +1417,15 @@ that wake path. Failed reviewer admission tells the implementer and root explici
 and leaves the request retryable. Reviewers are ordinary managed PTY attachments,
 so fleet restart plans include them alongside implementers. Terminal reports are
 stored once per task and notification delivery is retried if the root is unavailable.
+The wake that reaches the root captain is a single bounded line (`<= 650` characters)
+carrying the task's name and tag, status, round (when `> 0`), exact SHA(s) per
+repository, any unverified-SHA warning, both ends of the stored summary/findings/blocker,
+and the expand lookup (`reports(operation="get", report_id=<id>)` /
+`GET /api/conversations/<root_id>/reports/<id>`). Task packs and reviewer hand-offs state
+only the participant's own structured calls with their exact HTTP fallback routes and
+payloads (`captain(op="<tool>", args={...})` or the authenticated `agent_client.py`
+helper when a direct tool is missing) and instruct workers never to follow a structured
+terminal call with a duplicate chat recap.
 
 The root captain (the live lead of the task's `root_id`) retires finished task lines
 through the normal archive and `retire_child` paths, including `include_children` and
@@ -1580,7 +1603,8 @@ shield (full), bolt (express) or 🧪 (suite). Legacy `light` API inputs and sto
 
 The flow is **tasks accepted → suite on the merged batch → reopen failures or create fixes →
 suite again → PR**. The suite implementer creates an integration branch from current main
-in each repository's worktree and cherry-picks that repository's commits in order. Report
+in each repository's worktree and uses `git cherry-pick --ff` in batch order to preserve
+accepted SHAs whenever possible. Report
 conflicts that cannot be resolved trivially; version conflicts keep the batch numbers the
 captain supplies in the goal.
 Run every suite named by the repository's `AGENTS.md`. For partyline that means the capped
