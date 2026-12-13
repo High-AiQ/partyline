@@ -1,6 +1,7 @@
 /** Keep the existing authenticated wire alive on the home page as an account view. */
 import type { WireIdentity } from "../lib/wire-commands";
 import type { HelloEvent } from "../lib/contracts";
+import { storageCleanup } from "./storage-cleanup.svelte.js";
 import { screenStatus } from "./screen-status.svelte.js";
 import { room } from "./room.svelte.js";
 import { session } from "./session.svelte.js";
@@ -17,6 +18,8 @@ export function connectAccountWire(identity: WireIdentity, handshake: (hello: He
       if (event.type === "screen_snapshot") {
         screenStatus.indicators = event.indicators;
         screenStatus.devices = event.devices;
+      } else if (event.type === "storage_cleanup_status") {
+        storageCleanup.receive(event.status);
       } else if (event.type === "asr_presets_changed") {
         voicePresets.receive(event.settings);
       } else if (event.type === "resources") {
@@ -27,7 +30,10 @@ export function connectAccountWire(identity: WireIdentity, handshake: (hello: He
       }
     },
     () => undefined,
-    handshake,
+    (hello) => {
+      storageCleanup.connected();
+      handshake(hello);
+    },
   );
 }
 

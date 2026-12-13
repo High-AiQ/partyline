@@ -202,17 +202,21 @@ def prune_scratch_worktrees(db, conv_id: str) -> int:
     return removed
 
 
-def sweep_scratch_worktrees(db, root: str) -> None:
+def sweep_scratch_worktrees(db, root: str, *, report=None) -> None:
     """Sweep disposable SHA directories; retain live owners and locked registrations."""
     directory = os.path.join(root, SCRATCH_DIR)
     if not os.path.isdir(directory):
         return
     rows = {row["path"]: row["conv_id"] for row in
             db._exec("SELECT path, conv_id FROM scratch_worktrees").fetchall()}
+    from .storage_cleanup import attempt, result
+    from .storage_sweep_state import track
+    from .storage_worktrees import in_use
+
     locked = locked_paths(root)
-    for name in sorted(os.listdir(directory)):
+    report = result() if report is None else report
+    for name in track(sorted(os.listdir(directory)), report):
         path = os.path.join(directory, name)
-        from .storage_worktrees import in_use
         if path in locked or in_use(db, path) or db._exec(
                 "SELECT 1 FROM retirement_preserved_paths WHERE path=?", (path,)).fetchone():
             continue
@@ -223,9 +227,17 @@ def sweep_scratch_worktrees(db, root: str) -> None:
         conv = db.get_conversation(rows[path]) if path in rows else None
         if conv is not None and not conv.get("archived_at"):
             continue  # a live line is still building here
-        if remove_scratch_path(path):
-            db._exec("DELETE FROM scratch_worktrees WHERE path=?", (path,))
+        def remove(path=path):
+            with db._runtime_serialized():
+                if reason := in_use(db, path):
+                    return reason
+                if not remove_scratch_path(path):
+                    return "it could not be removed"
+                db._exec("DELETE FROM scratch_worktrees WHERE path=?", (path,))
             logger.info("scratch worktree sweep: removed %s", path)
+            return None
+
+        attempt(report, path, remove)
     for path in rows:
         if path.startswith(directory + os.sep) and not os.path.isdir(path) and not _registered(root, path):
             db._exec("DELETE FROM scratch_worktrees WHERE path=?", (path,))

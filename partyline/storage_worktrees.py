@@ -6,48 +6,33 @@ import os
 from .line_worktree import _git, rev
 from .retirement_nested import linked_owner, surviving_owner
 from .retirement_worktree import remove_directory
-from .storage_cleanup import attachment_reason, attempt, kept
+from .storage_cleanup import attempt, kept
 from .storage_removal import RetainedEntries
-from . import storage_kept, storage_decisions
+from . import storage_kept, storage_decisions, storage_sweep_state as sweeps
 from .storage_ignored import cache_path, ignored_paths, ignored_reason
 from .storage_orphan import dangling_owner, recover_dangling, identity, remove_dangling
 from .storage_git import merged_tips, recover, recover_plain, state
 from .storage_survey import inside
 from .task_workspaces import workspaces
-from .worktree_paths import managed_root
 from .storage_worktree_inventory import candidates, registrations
+from .storage_worktree_protection import LiveAttachments, ProtectionSnapshot
 from .worktree_storage import kept_reason, reclaim_ignored, repositories
 
 logger = logging.getLogger(__name__)
 
 
-def protected(db, path, owner=None, purging=False):
-    # An open line may have adopted an orphan since enumeration.
-    for conv in db.list_conversations():
-        paths = [conv.get('cwd'), *(item['path'] for item in workspaces(db, conv['id']))]
-        if any(cwd and (inside(cwd, path) or (managed_root(cwd) and inside(path, cwd)))
-               for cwd in paths):
-            if not (purging and owner and conv['id'] == owner['id']):
-                return 'belongs to an open line'
-    return in_use(db, path, owner)
+def protected(db, path, owner=None, purging=False, *, snapshot=None):
+    return (snapshot if snapshot is not None else ProtectionSnapshot(db)).reason(path, owner, purging)
 
 
 def in_use(db, path, owner=None):
-    if owner:
-        for att in db.list_attachments(owner['id']):
-            if reason := attachment_reason(db, att['id']):
-                return reason
-    for row in db._exec('SELECT id,cwd FROM attachments').fetchall():
-        if row['cwd'] and inside(row['cwd'], path):
-            if reason := attachment_reason(db, row['id']):
-                return reason
-    return None
+    return LiveAttachments(db, os.path.realpath).reason(os.path.realpath(path), owner)
 
 
 def remove_worktree(db, root, path, owner=None, purging=False, *, recovery=None,
-                    retry_failed=False, remove_anyway=()):
+                    retry_failed=False, remove_anyway=(), snapshot=None):
     """Recheck ownership and Git evidence at deletion, including nested worktrees."""
-    if reason := protected(db, path, owner, purging):
+    if reason := protected(db, path, owner, purging, snapshot=snapshot):
         return reason
     if not retry_failed and (reason := storage_kept.reason(db, path, suppressed_only=True)):
         return reason
@@ -142,7 +127,7 @@ def remove_worktree(db, root, path, owner=None, purging=False, *, recovery=None,
                     and (reason := ignored_reason(path, excluded=excluded))):
                 return reason
             remove_directory(path, root, **options)
-        _git('worktree', 'remove', '--force', path, cwd=root)
+            _git('worktree', 'remove', '--force', path, cwd=root)
     else:
         # Plain task folders and unregistered leftovers get a tree in a surviving clone.
         repo = root
@@ -165,16 +150,18 @@ def clean_worktrees(db, report, line=None, *, purging=False, retry_failed=False,
     remove_anyway = frozenset(path for root, path, _owner in entries
                              if path in remove_anyway and 'ignored files outside known caches' in
                              (storage_kept.reason(db, path) or kept_reason(db, root, path) or ''))
-    for root, path, owner in entries:
+    snapshot = ProtectionSnapshot(db)
+    for root, path, owner in sweeps.track(entries, report):
         if line and (not owner or owner['id'] != line['id']):
             continue
         if owner and not owner.get('archived_at') and line is None:
             continue
-        if reason := protected(db, path, owner, purging):
-            kept(report, path, reason)
-            continue
         if not retry_failed and (reason := storage_kept.reason(db, path)) and (
                 storage_kept.reason(db, path, suppressed_only=True) or storage_decisions.unchanged(db, path)):
+            kept(report, path, reason)
+            continue
+
+        if reason := protected(db, path, owner, purging, snapshot=snapshot):
             kept(report, path, reason)
             continue
 
@@ -184,15 +171,17 @@ def clean_worktrees(db, report, line=None, *, purging=False, retry_failed=False,
         def clean(root=root, path=path, owner=owner):
             try:
                 return remove_worktree(db, root, path, owner, purging, recovery=recovery,
-                                       retry_failed=retry_failed, remove_anyway=remove_anyway)
+                                       retry_failed=retry_failed, remove_anyway=remove_anyway,
+                                       snapshot=snapshot)
             except RetainedEntries as exc:
                 storage_kept.remember(db, path, str(exc), suppress_retry=True)
                 raise
 
+        skipped = len(report['skipped'])
         attempt(report, path, clean)
         if os.path.isdir(path):
-            reason = next((item['reason'] for item in reversed(report['skipped']) if item['path'] == path),
-                          'cleanup incomplete')
+            reason = (report['skipped'][-1]['reason'] if len(report['skipped']) > skipped
+                      else 'cleanup incomplete')
             storage_kept.remember(db, path, reason, suppress_retry=bool(
                 storage_kept.reason(db, path, suppressed_only=True)))
             storage_decisions.remember(db, path)

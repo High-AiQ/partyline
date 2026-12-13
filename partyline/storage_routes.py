@@ -16,7 +16,8 @@ from .nested_repositories import keep_reason
 from .review_worktrees import remove_review_path
 from .scratch_worktrees import remove_scratch_path
 from .system_notice import post_system_notice
-from .storage_cleanup import cleanup
+from .storage_cleanup import collect
+from . import storage_sweep_state as sweeps
 from .storage_details import CleanupResult, StorageDetails, details
 
 CLEARABLE = {"sessions": survey.session_candidates, "tmp": survey.tmp_candidates,
@@ -106,7 +107,11 @@ def clear(db, key: str) -> dict:
 
 
 def clean_all(db, remove_anyway=()):
-    report = cleanup(db, retry_failed=True, remove_anyway=remove_anyway)
+    return sweeps.run(db, "manual", lambda: _clean_all(db, remove_anyway))
+
+
+def _clean_all(db, remove_anyway):
+    report = collect(db, retry_failed=True, remove_anyway=remove_anyway)
     for item in report['skipped']:
         item['size_bytes'] = survey.Budget().size(item['path'])
         item['remove_anyway_allowed'] = 'ignored files outside known caches' in item['reason']
@@ -149,7 +154,11 @@ def storage_router(runtime, media_root) -> APIRouter:
     @router.post("/api/storage/cleanup", response_model=CleanupResult)
     async def clean_now(request: Request, body: CleanupIn | None = None):
         _human(request)
-        return await asyncio.to_thread(clean_all, db, body.remove_anyway if body else ())
+        try:
+            return await sweeps.run_async(
+                runtime, "manual", lambda: _clean_all(db, body.remove_anyway if body else ()))
+        except sweeps.SweepAlreadyRunning as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @router.post("/api/storage/{key}/clear")
     async def clear_category(request: Request, key: str, body: ClearIn | None = None):

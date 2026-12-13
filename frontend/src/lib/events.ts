@@ -1,6 +1,5 @@
 import { AsrSettingsSchema } from "./asr-contracts";
 /** Runtime-validated WebSocket events and commands. */
-
 import { z } from "zod";
 import { WorkflowRunsChangedEventSchema } from "./workflow-events";
 import {
@@ -16,6 +15,7 @@ import { MemoryRequestSchema } from "./memory-request-contracts";
 import { WriteSetGrantRequestSchema } from "./write-set-contracts";
 import { ReactionResponseSchema } from "./reaction-contracts";
 import { PinsChangedEventSchema } from "./pin-contracts";
+import { StorageCleanupStatusEventSchema } from "./storage-cleanup-contracts";
 import { ResourceSnapshotSchema } from "./resource-contracts";
 import { ScreenShareSchema } from "./screen-contracts";
 import { ChromeApprovalEventSchema } from "./chrome-approval-event";
@@ -222,7 +222,6 @@ export const ScreenDevicesChangedEventSchema = z.object({
 });
 export type MemoryRequestEvent = z.infer<typeof MemoryRequestEventSchema>;
 export type ConversationsChangedEvent = z.infer<typeof ConversationsChangedEventSchema>;
-
 /** Someone changed the speech presets in settings: refetch the preset list. */
 export const AsrPresetsChangedEventSchema = z.object({
   type: z.literal("asr_presets_changed"),
@@ -253,6 +252,7 @@ const CurrentWireEventSchema = z.discriminatedUnion("type", [
   MemoryRequestEventSchema,
   MemoryUsageEventSchema,
   ResourcesEventSchema,
+  StorageCleanupStatusEventSchema,
   ScreenShareEventSchema,
   ScreenDevicesChangedEventSchema,
   ScreenSnapshotEventSchema,

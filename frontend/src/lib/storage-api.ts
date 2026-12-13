@@ -1,6 +1,7 @@
 /** Storage usage and the clearing of regenerable data (people only). */
 import { z } from "zod";
 import { request } from "./http";
+import { StorageCleanupStatusSchema } from "./storage-cleanup-contracts";
 
 export const StorageCategorySchema = z.object({
   key: z.string(),
@@ -47,6 +48,7 @@ export const MirrorRetentionSchema = z.object({
   count: z.number().int().nonnegative(),
 });
 export const StorageDetailsSchema = z.object({
+  cleanup_status: StorageCleanupStatusSchema,
   kept: z.array(StoragePathSchema),
   retained_mirrors: z.array(MirrorRetentionSchema).optional(),
   idle_lines: z.array(

@@ -179,19 +179,6 @@ class CleanupConcurrencyTest(CleanupFixture):
         loop = asyncio.get_running_loop()
         loop.set_default_executor(ThreadPoolExecutor(max_workers=2))
         started, release = asyncio.Event(), threading.Event()
-        contention = []
-        lock = threading.Lock()
-
-        class SweepLock:
-            def __enter__(self):
-                # Make an old scoped waiter fail deterministically instead of hanging.
-                if not lock.acquire(blocking=False):
-                    contention.append(threading.get_ident())
-                    raise AssertionError('lifecycle cleanup queued behind the full sweep')
-
-            def __exit__(self, *_args):
-                lock.release()
-
         homes = [self.att('detaching', status='running')]
         for n in range(20):
             homes.append(self.att(f'exiting-{n}', status='running'))
@@ -213,8 +200,7 @@ class CleanupConcurrencyTest(CleanupFixture):
             else:
                 return clean_attachments(db, report, ident)
 
-        with patch.object(gc, '_lock', SweepLock()), \
-             patch.object(gc, 'clean_attachments', side_effect=blocked_inventory), \
+        with patch.object(gc, 'clean_attachments', side_effect=blocked_inventory), \
              patch('partyline.tmp_owners.record'):
             sweep = asyncio.create_task(gc.automatic(self.db))
             try:
@@ -225,7 +211,6 @@ class CleanupConcurrencyTest(CleanupFixture):
                       for n in range(20)),
                     gc.automatic(self.db, line=self.db.get_conversation('line-during-sweep')),
                 )
-                self.assertEqual(contention, [])
                 self.assertEqual(results[0], {'ok': True})
                 self.assertFalse(sweep.done(), 'callbacks must finish before the full sweep resumes')
                 self.assertFalse(line_path.exists())

@@ -1,3 +1,4 @@
+import { storageCleanup } from "./storage-cleanup.svelte.js";
 /** The room: lines, the active line, and everything on it.
  *  `#epoch` rises on line changes so late fetches cannot overwrite the chosen line. */
 
@@ -143,6 +144,7 @@ class Room {
         void this.resync().catch(ignoreBackgroundFailure);
       },
       (hello) => {
+        storageCleanup.connected();
         session.acceptHandshake(hello.version, hello.instance_name, hello.handle);
       },
     );

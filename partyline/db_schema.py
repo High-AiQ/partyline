@@ -5,7 +5,7 @@ from .orchestrator_schema import PROCESS_TRAIT_MIGRATIONS
 from .captain_style_schema import MIGRATIONS as RETIRE_MANAGER_TREE
 from .review_env_schema import MIGRATIONS as REVIEW_ENVIRONMENTS
 from .tool_telemetry_schema import MIGRATIONS as TOOL_TELEMETRY
-from .storage_cleanup_schema import MIGRATIONS as STORAGE_CLEANUP
+from .storage_cleanup_schema import LIVE_ATTACHMENTS, MIGRATIONS as STORAGE_CLEANUP
 from .turn_usage_schema import MIGRATIONS as TURN_USAGE
 from .reviewer_progress_schema import MIGRATIONS as REVIEWER_PROGRESS
 from .db_schema_helper_updates import HELPER_UPDATES
@@ -296,5 +296,4 @@ MIGRATIONS += ["UPDATE task_reviews SET mode='full' WHERE mode='light'",
     "ALTER TABLE task_reviews ADD COLUMN suite_batch TEXT NOT NULL DEFAULT '[]'",
     "ALTER TABLE task_reviews ADD COLUMN suite_repositories TEXT NOT NULL DEFAULT '[]'",
 ] + PRESET_OVERRIDES + WORKFLOW_MIGRATIONS + WORKFLOW_RESUME_MIGRATIONS + WORKFLOW_LEARNING_MIGRATIONS
-MIGRATIONS += PROCESS_TRAIT_MIGRATIONS
-MIGRATIONS += READ_LOG_MIGRATIONS
+MIGRATIONS += PROCESS_TRAIT_MIGRATIONS + READ_LOG_MIGRATIONS + LIVE_ATTACHMENTS

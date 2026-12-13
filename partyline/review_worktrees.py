@@ -213,7 +213,7 @@ def prune_review_worktrees(db, conv_id: str) -> dict:
     return {"removed": removed, "kept": kept}
 
 
-def sweep_review_worktrees(db, root: str) -> None:
+def sweep_review_worktrees(db, root: str, *, report=None) -> None:
     """Startup sweep for one repository's ``.review`` directory.
 
     A checkout whose line is gone, archived, or unrecorded is a leftover —
@@ -226,10 +226,14 @@ def sweep_review_worktrees(db, root: str) -> None:
         return
     rows = {row["path"]: row["conv_id"] for row in
             db._exec("SELECT path, conv_id FROM review_worktrees").fetchall()}
+    from .storage_cleanup import attempt, result
+    from .storage_sweep_state import track
+    from .storage_worktrees import in_use
+
     locked = locked_paths(root)
-    for name in sorted(os.listdir(directory)):
+    report = result() if report is None else report
+    for name in track(sorted(os.listdir(directory)), report):
         path = os.path.join(directory, name)
-        from .storage_worktrees import in_use
         if path in locked or in_use(db, path) or db._exec(
                 "SELECT 1 FROM retirement_preserved_paths WHERE path=?", (path,)).fetchone():
             continue
@@ -238,9 +242,17 @@ def sweep_review_worktrees(db, root: str) -> None:
         conv = db.get_conversation(rows[path]) if path in rows else None
         if conv is not None and not conv.get("archived_at"):
             continue  # a live line is still reviewing here
-        if remove_review_path(path):
-            db._exec("DELETE FROM review_worktrees WHERE path=?", (path,))
+        def remove(path=path):
+            with db._runtime_serialized():
+                if reason := in_use(db, path):
+                    return reason
+                if not remove_review_path(path):
+                    return "it could not be removed"
+                db._exec("DELETE FROM review_worktrees WHERE path=?", (path,))
             logger.info("review worktree sweep: removed %s", path)
+            return None
+
+        attempt(report, path, remove)
     for path in rows:
         if path.startswith(directory + os.sep) and not os.path.isdir(path) and not _registered(root, path):
             db._exec("DELETE FROM review_worktrees WHERE path=?", (path,))

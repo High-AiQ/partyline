@@ -9,6 +9,7 @@ import { resources } from "./resources.svelte.js";
 import { chromeApproval } from "./chrome-approval.svelte.js";
 import { screenStatus } from "./screen-status.svelte.js";
 import { workflowRuns } from "./workflow-runs.svelte.js";
+import { storageCleanup } from "./storage-cleanup.svelte.js";
 import { voicePresets } from "./voice-presets.svelte.js";
 
 export interface RoomWireSink extends RefusalTarget {
@@ -127,6 +128,9 @@ export function onRoomWireEvent(room: RoomWireSink, event: WireEvent, context: W
     case "write_set_grant_request":
     case "memory_request":
       applyPendingWireEvent(event);
+      break;
+    case "storage_cleanup_status":
+      storageCleanup.receive(event.status);
       break;
     case "asr_presets_changed":
       voicePresets.receive(event.settings);

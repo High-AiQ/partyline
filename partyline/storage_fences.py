@@ -8,7 +8,7 @@ import uuid
 from .line_worktree import _git, repo_root, rev
 from .worktree_paths import managed_root
 from .storage_cleanup import attempt, kept, remove_path
-from . import storage_kept, storage_decisions
+from . import storage_kept, storage_decisions, storage_sweep_state as sweeps
 from .storage_mirror import MirrorUnreadable, repository_view
 from .storage_recovery_space import require_space
 from .storage_fence_inventory import folders, mirrors, retention, summarize
@@ -92,7 +92,7 @@ def preserve_view(mirror, view, root, common):
 
 def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None, discard=False):
     repositories = None
-    for folder in folders(db, line):
+    for folder in sweeps.track(list(folders(db, line)), report):
         reason = retention(db, folder, line, purging=discard)
         entries = mirrors(folder, lambda path, error: kept(report, path, error))
         if reason:
