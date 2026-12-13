@@ -1,7 +1,7 @@
 import { mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import StorageCleanup from "./StorageCleanup.svelte";
-import { storageCleanupApi } from "../../lib/storage-api";
+import { storageCleanupApi, type StoragePath } from "../../lib/storage-api";
 import { ApiError } from "../../lib/http";
 import type { StorageCleanupStatus } from "../../lib/storage-cleanup-contracts";
 import { storageCleanup } from "../../state/storage-cleanup.svelte";
@@ -58,7 +58,8 @@ it("cleans in one click and reports kept paths, reasons and idle lines", async (
     expect(clean).toHaveBeenCalledTimes(1);
     expect(refreshed).toHaveBeenCalledTimes(1);
     expect(document.body.textContent).toContain("Net freed 3.0 KB");
-    expect(document.body.textContent).toContain("/repo/clone · 2.0 KB — independent nested repository");
+    expect(document.body.textContent).toContain("independent nested repository · 1 item · 2.0 KB");
+    expect(document.body.textContent).toContain("/repo/clone · 2.0 KB");
   } finally {
     await unmount(component);
   }
@@ -250,6 +251,101 @@ it("recovers a conflict and reloads storage when the wire reconnects", async () 
     expect(load).toHaveBeenCalledTimes(3);
     expect(refreshed).toHaveBeenCalledOnce();
     expect(document.querySelector("button")?.disabled).toBe(false);
+  } finally {
+    await unmount(component);
+  }
+});
+
+const GONE = "owning repository is unavailable; mirror refs retained";
+
+function mirrors(count: number): StoragePath[] {
+  return Array.from({ length: count }, (_, index) => ({
+    path: `/fence/line-${String(index)}/git-0123456789abcdef`,
+    reason: GONE,
+    size_bytes: 100,
+    unavailable_mirror: true,
+  }));
+}
+
+it("groups thousands of kept mirrors under one reason with a bounded preview", async () => {
+  const kept = [
+    ...mirrors(5000),
+    {
+      path: "/repo/ignored",
+      reason: "ignored files outside known caches: 1 paths, 12 bytes; profile",
+      size_bytes: 12,
+      remove_anyway_allowed: true,
+    },
+  ];
+  vi.spyOn(storageCleanupApi, "details").mockResolvedValue({ kept, idle_lines: [], cleanup_status: idle });
+  const component = mount(StorageCleanup, { target: document.body, props: { refreshed: vi.fn() } });
+  try {
+    await settle();
+    expect(document.querySelectorAll("li")).toHaveLength(21);
+    expect(document.body.textContent).toContain(`${GONE} · 5,000 items · 500.0 KB`);
+    expect(document.body.textContent).toContain("and 4,980 more");
+    expect(document.body.textContent).toContain("Remove anyway");
+    const more = [...document.querySelectorAll("button")].find((button) =>
+      button.textContent.includes("Show 100 more"),
+    );
+    more?.click();
+    await settle();
+    expect(document.querySelectorAll("li")).toHaveLength(121);
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("offers one bulk action for unavailable mirrors and respects the single-flight guard", async () => {
+  const kept = [
+    ...mirrors(3),
+    {
+      path: "/fence/p/git-1",
+      reason: "owning repository is unavailable; mirror contains private objects",
+      size_bytes: 9,
+    },
+  ];
+  vi.spyOn(storageCleanupApi, "details").mockResolvedValue({ kept, idle_lines: [], cleanup_status: idle });
+  const cleanup = vi.spyOn(storageCleanupApi, "cleanup").mockResolvedValue({
+    removed: mirrors(3).map((item) => item.path),
+    freed_bytes: 300,
+    skipped: [],
+  });
+  const component = mount(StorageCleanup, { target: document.body, props: { refreshed: vi.fn() } });
+  try {
+    await settle();
+    const bulk = [...document.querySelectorAll("button")].filter((button) =>
+      button.textContent.includes("Remove 3 unavailable mirrors"),
+    );
+    expect(bulk).toHaveLength(1);
+    expect(document.body.textContent).toContain("mirror contains private objects · 1 item");
+    bulk[0]?.click();
+    await settle();
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith([], true);
+    expect(document.body.textContent).toContain("Net freed 300 B");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("disables the bulk action while a sweep runs", async () => {
+  const active: StorageCleanupStatus = { ...idle, started_at: 1, trigger: "manual", running: true };
+  vi.spyOn(storageCleanupApi, "details").mockResolvedValue({
+    kept: mirrors(2),
+    idle_lines: [],
+    cleanup_status: active,
+  });
+  const cleanup = vi.spyOn(storageCleanupApi, "cleanup");
+  const component = mount(StorageCleanup, { target: document.body, props: { refreshed: vi.fn() } });
+  try {
+    await settle();
+    const bulk = [...document.querySelectorAll("button")].find((button) =>
+      button.textContent.includes("unavailable mirrors"),
+    );
+    expect(bulk?.disabled).toBe(true);
+    bulk?.click();
+    await settle();
+    expect(cleanup).not.toHaveBeenCalled();
   } finally {
     await unmount(component);
   }

@@ -1,44 +1,19 @@
 """Reclaim purged lines' private refs only after anchoring every tip in its owner."""
 
 import errno
-import hashlib
 import subprocess
 import uuid
 
-from .line_worktree import _git, repo_root, rev
-from .worktree_paths import managed_root
+from .line_worktree import _git, rev
 from .storage_cleanup import attempt, kept, remove_path
 from . import storage_kept, storage_decisions, storage_sweep_state as sweeps
 from .storage_mirror import MirrorUnreadable, repository_view
 from .storage_recovery_space import require_space
 from .storage_fence_inventory import folders, mirrors, retention, summarize
 from .storage_lfs_rescue import rescue
-
-
-def owners(db, line=None):
-    if line:
-        from .task_workspaces import workspaces
-        roots = {item['repository'] for item in workspaces(db, line['id'])}
-        if root := managed_root(line.get('cwd') or ''):
-            roots.add(root)
-        for att in db.list_attachments(line['id']):
-            if root := repo_root(att.get('cwd')):
-                roots.add(root)
-    else:
-        # Metadata is enough to coalesce thousands of attachments before Git.
-        cwds = {row['cwd'] for row in db._exec(
-            'SELECT cwd FROM conversations UNION SELECT cwd FROM attachments').fetchall() if row['cwd']}
-        cwds = {managed_root(cwd) or cwd for cwd in cwds}
-        roots = {root for cwd in cwds if (root := repo_root(cwd))}
-        roots.update(row['repository'] for row in
-                     db._exec('SELECT repository FROM task_workspaces').fetchall())
-    result = {}
-    for root in roots:
-        common = rev(root, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-        if common:
-            key = hashlib.sha256(common.encode()).hexdigest()[:16]
-            result['git-' + key] = (root, common)
-    return result
+from .storage_fence_owners import owners, recorded_owner
+from .storage_unavailable_mirrors import (
+    NOT_A_MIRROR, PRIVATE_OBJECTS, UNAVAILABLE, has_private_objects, recognized)
 
 
 def preserve(mirror, root, common):
@@ -60,6 +35,15 @@ def mirror_refs(view):
     return done.stdout.splitlines()
 
 
+def recoverable(view, tip):
+    """Whether the mirror's own object store (the view also reaches the repository's) has ``tip``."""
+    done = subprocess.run(['git', '--git-dir', str(view), 'cat-file', '-e', tip],
+                          capture_output=True, text=True, timeout=30)
+    if done.returncode > 1 or done.stderr.strip():  # a damaged pack may hold the only copy
+        raise ValueError('cannot inspect mirror objects: ' + done.stderr.strip())
+    return done.returncode == 0
+
+
 def preserve_view(mirror, view, root, common):
     before = mirror_refs(view)
     durable = _git('for-each-ref', '--format=%(objectname)', cwd=root)
@@ -73,6 +57,8 @@ def preserve_view(mirror, view, root, common):
         recovery = ('refs/partyline/discarded/storage-' + uuid.uuid4().hex
                     + f'/{mirror.parent.name}/mirror')  # fence folders are keyed by line id
         if _git('cat-file', '-e', tip, cwd=root).returncode:
+            if not recoverable(view, tip):
+                continue  # a dangling pointer: no object for it survives anywhere
             require_space(common, mirror / 'objects', registered=False)
             done = subprocess.run(['git', 'fetch', '--no-write-fetch-head', str(view),
                                    f'{ref}:{recovery}'], cwd=root,
@@ -90,7 +76,8 @@ def preserve_view(mirror, view, root, common):
     return None
 
 
-def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None, discard=False):
+def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None, discard=False,
+                 remove_unavailable_mirrors=False):
     repositories = None
     for folder in sweeps.track(list(folders(db, line)), report):
         reason = retention(db, folder, line, purging=discard)
@@ -110,15 +97,21 @@ def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None, di
             def clean(mirror=mirror, folder=folder, repositories=repositories):
                 if reason := retention(db, folder, line, purging=discard):
                     return reason
-                if mirror.name not in repositories and not discard:
-                    reason = 'owning repository is unavailable; mirror refs retained'
-                    storage_kept.remember(db, mirror, reason)
-                    return reason
+                owner = repositories.get(mirror.name) or (None if discard else recorded_owner(mirror))
+                unowned = owner is None and not discard
+                if unowned:
+                    # Ref-only pointers lose no data; any private object keeps the mirror.
+                    reason = (UNAVAILABLE if not remove_unavailable_mirrors else
+                              NOT_A_MIRROR if not recognized(mirror) else
+                              PRIVATE_OBJECTS if has_private_objects(mirror) else None)
+                    if reason:
+                        storage_kept.remember(db, mirror, reason)
+                        return reason
                 suppress = False
                 try:
                     reason = None
-                    if not discard:  # a deliberate delete anchors nothing
-                        root, common = repositories[mirror.name]
+                    if not discard and not unowned:  # a deliberate delete anchors nothing
+                        root, common = owner
                         if recovery:
                             recovery.watch(common)
                         reason = preserve(mirror, root, common)
@@ -132,6 +125,10 @@ def clean_fences(db, report, line=None, *, retry_failed=False, recovery=None, di
                 with db._runtime_serialized():
                     if reason := retention(db, folder, line, purging=discard):
                         return reason
+                    if unowned and not recognized(mirror):
+                        return NOT_A_MIRROR
+                    if unowned and has_private_objects(mirror):
+                        return PRIVATE_OBJECTS
                     remove_path(mirror)
                     storage_kept.forget(db, mirror)
                     return None

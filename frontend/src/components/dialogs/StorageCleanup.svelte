@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import SettingRow from "../settings/SettingRow.svelte";
+  import StorageKeptGroups from "./StorageKeptGroups.svelte";
   import { ApiError } from "../../lib/http";
   import { storageCleanup } from "../../state/storage-cleanup.svelte";
   import { sectionShown } from "../settings/section-shown";
@@ -58,13 +59,15 @@
     });
   });
 
-  async function clean(path?: string): Promise<void> {
+  async function clean(removeAnyway: string[] = [], removeUnavailable = false): Promise<void> {
     if (disabled) return;
     const before = storageCleanup.completions;
     busy = true;
     error = "";
     try {
-      const cleaned = await storageCleanupApi.cleanup(path ? [path] : []);
+      const cleaned = removeUnavailable
+        ? await storageCleanupApi.cleanup([], true)
+        : await storageCleanupApi.cleanup(removeAnyway);
       if (before === storageCleanup.completions) {
         refreshed();
         await load();
@@ -109,37 +112,18 @@
   {#if result?.skipped.length}
     <details class="text-[12px] text-cream-dim">
       <summary>Kept {result.skipped.length} items</summary>
-      <ul>
-        {#each result.skipped as item, index (index)}
-          <li class="break-words py-1">
-            {item.path} · {humanSize(item.size_bytes)} — {item.reason}
-            {#if item.remove_anyway_allowed}
-              <button type="button" {disabled} onclick={() => void clean(item.path)}
-                >Remove anyway<span class="sr-only"> {item.path}</span></button
-              >
-              <span>Ignored files will be deleted.</span>
-            {/if}
-          </li>
-        {/each}
-      </ul>
+      <StorageKeptGroups items={result.skipped} {disabled} onremove={(path: string) => void clean([path])} />
     </details>
   {/if}
   {#if kept.length}
     <details class="text-[12px] text-cream-dim">
       <summary>Kept worktrees, mirrors and orphans ({kept.length})</summary>
-      <ul>
-        {#each kept as item, index (index)}
-          <li class="break-words py-1">
-            {item.path} · {humanSize(item.size_bytes)} — {item.reason}
-            {#if item.remove_anyway_allowed}
-              <button type="button" {disabled} onclick={() => void clean(item.path)}
-                >Remove anyway<span class="sr-only"> {item.path}</span></button
-              >
-              <span>Ignored files will be deleted.</span>
-            {/if}
-          </li>
-        {/each}
-      </ul>
+      <StorageKeptGroups
+        items={kept}
+        {disabled}
+        onremove={(path: string) => void clean([path])}
+        onbulk={() => void clean([], true)}
+      />
     </details>
   {/if}
   {#if protectedMirrors.length}
