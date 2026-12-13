@@ -9,6 +9,8 @@ or its hooks — so the fence shares only what commits genuinely need:
 - ``objects/`` — content-addressed and immutable once written; shared and
   writable, because the commit a line hands its captain must exist in the
   real object store or the accept fast-forward cannot find it.
+- ``lfs/`` — Git LFS object storage, shared and writable as one mount so
+  unpushed LFS objects reach the person's checkout and review worktrees.
 - ``refs/``, ``logs/``, ``packed-refs`` — served as a private copy-on-write
   mirror mounted over the real paths. The process reads fresh sibling refs
   and commits to its own branch freely, but every write lands in the
@@ -33,6 +35,7 @@ import os
 import shutil
 import tempfile
 
+from .git_fence_lfs import darwin_lfs_paths, lfs_bind
 from .git_fence_root import refresh as refresh_root_mirror
 from .git_fence_packed import merged_packed_refs
 
@@ -242,6 +245,7 @@ def darwin_write_paths(cwd: str) -> list[str]:
     for name in ("objects", "refs", "logs"):
         candidates.append(os.path.join(common, name))
     candidates.append(os.path.join(common, "packed-refs"))
+    candidates += darwin_lfs_paths(common)
     return [path for path in candidates if os.path.lexists(path)]
 
 
@@ -279,6 +283,7 @@ def git_binds(cwd: str, conv_id: str, *, protected: str | None = None) -> list[t
     binds = [
         (mirror, common, False),
         (os.path.join(common, "objects"), os.path.join(common, "objects"), False),
+        *lfs_bind(cwd, common, mirror),  # one mount: git-lfs renames tmp/ into objects/
         (os.path.join(common, "hooks"), os.path.join(common, "hooks"), True),
         (os.path.join(common, "config"), os.path.join(common, "config"), True),
         (os.path.join(common, "worktrees"), os.path.join(common, "worktrees"), True),

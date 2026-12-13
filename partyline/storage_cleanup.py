@@ -136,7 +136,7 @@ def cleanup(db, *, attachment_id=None, line=None, purging=False, retry_failed=Fa
             steps.append(('worktrees', lambda: clean_worktrees(db, report, line, purging=purging,
                                                                retry_failed=retry_failed, recovery=recovery,
                                                                remove_anyway=remove_anyway)))
-            if line is None or purging:
+            if line is None or purging or line.get('archived_at'):  # retired lines free their mirrors
                 steps.append(('fences', lambda: clean_fences(db, report, line, retry_failed=retry_failed,
                                                              recovery=recovery, discard=purging)))
         for name, step in steps:

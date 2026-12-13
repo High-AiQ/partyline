@@ -116,7 +116,8 @@ in, never written through), plus a worktree of every clone under the root folder
 relative path, each on `line/<slug>` in its own real clone and recorded in `task_workspaces`.
 The fence binds each worktree's git like a single-worktree line and protects its real clone.
 
-All attachments on a line share its Git refs mirror. Every launch refreshes sibling
+All attachments on a line share its Git refs mirror (and, for Git LFS repositories, the
+repository's real `.git/lfs` object store, so unpushed LFS objects stay visible to review). Every launch refreshes sibling
 refs while preserving the line branch and the launching worktree's HEAD branch in
 loose refs, packed refs, and reflogs. A detached reviewer launch must preserve the
 line branch too, including when its unpublished tip exists only in packed refs.
@@ -324,7 +325,8 @@ specific reason. Unsupported directories, FIFOs, sockets and devices are refused
 the path and kind; independent nested clones remain protected.
 
 Retirement checks the whole selected subtree, then removes owned worktrees and host branch
-refs deepest first. Recovery refs remain; private fence mirror refs are also retained.
+refs deepest first. Recovery refs remain; private fence mirror tips are anchored in recovery refs too, and the
+mirror is reclaimed once no process of the line is live or restart-planned.
 A guard refusal has no side effects: every flag and every Git inspection runs before any
 process is stopped or worktree removed. An operational failure during removal can leave a
 partially removed directory, but its registration remains until the directory is gone.

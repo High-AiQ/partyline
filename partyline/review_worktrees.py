@@ -76,6 +76,23 @@ def _pinned_at(root: str, path: str, full: str) -> bool:
     return _registered(root, path) and rev(path, "rev-parse", "HEAD") == full
 
 
+def _adopt_private_lfs(root: str, conv_id: str) -> None:
+    """Expose a pre-share fence mirror's unpushed LFS objects before the checkout smudges them."""
+    from .git_fence import mirror_store
+    from .git_fence_lfs import adopt_private_store
+
+    mirror = mirror_store(root, conv_id)
+    if mirror:
+        try:
+            adopt_private_store(os.path.join(root, ".git"), mirror)
+        except (OSError, ValueError) as exc:
+            raise ReviewError(
+                409, f"unpushed Git LFS objects held in this line's fence mirror cannot be "
+                     f"exposed to a review checkout ({exc}); resolve the conflicting entry "
+                     "under the repository's .git/lfs/objects, then request the review again"
+            ) from exc
+
+
 def create_review_worktree(db, conv_id: str, sha: str, repository: str = "") -> dict:
     """Check a SHA out at ``<repo>/.review/<sha>`` and record it on the line.
 
@@ -119,6 +136,7 @@ def create_review_worktree(db, conv_id: str, sha: str, repository: str = "") -> 
                 409, f"a stale review checkout occupies {path} and git will not release it"
             )
     if not os.path.isdir(path):
+        _adopt_private_lfs(root, conv_id)
         _git("worktree", "prune", cwd=root)  # a hand-deleted checkout leaves a stale registration
         done = add_worktree(root, path, "--detach", path, full, git=_git)
         if done.returncode != 0:

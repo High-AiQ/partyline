@@ -7,10 +7,10 @@ import shutil
 import tempfile
 
 
-_EXCLUDES = {"config", "hooks", "objects", "packed-refs", "refs", "logs", "worktrees"}
+_EXCLUDES = {"config", "hooks", "lfs", "objects", "packed-refs", "refs", "logs", "worktrees"}
 
 
-def _ensure_directory(path: str) -> None:
+def ensure_directory(path: str) -> None:
     if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
         os.unlink(path)
     os.makedirs(path, exist_ok=True)
@@ -19,7 +19,7 @@ def _ensure_directory(path: str) -> None:
 def _copy_file(source: str, mirror: str, name: str) -> None:
     target = os.path.join(mirror, name)
     parent = os.path.dirname(target)
-    _ensure_directory(parent)
+    ensure_directory(parent)
     fd, temporary = tempfile.mkstemp(dir=parent)
     os.close(fd)
     try:
@@ -32,7 +32,7 @@ def _copy_file(source: str, mirror: str, name: str) -> None:
 
 def refresh(common: str, mirror: str) -> None:
     """Copy current root-level Git files into the line's private overlay."""
-    _ensure_directory(mirror)
+    ensure_directory(mirror)
     for name in os.listdir(common):
         if name in _EXCLUDES:
             continue
@@ -44,7 +44,7 @@ def refresh(common: str, mirror: str) -> None:
                 dirs[:] = [item for item in dirs
                            if not os.path.islink(os.path.join(base, item))]
                 relative = os.path.relpath(base, common)
-                _ensure_directory(os.path.join(mirror, relative))
+                ensure_directory(os.path.join(mirror, relative))
                 for filename in files:
                     source_file = os.path.join(base, filename)
                     if os.path.isfile(source_file) and not os.path.islink(source_file):
