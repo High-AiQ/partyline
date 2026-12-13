@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from partyline import reports
 from partyline.orchestrator_contracts import ReviewRequestIn, VerdictIn
-from partyline.orchestrator_notices import tell
+from partyline.orchestrator_notices import compact_wake, tell
 from partyline.orchestrator_service import request_review, review_verdict
 from tests.orchestrator_fixture import TaskFixture
 
@@ -32,10 +32,10 @@ class RereviewTest(TaskFixture):
         with patch('partyline.orchestrator_notices.tell', wraps=tell) as wake:
             second = await self.request(sha)
             self.assertNotEqual(second['report_id'], first_id)
+            record = reports.get(self.db, second['report_id'])
             wake.assert_awaited_once_with(
                 self.runtime, 'captain',
-                reports.report_pointer(second['report_id'], 'root'))
-            record = reports.get(self.db, second['report_id'])
+                compact_wake(self.db, second, record))
             self.assertIsNotNone(record['notified_at'])
             self.assertIn('round 2', record['body'])
             self.assertIn(sha, record['body'])
@@ -67,9 +67,10 @@ class RereviewTest(TaskFixture):
             approved = await review_verdict(self.runtime, reviewer, self.conv_id,
                                             VerdictIn(verdict='approve', findings='verified'))
             self.assertNotEqual(approved['report_id'], first_id)
+            approved_record = reports.get(self.db, approved['report_id'])
             wake.assert_awaited_once_with(
                 self.runtime, 'captain',
-                reports.report_pointer(approved['report_id'], 'root'))
+                compact_wake(self.db, approved, approved_record))
             await self.request(second['sha'])
             wake.assert_awaited_once()
         self.assertIsNotNone(reports.get(self.db, approved['report_id'])['notified_at'])

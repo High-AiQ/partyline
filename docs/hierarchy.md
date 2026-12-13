@@ -1417,6 +1417,15 @@ that wake path. Failed reviewer admission tells the implementer and root explici
 and leaves the request retryable. Reviewers are ordinary managed PTY attachments,
 so fleet restart plans include them alongside implementers. Terminal reports are
 stored once per task and notification delivery is retried if the root is unavailable.
+The wake that reaches the root captain is a single bounded line (`<= 650` characters)
+carrying the task's name and tag, status, round (when `> 0`), exact SHA(s) per
+repository, any unverified-SHA warning, both ends of the stored summary/findings/blocker,
+and the expand lookup (`reports(operation="get", report_id=<id>)` /
+`GET /api/conversations/<root_id>/reports/<id>`). Task packs and reviewer hand-offs state
+only the participant's own structured calls with their exact HTTP fallback routes and
+payloads (`captain(op="<tool>", args={...})` or the authenticated `agent_client.py`
+helper when a direct tool is missing) and instruct workers never to follow a structured
+terminal call with a duplicate chat recap.
 
 The root captain (the live lead of the task's `root_id`) retires finished task lines
 through the normal archive and `retire_child` paths, including `include_children` and

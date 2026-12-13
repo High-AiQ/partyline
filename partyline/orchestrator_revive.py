@@ -13,8 +13,9 @@ from contextlib import contextmanager
 from fastapi import HTTPException
 
 from . import reports
+from .orchestrator_actions import verdict_hint
 from .review_test_guidance import SCOPED_REVIEW_TESTS
-from .orchestrator_notices import handed_to, tell
+from .orchestrator_notices import compact_wake, handed_to, tell
 from .orchestrator_staff import ensure_reviewer, restart
 from .reattach_queue import is_queued, queued_detail
 from .orchestrator_store import attachment_task, require_root, task
@@ -74,7 +75,9 @@ async def brief_reviewer(runtime, row, reviewer):
     await tell(runtime, reviewer['id'],
                where + guidance + f"{row['what']} — {row['location']}. "
                'Call review_verdict(approve|changes, findings, sha=SHA); for multiple repositories, '
-               'pass repositories with every repository and SHA. Never push or implement. '
+               'pass repositories with every repository and SHA. '
+               + verdict_hint(row['conv_id'], row['sha'], many=len(repos) > 1) +
+               'Never push or implement. '
                'Your approval is acceptance; the root captain merges.' + note,
                source=(row['implementer_id'], row['conv_id']))
 
@@ -178,7 +181,7 @@ async def reviewer_exited(runtime, att_id):
         from .mention_relay import live_manager
         captain = live_manager(runtime, row['root_id'])
         if captain is not None:
-            await tell(runtime, captain['id'], reports.report_pointer(record['id'], row['root_id']))
+            await tell(runtime, captain['id'], compact_wake(db, row, record))
 
 
 def on_status(runtime, att_id, value):

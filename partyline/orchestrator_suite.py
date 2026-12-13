@@ -7,6 +7,7 @@ import time
 from fastapi import HTTPException
 
 from .line_worktree import line_cwd, rev
+from .orchestrator_actions import block
 from .orchestrator_share_ref import _commit
 from .orchestrator_store import task
 from .review_scope import _named
@@ -88,13 +89,14 @@ def save_repositories(db, conv_id, repositories):
 
 
 def suite_brief(row):
+    """The suite runner's instructions, ending in its own calls and their routes."""
     parts = [SUITE]
     for repo in row['suite_repositories']:
         commits = ', '.join(f"{item['sha']} (task {item['task'] or 'explicit SHA'})"
                             for item in repo['batch'])
         parts.append(f"Repository: {repo['repository']}. Worktree: {repo.get('path')}. "
                      f"Ordered batch: {commits}. ")
-    return ''.join(parts)
+    return ''.join(parts) + block(row['conv_id'], 'implementer', 'suite')
 
 
 def suite_goal(goal, row):
