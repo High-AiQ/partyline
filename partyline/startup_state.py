@@ -31,6 +31,7 @@ import logging
 import time
 from pathlib import Path
 
+from . import storage_sweep_state as sweeps
 from .legacy_tmp import reap_legacy_temp
 from .tmp_migration import reap_previous_tmp_root
 
@@ -184,7 +185,9 @@ async def engage_startup(runtime, *, prepared=False) -> None:
     if not prepared:
         await prepare_startup(runtime)
     try:
-        await asyncio.to_thread(sweep_orphaned_worktrees, runtime.db)
+        await sweeps.run_async(runtime, "startup", lambda: _sweep_storage(runtime.db))
+    except sweeps.SweepAlreadyRunning:
+        pass  # a manual sweep already owns full-sweep admission
     except Exception:
         logger.exception("worktree sweep failed; continuing")
     try:
@@ -209,18 +212,24 @@ async def engage_startup(runtime, *, prepared=False) -> None:
 
 
 def sweep_orphaned_worktrees(db):
-    """Delegate to the worktree sweeper without importing the server here."""
-    from .storage_cleanup import cleanup
+    """Run line and auxiliary storage cleanup under the same admission."""
+    return sweeps.run(db, "startup", lambda: _sweep_storage(db))
 
-    report = cleanup(db)
+
+def _sweep_storage(db):
+    from .storage_cleanup import collect
+
+    report = collect(db)
     # Preserve the existing auxiliary startup sweep alongside line storage cleanup.
     from .storage_survey import known_repositories
     from .review_worktrees import sweep_review_worktrees
     from .scratch_worktrees import sweep_scratch_worktrees
+    sweeps.phase("auxiliary", report)
     for root in known_repositories(db):
         for sweep in (sweep_review_worktrees, sweep_scratch_worktrees):
             try:
-                sweep(db, root)
+                sweep(db, root, report=report)
             except Exception:
+                sweeps.failed("Some auxiliary worktree cleanup failed.")
                 logger.exception("auxiliary worktree sweep failed for %s; continuing", root)
     return report

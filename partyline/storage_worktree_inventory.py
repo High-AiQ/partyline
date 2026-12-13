@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 from .line_worktree import _git, repo_root, WORKTREES_DIR
+from .storage_worktree_protection import ancestors
 from .task_workspaces import workspaces
 from .worktree_paths import managed_root
 
@@ -41,7 +42,8 @@ def candidates(db, line=None):
         return line_candidates(db, line)
     lines = db.list_conversations() + db.list_conversations(archived=True)
     roots, owners, found = set(), {}, {}
-    cwds = {row['cwd'] for row in db._exec('SELECT cwd FROM attachments WHERE cwd IS NOT NULL').fetchall()}
+    cwds = {row['cwd'] for row in db._exec(
+        'SELECT DISTINCT cwd FROM attachments WHERE cwd IS NOT NULL').fetchall()}
     for conv in lines:
         cwd = conv.get('cwd')
         if cwd:
@@ -66,11 +68,13 @@ def candidates(db, line=None):
                     found[path] = root
         except (OSError, subprocess.SubprocessError):
             logger.exception('cannot enumerate worktrees in %s; continuing', root)
+    managed_owners = {cwd: conv for cwd, conv in owners.items() if managed_root(cwd)}
     result = []
     for path, root in sorted(found.items(), key=lambda item: (-item[0].count(os.sep), item[0])):
-        owner = owners.get(os.path.realpath(path))
+        canonical = os.path.realpath(path)
+        owner = owners.get(canonical)
         if owner is None:
-            owner = next((conv for cwd, conv in owners.items() if managed_root(cwd)
-                          and path.startswith(cwd + os.sep)), None)
+            owner = next((managed_owners[parent] for parent in ancestors(canonical)
+                          if parent in managed_owners), None)
         result.append((root, path, owner))
     return result

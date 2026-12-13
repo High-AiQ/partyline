@@ -1,10 +1,8 @@
 """Event-driven storage reclamation. All callers run this work in a thread."""
 
-from contextlib import nullcontext
 import logging
 import os
 from pathlib import Path
-import threading
 
 from . import storage_survey as survey
 from .agent_connection import connection_directory
@@ -13,10 +11,9 @@ from .storage_removal import RetainedEntries, remove_contents
 from .storage_recovery_accounting import RecoveryAccounting
 from .storage_recovery_space import RecoverySpaceError
 from .purge_timing import purge_step
-from . import storage_kept, turn_usage
+from . import storage_kept, storage_sweep_state as sweeps, turn_usage
 
 logger = logging.getLogger(__name__)
-_lock = threading.Lock()
 
 
 def result():
@@ -63,92 +60,108 @@ def remove_path(path, *, excluded=()):
 
 
 def clean_attachments(db, report, ident=None, *, purging=False):
+    homes = []
     for kind in survey.SESSION_HOME_KINDS:
         base = Path(survey.SESSIONS_ROOT) / kind
-        homes = ([base / ident] if ident else sorted(base.iterdir())) if base.is_dir() else []
-        for home in homes if not base.is_symlink() else []:
-            if (ident and home.name != ident) or home.is_symlink() or not home.is_dir():
-                continue
-            if reason := attachment_reason(db, home.name):
-                kept(report, home, reason)
-                continue
-
-            def clean(home=home, kind=kind):
-                with db._runtime_serialized():
-                    reason = attachment_reason(db, home.name)
-                    if reason:
-                        return reason
-                    # Reclassify after sizing: a restored line must keep its session.
-                    att = db.get_attachment(home.name)
-                    conv = db.get_conversation(att['conv_id']) if att else None
-                    resumable = not purging and survey.resumable(att, conv, kind)  # a delete keeps no session
-                    target = home / 'cache' if resumable else home
-                    if target.exists():
-                        remove_path(target)
-                    return 'it can still be resumed (cache cleared)' if resumable else None
-
-            attempt(report, home, clean)
+        if base.is_dir() and not base.is_symlink():
+            homes.extend((kind, home) for home in ([base / ident] if ident else sorted(base.iterdir())))
     base = connection_directory(db.path)
-    if base.is_symlink() or not base.is_dir():
-        return
-    paths = ([base / (ident + suffix) for suffix in ('.json', CONFIG_SUFFIX)]
-             if ident else sorted(base.iterdir()))
-    for path in paths:
-        suffix = CONFIG_SUFFIX if path.name.endswith(CONFIG_SUFFIX) else '.json'
-        if not path.name.endswith(suffix) or path.is_symlink() or not path.is_file():
+    paths = []
+    if not base.is_symlink() and base.is_dir():
+        paths = ([base / (ident + suffix) for suffix in ('.json', CONFIG_SUFFIX)]
+                 if ident else sorted(base.iterdir()))
+    for kind, home in sweeps.track(homes + [(None, path) for path in paths], report):
+        if kind is None:
+            clean_connection(db, report, home, ident)
             continue
-        owner = path.name[:-len(suffix)]
-        if ident and owner != ident:
+        if home.is_symlink() or not home.is_dir():
+            continue
+        if reason := attachment_reason(db, home.name):
+            kept(report, home, reason)
             continue
 
-        def clean(path=path, owner=owner):
+        def clean(home=home, kind=kind):
             with db._runtime_serialized():
-                reason = attachment_reason(db, owner)
+                reason = attachment_reason(db, home.name)
                 if reason:
                     return reason
-                remove_path(path)
-                return None
+                # Reclassify after sizing: a restored line must keep its session.
+                att = db.get_attachment(home.name)
+                conv = db.get_conversation(att['conv_id']) if att else None
+                resumable = not purging and survey.resumable(att, conv, kind)
+                target = home / 'cache' if resumable else home
+                if target.exists():
+                    remove_path(target)
+                return 'it can still be resumed (cache cleared)' if resumable else None
 
-        attempt(report, path, clean)
+        attempt(report, home, clean)
 
 
-def cleanup(db, *, attachment_id=None, line=None, purging=False, retry_failed=False, remove_anyway=()):
-    """Serialize full sweeps only; lifecycle cleanup must never queue behind them."""
+def clean_connection(db, report, path, ident):
+    suffix = CONFIG_SUFFIX if path.name.endswith(CONFIG_SUFFIX) else '.json'
+    if not path.name.endswith(suffix) or path.is_symlink() or not path.is_file():
+        return
+    owner = path.name[:-len(suffix)]
+    if ident and owner != ident:
+        return
+
+    def clean():
+        with db._runtime_serialized():
+            reason = attachment_reason(db, owner)
+            if reason:
+                return reason
+            remove_path(path)
+            return None
+
+    attempt(report, path, clean)
+
+
+def cleanup(db, *, attachment_id=None, line=None, **options):
+    """Lifecycle cleanup bypasses full-sweep admission."""
+    if attachment_id is None and line is None:
+        return sweeps.run(db, "manual", lambda: collect(db, **options))
+    return collect(db, attachment_id=attachment_id, line=line, **options)
+
+
+def collect(db, *, attachment_id=None, line=None, purging=False, retry_failed=False, remove_anyway=()):
     full_sweep = attachment_id is None and line is None
-    with _lock if full_sweep else nullcontext():
-        report = result()
-        recovery = RecoveryAccounting()
+    report = result()
+    recovery = RecoveryAccounting()
+    if full_sweep:
+        storage_kept.prune(db)
+        turn_usage.prune(db)  # model usage records expire after about 30 days
+    ids = ([attachment_id] if attachment_id else
+           [att['id'] for att in db.list_attachments(line['id'])] if line else [None])
+    steps = []
+    purge_args = {'purging': True} if purging else {}  # a stand-in cleanup keeps its old signature
+    if not purging:  # a purge leaves the shared telemetry expiry to its background sweep
+        from .tool_telemetry import prune
+        steps.append(('telemetry', lambda: prune(db)))
+    steps += [('attachments', lambda ident=ident: clean_attachments(db, report, ident, **purge_args))
+              for ident in ids]
+    if attachment_id is None:
+        from .storage_worktrees import clean_worktrees
+        from .storage_fences import clean_fences
+        steps.append(('worktrees', lambda: clean_worktrees(db, report, line, purging=purging,
+                                                           retry_failed=retry_failed, recovery=recovery,
+                                                           remove_anyway=remove_anyway)))
+        if line is None or purging or line.get('archived_at'):  # retired lines free their mirrors
+            steps.append(('fences', lambda: clean_fences(db, report, line, retry_failed=retry_failed,
+                                                         recovery=recovery, discard=purging)))
+    for name, step in steps:
         if full_sweep:
-            storage_kept.prune(db)
-            turn_usage.prune(db)  # model usage records expire after about 30 days
-        ids = ([attachment_id] if attachment_id else
-               [att['id'] for att in db.list_attachments(line['id'])] if line else [None])
-        steps = []
-        purge_args = {'purging': True} if purging else {}  # a stand-in cleanup keeps its old signature
-        if not purging:  # a purge leaves the shared telemetry expiry to its background sweep
-            from .tool_telemetry import prune
-            steps.append(('telemetry', lambda: prune(db)))
-        steps += [('attachments', lambda ident=ident: clean_attachments(db, report, ident, **purge_args))
-                  for ident in ids]
-        if attachment_id is None:
-            from .storage_worktrees import clean_worktrees
-            from .storage_fences import clean_fences
-            steps.append(('worktrees', lambda: clean_worktrees(db, report, line, purging=purging,
-                                                               retry_failed=retry_failed, recovery=recovery,
-                                                               remove_anyway=remove_anyway)))
-            if line is None or purging or line.get('archived_at'):  # retired lines free their mirrors
-                steps.append(('fences', lambda: clean_fences(db, report, line, retry_failed=retry_failed,
-                                                             recovery=recovery, discard=purging)))
-        for name, step in steps:
-            try:
-                with purge_step('storage ' + name, line['id'] if line else ''):
-                    step()
-            except Exception:
-                logger.exception('storage cleanup step failed; continuing')
-        report['freed_bytes'] = max(0, report['freed_bytes'] - recovery.growth())
-        if full_sweep:
-            storage_kept.prune(db)
-        return report
+            sweeps.phase(name, report)
+        try:
+            with purge_step('storage ' + name, line['id'] if line else ''):
+                step()
+        except Exception:
+            if full_sweep:
+                sweeps.failed(f"Some storage cleanup steps failed ({name}).")
+            logger.exception('storage cleanup step failed; continuing')
+    report['freed_bytes'] = max(0, report['freed_bytes'] - recovery.growth())
+    if full_sweep:
+        storage_kept.prune(db)
+    return report
 
 
 async def automatic(db, **kwargs):
@@ -156,6 +169,8 @@ async def automatic(db, **kwargs):
 
     try:
         return await asyncio.to_thread(cleanup, db, **kwargs)
+    except sweeps.SweepAlreadyRunning:
+        return result()
     except Exception:
         logger.exception('automatic storage cleanup failed; continuing')
         return result()

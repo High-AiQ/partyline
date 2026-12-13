@@ -123,10 +123,11 @@ class ExitStopsScopeTest(unittest.IsolatedAsyncioTestCase):
 class StartupAndTestHygieneTest(unittest.IsolatedAsyncioTestCase):
     async def test_startup_sweeps_while_sparing_live_attachment_scopes(self):
         live = SimpleNamespace(memory_scope=unit("a"))
-        runtime = SimpleNamespace(db=Mock(), live={"att": live})
+        runtime = SimpleNamespace(db=Mock(), live={"att": live}, broadcast_all=AsyncMock())
         sweep = Mock(return_value=0)
+        report = {"removed": [], "skipped": [], "freed_bytes": 0}
         with patch.object(startup_state, "post_interruption_notices", AsyncMock()), \
-                patch.object(startup_state, "sweep_orphaned_worktrees"), \
+                patch.object(startup_state, "_sweep_storage", return_value=report), \
                 patch.object(startup_state, "reap_legacy_temp"), \
                 patch.object(startup_state, "reap_previous_tmp_root"), \
                 patch.object(scope_sweep, "sweep_empty_scopes", sweep):

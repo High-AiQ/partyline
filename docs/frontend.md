@@ -232,3 +232,7 @@ closes its test panels, which cancels a test take. The Voice tab refetches its l
 own failed listing with backoff, and retries at once when shown again. A tab that grows — Computers, when screen pairing lands — replaces only its own
 component in `components/settings/sections/`. Settings shows only settings that exist and do
 something on this server.
+
+Settings → Storage loads `cleanup_status` with its inventory. The shared runes state
+receives `storage_cleanup_status` WebSocket events for startup and manual sweeps.
+A completion or wire reconnect refreshes both inventory and usage totals when the tab is shown.

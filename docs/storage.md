@@ -45,9 +45,10 @@ continues with other candidates. Walks, Git commands, and removal run in threads
 every candidate is rechecked immediately before deletion. Size walks and recovery snapshots run outside the shared runtime ownership lock.
 Only each candidate's final recheck and removal take that lock, so other processes
 can receive messages and start while the sweep prepares the next candidate.
-Only full sweeps serialize with one another. Attachment and line cleanup bypass
-that sweep lock, so detach, exit broadcasts and retirement do not wait behind a
-startup or manual sweep. Per-candidate ownership checks protect concurrent removal.
+Startup and manual full sweeps share one active slot. A duplicate manual request
+receives HTTP 409 with `storage cleanup is already running`. Startup holds the slot
+through its auxiliary review and scratch sweep. Attachment and line cleanup can run
+alongside a full sweep. Per-candidate ownership checks protect concurrent removal.
 Retirement and archive events clean only their own lines; startup housekeeping
 runs in the background so serving requests and reattachment can begin immediately.
 A resume claims its starting state before publishing connection files and staging
@@ -109,10 +110,13 @@ described above.
 returns `{removed, freed_bytes, skipped}`, and shows bytes freed plus every kept
 path, size and reason. `GET /api/storage/details` lists kept worktrees/orphans and
 open lines with no live process and no messages for more than 14 days, including
-worktree sizes. Idle lines are only flagged; cleanup never retires them. A purge with attachments
-in the saved restart plan is refused until the plan is cleared, so its ownership
-records continue protecting their files. Category
-Clear remains available separately with its confirmation dialog.
+worktree sizes. It also returns `cleanup_status` with the current or last full sweep.
+While a sweep runs, `storage_cleanup_status` events update Settings with the phase,
+processed count and reclaimed bytes. **Clean up now** and **Remove anyway** are disabled
+until the sweep finishes, then Settings refreshes the inventory and storage totals.
+Cleanup flags idle lines for review. A purge with attachments in the saved restart plan
+is refused until the plan is cleared, so its ownership records continue protecting
+their files. Category Clear remains available separately with its confirmation dialog.
 
 ## The database file
 

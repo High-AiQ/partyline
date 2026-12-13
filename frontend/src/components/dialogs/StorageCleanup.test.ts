@@ -1,7 +1,31 @@
 import { mount, tick, unmount } from "svelte";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import StorageCleanup from "./StorageCleanup.svelte";
 import { storageCleanupApi } from "../../lib/storage-api";
+import { ApiError } from "../../lib/http";
+import type { StorageCleanupStatus } from "../../lib/storage-cleanup-contracts";
+import { storageCleanup } from "../../state/storage-cleanup.svelte";
+
+const idle: StorageCleanupStatus = {
+  running: false,
+  trigger: null,
+  phase: "",
+  processed: 0,
+  total: 0,
+  removed_count: 0,
+  skipped_count: 0,
+  freed_bytes: 0,
+  started_at: null,
+  finished_at: null,
+  error: null,
+};
+
+beforeEach(() => {
+  storageCleanup.status = null;
+  storageCleanup.completions = 0;
+  storageCleanup.connections = 0;
+  storageCleanup.wireRevision = 0;
+});
 
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 6; turn += 1) await tick();
@@ -14,6 +38,7 @@ afterEach(() => {
 
 it("cleans in one click and reports kept paths, reasons and idle lines", async () => {
   vi.spyOn(storageCleanupApi, "details").mockResolvedValue({
+    cleanup_status: idle,
     kept: [{ path: "/repo/clone", reason: "independent nested repository", size_bytes: 2000 }],
     idle_lines: [{ id: "idle", name: "Old work", idle_since: 0, size_bytes: 5000 }],
   });
@@ -42,6 +67,7 @@ it("cleans in one click and reports kept paths, reasons and idle lines", async (
 it("renders duplicate kept paths from aliased roots", async () => {
   const duplicate = { path: "/repo/same", reason: "kept for recovery", size_bytes: 1000 };
   vi.spyOn(storageCleanupApi, "details").mockResolvedValue({
+    cleanup_status: idle,
     kept: [duplicate, duplicate],
     idle_lines: [],
   });
@@ -68,7 +94,7 @@ it("lists mirror and permission reasons in inventory and cleanup results", async
     { path: "/sessions/fence/old/git-123", reason: "cannot inspect mirror refs", size_bytes: 4000 },
     { path: "/repo/retired", reason: "/repo/retired/__pycache__: permission denied", size_bytes: 2000 },
   ];
-  vi.spyOn(storageCleanupApi, "details").mockResolvedValue({ kept, idle_lines: [] });
+  vi.spyOn(storageCleanupApi, "details").mockResolvedValue({ kept, idle_lines: [], cleanup_status: idle });
   vi.spyOn(storageCleanupApi, "cleanup").mockResolvedValue({ removed: [], freed_bytes: 0, skipped: kept });
   const component = mount(StorageCleanup, { target: document.body, props: { refreshed: vi.fn() } });
   try {
@@ -90,6 +116,7 @@ it("keeps actionable failures separate from thousands of protected mirrors", asy
   vi.spyOn(storageCleanupApi, "details").mockResolvedValue({
     kept,
     idle_lines: [],
+    cleanup_status: idle,
     retained_mirrors: summaries,
   });
   vi.spyOn(storageCleanupApi, "cleanup").mockResolvedValue({
@@ -124,7 +151,7 @@ it("requires an explicit per-worktree choice to remove noncache ignored files", 
     },
     { path: "/repo/independent", reason: "independent repository", size_bytes: 8 },
   ];
-  vi.spyOn(storageCleanupApi, "details").mockResolvedValue({ kept, idle_lines: [] });
+  vi.spyOn(storageCleanupApi, "details").mockResolvedValue({ kept, idle_lines: [], cleanup_status: idle });
   const cleanup = vi.spyOn(storageCleanupApi, "cleanup").mockResolvedValue({
     removed: [],
     freed_bytes: 0,
@@ -144,6 +171,85 @@ it("requires an explicit per-worktree choice to remove noncache ignored files", 
     overrides[0]?.click();
     await settle();
     expect(cleanup).toHaveBeenLastCalledWith(["/repo/ignored"]);
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("hydrates startup progress, disables both actions and refreshes when the sweep finishes", async () => {
+  const active: StorageCleanupStatus = {
+    ...idle,
+    trigger: "startup",
+    started_at: 1,
+    running: true,
+    phase: "worktrees",
+    processed: 142,
+    total: 5000,
+    removed_count: 84,
+    freed_bytes: 1_200_000_000,
+  };
+  const kept = [
+    { path: "/repo/ignored", reason: "ignored files", size_bytes: 20, remove_anyway_allowed: true },
+  ];
+  const load = vi
+    .spyOn(storageCleanupApi, "details")
+    .mockResolvedValueOnce({ kept, idle_lines: [], cleanup_status: active })
+    .mockResolvedValueOnce({
+      kept: [],
+      idle_lines: [],
+      cleanup_status: { ...active, running: false, finished_at: 2, removed_count: 85 },
+    });
+  const refreshed = vi.fn();
+  const component = mount(StorageCleanup, { target: document.body, props: { refreshed } });
+  try {
+    await settle();
+    expect(document.body.textContent).toContain("Startup cleanup running");
+    expect(document.body.textContent).toContain("worktrees 142 / 5,000");
+    expect(document.body.textContent).toContain("84 removed · 1.2 GB freed");
+    expect([...document.querySelectorAll("button")].map((button) => button.disabled)).toEqual([true, true]);
+    storageCleanup.receive({ ...active, processed: 143 });
+    await settle();
+    expect(document.body.textContent).toContain("worktrees 143 / 5,000");
+    expect(load).toHaveBeenCalledTimes(1);
+    storageCleanup.receive({ ...active, running: false, finished_at: 2, removed_count: 85 });
+    await settle();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(refreshed).toHaveBeenCalledOnce();
+    expect(document.body.textContent).toContain("Net freed 1.2 GB · removed 85 items.");
+    expect(document.querySelector("button")?.disabled).toBe(false);
+    expect(document.body.textContent).not.toContain("Remove anyway");
+  } finally {
+    await unmount(component);
+  }
+});
+
+it("recovers a conflict and reloads storage when the wire reconnects", async () => {
+  const active: StorageCleanupStatus = { ...idle, started_at: 1, trigger: "manual", running: true };
+  const load = vi
+    .spyOn(storageCleanupApi, "details")
+    .mockResolvedValueOnce({ kept: [], idle_lines: [], cleanup_status: idle })
+    .mockResolvedValueOnce({ kept: [], idle_lines: [], cleanup_status: active })
+    .mockResolvedValueOnce({
+      kept: [],
+      idle_lines: [],
+      cleanup_status: { ...active, running: false, finished_at: 2 },
+    });
+  vi.spyOn(storageCleanupApi, "cleanup").mockRejectedValue(
+    new ApiError("storage cleanup is already running", 409),
+  );
+  const refreshed = vi.fn();
+  const component = mount(StorageCleanup, { target: document.body, props: { refreshed } });
+  try {
+    await settle();
+    document.querySelector("button")?.click();
+    await settle();
+    expect(document.body.textContent).toContain("Cleaning up");
+    expect(document.querySelector("button")?.disabled).toBe(true);
+    storageCleanup.connected();
+    await settle();
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(refreshed).toHaveBeenCalledOnce();
+    expect(document.querySelector("button")?.disabled).toBe(false);
   } finally {
     await unmount(component);
   }
