@@ -136,3 +136,18 @@ class ImportTest(unittest.TestCase):
         detail = self.client.post(PREVIEW, json={"toml": "version = 1\n[bad"}).json()["errors"][0]
         self.assertIn("line 2", detail)
         self.assertIn("column", detail)
+
+    def test_dotted_keys_survive_create_put_export_import_and_delete(self):
+        self.path.write_text('version=1\npresets.a.title="A" # keep\npresets.a.name="a"\n'
+                             'presets.b.title="B"\npresets.b.name="b"\n')
+        self.client.post(URL, json=PAYLOAD).raise_for_status()
+        self.client.put(URL + "/a", json={"title": "Updated", "name": "a"}).raise_for_status()
+        self.assertIn('# keep', self.path.read_text())
+        export = self.client.get(URL + "/export?ids=a").json()
+        self.assertEqual(tomllib.loads(export["toml"])["presets"]["a"]["title"], "Updated")
+        self.client.post(IMPORT, json={"toml": SOURCE}).raise_for_status()
+        self.client.delete(URL + "/b").raise_for_status()
+        self.assertEqual(set(tomllib.loads(self.path.read_text())["presets"]),
+                         {"a", "one", "two", "build-one"})
+        self.client.post(IMPORT, json={"mode": "replace", "toml": export["toml"]}).raise_for_status()
+        self.assertEqual(self.db.list_presets(), [self.db.get_preset("a")])

@@ -1,6 +1,8 @@
 """One file per preset catalog, with last-known-good reads and serialized edits."""
 
 from contextlib import contextmanager
+import logging
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -10,6 +12,8 @@ import time
 from . import preset_toml as document, runtime_lock
 from .preset_contracts import PresetIn
 from .preset_traits import coerce_traits
+
+logger = logging.getLogger(__name__)
 
 
 class InvalidPresetFile(Exception):
@@ -53,9 +57,21 @@ def _migrate(db):
     taken = {document.legacy_id(row["id"]) for row in legacy}
     rows = {}
     for row in legacy:
-        key = document.legacy_id(row["id"]) or document.slug(row["name"], taken)
+        try:
+            key = document.legacy_id(row["id"]) or document.slug(str(row["name"]), taken)
+            fields = {field: row[field] for field in document.FIELDS}
+            fields.update(coerce_traits(row))
+            # Migrate even temporarily unavailable adapters. The live file
+            # validator reports them once the document is on disk.
+            entry = document.parse_entry(key, fields, (row["adapter"],))
+            created = float(row["created_at"])
+            if not math.isfinite(created):
+                raise ValueError("invalid timestamp")
+        except (TypeError, ValueError, OverflowError):
+            logger.warning("Skipped invalid legacy preset %r. Original retained in SQLite.", row["id"])
+            continue
         taken.add(key)
-        rows[key] = {**row, "id": key, **coerce_traits(row)}
+        rows[key] = {**entry, "created_at": created}
     return rows
 
 
@@ -81,6 +97,16 @@ class PresetStore:
                 _atomic_write(self.path, document.render(rows))
                 self._rows = rows
             self._refresh()
+
+    def ensure_file(self):
+        """Keep the fence bindable without replacing a deleted catalog with an empty one."""
+        if self.path.exists():
+            return
+        with self._lock, runtime_lock.exclusive(self.presets_lock_path):
+            if not self.path.exists():
+                source = self._source if self._source is not None else document.render(self._rows)
+                _atomic_write(self.path, source)
+                self._refresh(force=True)
 
     def _refresh(self, *, force=False):
         try:

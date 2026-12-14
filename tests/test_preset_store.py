@@ -11,6 +11,7 @@ from unittest.mock import patch
 import uuid
 
 from partyline.db import Db
+from partyline.fence_protect import database_paths
 from partyline.preset_store import InvalidPresetFile
 
 
@@ -110,3 +111,44 @@ class StoreTest(unittest.TestCase):
             with self.assertRaises(InvalidPresetFile):
                 self.db.delete_preset("one")
         self.assertEqual(self.db.get_preset("one")["title"], "Revised")
+
+    def test_bad_legacy_rows_do_not_block_migration_of_valid_presets(self):
+        for key, title, name in [
+            ("valid", "Valid", "worker"), ("blank", "", "blank"), ("reserved", "Old", "all"),
+            ("spaces", "Old", "two words"), ("newline", "Old", "trailing\n"),
+        ]:
+            self.db._exec("INSERT INTO presets(id,title,name,adapter,command,created_at)"
+                          " VALUES(?,?,?, 'opencode', '', 1)", (key, title, name))
+        self.path.unlink()
+        with (self.assertLogs("partyline.preset_store", level="WARNING") as logs,
+              closing(Db(self.db.path)) as db):
+            self.assertEqual([row["id"] for row in db.list_presets()], ["valid"])
+            self.assertTrue(db.preset_store.status()["valid"])
+            self.assertEqual(len(db._exec("SELECT * FROM presets").fetchall()), 5)
+        for key in ("blank", "reserved", "spaces", "newline"):
+            self.assertIn(key, "\n".join(logs.output))
+        with closing(Db(self.db.path)) as db:
+            self.assertEqual(db.get_preset("valid")["name"], "worker")
+
+    def test_fence_restores_deleted_file_with_comments_and_presets(self):
+        self.db.save_preset("one", "One", "one", "opencode", "")
+        good = "# keep this note\n" + self.path.read_text()
+        self.path.write_text(good)
+        original = self.db.list_presets()
+        self.path.unlink()
+        Path(self.db.presets_lock_path).unlink()
+        self.assertTrue(self.db.preset_store.status()["using_fallback"])
+        paths = database_paths(self.db)
+        self.assertIn(str(self.path), paths)
+        self.assertIn(self.db.presets_lock_path, paths)
+        self.assertEqual(self.path.read_text(), good)
+        self.assertEqual(self.db.list_presets(), original)
+        self.assertTrue(self.db.preset_store.status()["valid"])
+        self.db.save_preset("two", "Two", "two", "opencode", "")
+        with closing(Db(self.db.path)) as db:
+            self.assertEqual([row["id"] for row in db.list_presets()], ["one", "two"])
+        self.path.write_text("")
+        Path(self.db.presets_lock_path).unlink()
+        database_paths(self.db)
+        self.assertTrue(Path(self.db.presets_lock_path).is_file())
+        self.assertEqual(self.db.list_presets(), [])

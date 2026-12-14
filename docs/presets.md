@@ -7,9 +7,14 @@ without the `.db` suffix it appends `.presets.toml`. Set
 `PARTYLINE_PRESETS_FILE` before starting the server to choose another path.
 
 On startup, if this file is missing, Partyline copies the old SQLite presets
-into it once. The original table stays in place for rollback. Any existing file,
-including an empty one, takes precedence. To clear the list permanently, keep
-the file with just `version = 1`. Deleting it can bring back old rows at startup.
+into it once. The original table stays in place for rollback. Rows with invalid
+names, titles or limits remain in SQLite and the server logs their IDs. Any
+existing file, including an empty one, takes precedence.
+
+To clear the list permanently, keep the file with just `version = 1`. If the
+file disappears while Partyline is running, preparing a process fence restores
+the last valid file from memory. If it is missing at startup, Partyline can
+bring back old rows from SQLite.
 
 ```toml
 version = 1

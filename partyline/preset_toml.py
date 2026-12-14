@@ -27,6 +27,8 @@ def check_id(key):
 
 
 def legacy_id(key):
+    if not isinstance(key, str):
+        return None
     try:
         check_id(key)
     except ValueError:
@@ -61,7 +63,7 @@ def check_fields(title, name, adapter, adapters):
         raise ValueError(f"unknown adapter {adapter!r}, expected one of {sorted(adapters)}")
 
 
-def _entry(key, values, adapters):
+def parse_entry(key, values, adapters):
     check_id(key)
     body = FilePreset.model_validate(values)
     check_fields(body.title, body.name, body.adapter, adapters)
@@ -94,7 +96,7 @@ def parse(source, adapters):
     rows = {}
     for key, values in tables.items():
         try:
-            rows[key] = _entry(key, values, adapters)
+            rows[key] = parse_entry(key, values, adapters)
         except ValidationError as exc:
             for issue in exc.errors():
                 field = ".".join(map(str, issue["loc"]))
@@ -124,21 +126,28 @@ def render(rows, *, source="", previous=None, imported=""):
             doc.add("version", 1)
         if "presets" not in doc and rows:
             doc.add("presets", tomlkit.table())
-        tables = doc.get("presets", {})
+        # Dotted assignments can split the presets table into several
+        # fragments. Insert new headers after all of them, never in the
+        # middle where later dotted keys would belong to the new header.
+        dotted = any(k and k.is_dotted() for k, _ in doc.body)
         incoming = tomlkit.parse(imported).get("presets", {}) if imported else {}
-        for key in list(tables):
+        for key in list(doc.get("presets", {})):
             if key not in rows:
-                del tables[key]
+                del doc["presets"][key]
+        tables = doc.get("presets", {})
+        additions = tomlkit.table(is_super_table=True) if dotted else tables
         for key, row in rows.items():
             old = (previous or {}).get(key)
             if old == row:
                 continue
-            if key not in tables:
+            if key in tables:
+                table = tables[key]
+            else:
                 if isinstance(tables, InlineTable):
-                    tables[key] = tomlkit.inline_table()
+                    additions[key] = tomlkit.inline_table()
                 else:
-                    tables[key] = incoming.get(key, tomlkit.table())
-            table = tables[key]
+                    additions[key] = incoming.get(key, tomlkit.table())
+                table = additions[key]
             # Avoid appending implicit defaults after a comment introducing
             # the next table. A change of emitter can change trait defaults.
             same_defaults = old and old["emitter"] == row["emitter"]
@@ -151,6 +160,8 @@ def render(rows, *, source="", previous=None, imported=""):
                         del table[field]
                 elif table.get(field) != value:
                     table[field] = _value(field, value)
+        if dotted and additions:
+            doc.append("presets", additions)
         result = tomlkit.dumps(doc)
     except (TOMLKitError, ValueError, TypeError, KeyError, RecursionError) as exc:
         raise ValueError(f"Cannot edit preset TOML: {exc}") from exc

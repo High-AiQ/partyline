@@ -15,8 +15,9 @@ import os
 def ensure(db) -> list[str]:
     """Create absent sidecars and locks, then return all paths."""
     paths = [db.path, db.runtime_lock_path,
-             f"{db.path}-wal", f"{db.path}-shm", db.presets_path, db.presets_lock_path]
-    for path in paths[1:]:
+             f"{db.path}-wal", f"{db.path}-shm"]
+    for path in [*paths[1:], db.presets_lock_path]:
         descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(descriptor)
-    return paths
+    db.preset_store.ensure_file()
+    return [*paths, db.presets_path, db.presets_lock_path]
