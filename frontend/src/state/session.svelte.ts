@@ -4,6 +4,7 @@ import { screenStatus } from "./screen-status.svelte.js";
  * than to a line: the adapter registry, saved presets, and version badge.
  */
 
+import type { PresetStatus } from "../lib/preset-contracts";
 import { api } from "../lib/api";
 import type { Adapter, AuthTokenResponse, AuthUser, Preset } from "../lib/contracts";
 import {
@@ -123,6 +124,12 @@ class Session {
     } catch {
       this.adapters = [];
     }
+  }
+
+  async refreshPresets(): Promise<PresetStatus> {
+    const [presets, status] = await Promise.all([api.presets(), api.presetStatus()]);
+    this.presets = presets;
+    return status;
   }
 
   async loadPresets(): Promise<void> {

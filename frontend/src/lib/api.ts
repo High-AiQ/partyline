@@ -11,7 +11,6 @@ import {
   FileUploadResponseSchema,
   OkResultSchema,
   CompactResultSchema,
-  PresetSchema,
   PurgeAllResponseSchema,
   PurgeResultSchema,
   RunningProcessSchema,
@@ -38,7 +37,6 @@ import type {
   FileUploadResponse,
   OkResult,
   CompactResult,
-  Preset,
   PurgeAllResponse,
   PurgeResult,
   RunningProcess,
@@ -66,22 +64,11 @@ export interface AttachmentCommandPayload {
   command: string;
 }
 
-export interface PresetDraft {
-  id?: string;
-  title: string;
-  name: string;
-  adapter: string;
-  command: string;
-  reads_images?: boolean;
-  can_manage?: boolean;
-  implements?: boolean;
-  emitter?: boolean | undefined;
-  max_compactions?: number | null | undefined;
-}
-
+import { presetApi, type PresetApi } from "./preset-api";
+export type { PresetDraft } from "./preset-api";
 import type { FileUpload } from "./screen-upload";
 
-export interface PartylineApi {
+export interface PartylineApi extends PresetApi {
   register(payload: AuthRegisterRequest): Promise<AuthTokenResponse>;
   login(payload: AuthLoginRequest): Promise<AuthTokenResponse>;
   me(): Promise<AuthUser>;
@@ -111,9 +98,6 @@ export interface PartylineApi {
   screen(attachmentId: string): Promise<ScreenResult>;
   sendKey(attachmentId: string, key: string): Promise<OkResult>;
   compact(attachmentId: string): Promise<CompactResult>;
-  presets(): Promise<Preset[]>;
-  savePreset(preset: PresetDraft): Promise<Preset>;
-  deletePreset(id: string): Promise<OkResult>;
 }
 
 export const api: PartylineApi = {
@@ -282,18 +266,5 @@ export const api: PartylineApi = {
       fallback: "could not compact this process",
     }),
 
-  presets: () => request("/api/presets", { schema: PresetSchema.array() }),
-  savePreset: (preset) =>
-    request(preset.id ? `/api/presets/${preset.id}` : "/api/presets", {
-      schema: PresetSchema,
-      method: preset.id ? "PUT" : "POST",
-      body: preset,
-      fallback: "save failed",
-    }),
-  deletePreset: (id) =>
-    request(`/api/presets/${id}`, {
-      schema: OkResultSchema,
-      method: "DELETE",
-      fallback: "could not delete preset",
-    }),
+  ...presetApi,
 };

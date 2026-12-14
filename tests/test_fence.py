@@ -526,7 +526,7 @@ class ProtectListTest(unittest.TestCase):
     def test_database_paths_include_runtime_lock_and_sqlite_sidecars(self):
         paths = [
             self.db.path, self.db.runtime_lock_path, self.db.path + "-wal",
-            self.db.path + "-shm",
+            self.db.path + "-shm", self.db.presets_path, self.db.presets_lock_path,
         ]
         self.assertFalse(os.path.exists(self.db.path + "-journal"))
         self.assertTrue(all(os.path.isfile(path) for path in paths))
@@ -536,7 +536,7 @@ class ProtectListTest(unittest.TestCase):
         paths = fence_protect.database_paths(self.db)
         self.assertEqual(paths, [
             self.db.path, self.db.runtime_lock_path, self.db.path + "-wal",
-            self.db.path + "-shm",
+            self.db.path + "-shm", self.db.presets_path, self.db.presets_lock_path,
         ])
         self.assertTrue(all(os.path.isfile(path) for path in paths))
 

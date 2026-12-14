@@ -1,5 +1,5 @@
 import { mount, tick, unmount } from "svelte";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Preset } from "../../lib/preset-contracts";
 import { session } from "../../state/session.svelte.js";
 import PresetsDialog from "./PresetsDialog.svelte";
@@ -34,7 +34,19 @@ function visible(input: HTMLInputElement): boolean {
   return !input.closest("[hidden]");
 }
 
+beforeEach(() => {
+  vi.spyOn(session, "refreshPresets").mockResolvedValue({
+    path: "presets.toml",
+    valid: true,
+    error: null,
+    using_fallback: false,
+    count: 2,
+    mtime: 1,
+  });
+});
+
 afterEach(() => {
+  vi.restoreAllMocks();
   session.presets = [];
   document.body.replaceChildren();
 });

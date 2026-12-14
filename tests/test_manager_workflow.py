@@ -83,6 +83,8 @@ class ManagerWorkflowTest(unittest.TestCase):
         payload = {'title': 'Test', 'name': 'test', 'adapter': 'fake', 'command': 'fake'}
         for principal in (self.root, self.impl):
             for method, path in (('post', '/api/presets'),
+                                 ('post', '/api/presets/import/preview'),
+                                 ('post', '/api/presets/import'),
                                  ('put', '/api/presets/fixture-manager'),
                                  ('delete', '/api/presets/fixture-manager'),
                                  ('post', '/api/adapters/reload'),

@@ -1,5 +1,12 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-14 — An empty preset file clears the catalog
+
+Creating a missing file for a read-only fence bind looked harmless because
+SQLite sidecars can start empty. An empty preset file explicitly clears the
+catalog. Let the preset store restore its last valid document under the writer
+lock before binding it. See `tests/test_preset_store.py`.
+
 ## 2026-12-13 — Host HEAD can lag the shared index and suite picks can change SHAs
 
 Retirement assumed host HEAD described the files a fenced worker committed and that a

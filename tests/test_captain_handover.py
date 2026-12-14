@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from fastapi import HTTPException
 
+from tests.preset_fixture import update_preset
 from partyline.captain_handover import OFFER_TTL_SECONDS, accept, cancel, offer, state_text
 from partyline.db import Db
 from partyline.hierarchy import set_lead
@@ -21,8 +22,8 @@ class HandoverTest(unittest.TestCase):
         for conv in ('line', 'other'):
             self.db.create_conversation(conv, conv)
         for name, conv in (('old', 'line'), ('new', 'line'), ('third', 'line'), ('foreign', 'other')):
-            self.db.save_preset(name, name, name, 'fake', '', can_manage=True)
-            self.db.add_attachment(name, conv, name, 'fake', [], '/tmp')
+            self.db.save_preset(name, name, name, 'opencode', '', can_manage=True)
+            self.db.add_attachment(name, conv, name, 'opencode', [], '/tmp')
             self.db.set_attachment_status(name, 'running', None)
         self.now = time.time()
         self.db._exec('UPDATE attachments SET created_at=?', (self.now - 100,))
@@ -42,13 +43,12 @@ class HandoverTest(unittest.TestCase):
     def test_accept_checks_current_captain_trait(self):
         ident, _ = self.offer()
         for implements, manage in ((0, 0), (1, 0)):
-            self.db._exec('UPDATE presets SET implements=?,can_manage=? WHERE name=?',
-                          (implements, manage, 'new'))
+            update_preset(self.db, "new", implements=implements, can_manage=manage)
             with self.assertRaises(HTTPException) as error:
                 self.accept(ident)
             self.assertIn('Can manage a line', error.exception.detail)
             self.assertTrue(self.db.get_attachment('old')['is_lead'])
-        self.db._exec("UPDATE presets SET can_manage=1 WHERE name='new'")
+        update_preset(self.db, "new", can_manage=1)
         self.accept(ident)
         self.assertTrue(self.db.get_attachment('new')['is_lead'])
 

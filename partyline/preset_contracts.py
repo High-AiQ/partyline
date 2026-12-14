@@ -1,5 +1,7 @@
 """Wire contracts for attach presets and lead-scoped staffing."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -85,3 +87,54 @@ class StaffingResponse(BaseModel):
     # Set while more accepted lines follow: pass it back as lines_offset.
     lines_next_offset: int | None = None
     reattaching: list[StaffingQueued] = Field(default_factory=list)
+
+
+class PresetStatus(BaseModel):
+    path: str
+    valid: bool
+    error: str | None
+    using_fallback: bool
+    count: int
+    mtime: float | None
+
+
+class PresetExport(BaseModel):
+    toml: str
+    filename: str
+    count: int
+
+
+ImportMode = Literal["merge", "replace"]
+
+
+class PresetImport(BaseModel):
+    toml: str
+    mode: ImportMode = "merge"
+
+
+class ImportItem(BaseModel):
+    action: Literal["add", "update", "unchanged", "remove"]
+    id: str
+    name: str
+    title: str
+    changed_fields: list[str]
+
+
+class ImportSummary(BaseModel):
+    add: int = 0
+    update: int = 0
+    unchanged: int = 0
+    remove: int = 0
+
+
+class ImportPreview(BaseModel):
+    valid: bool
+    errors: list[str]
+    mode: ImportMode
+    items: list[ImportItem]
+    summary: ImportSummary
+
+
+class ImportResult(BaseModel):
+    presets: list[PresetResponse]
+    summary: ImportSummary

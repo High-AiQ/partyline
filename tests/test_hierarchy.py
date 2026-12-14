@@ -11,6 +11,7 @@ from unittest.mock import patch
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from tests.preset_fixture import update_preset
 from partyline import auth_store, reports, auth_tokens, server
 from partyline.auth_guard import install_auth_guard, resolve_principal
 from partyline.db import Db
@@ -109,8 +110,7 @@ class HierarchyApiTest(unittest.TestCase):
         self.db.add_attachment('candidate', 'child-roles', 'candidate', 'fake', ['fake'], '/tmp')
         path = '/api/conversations/child-roles/lead'
         for implements, manage in ((0, 0), (1, 0), (0, 1), (1, 1)):
-            self.db._exec("UPDATE presets SET implements=?,can_manage=? WHERE id='fixture-manager'",
-                          (implements, manage))
+            update_preset(self.db, "fixture-manager", implements=implements, can_manage=manage)
             self.client.post(path, json={'attachment_id': None}, headers=self.human)
             response = self.client.post(path, json={'attachment_id': 'candidate'}, headers=self.lead)
             self.assertEqual(response.status_code, 200 if manage else 403, response.text)

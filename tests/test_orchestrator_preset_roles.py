@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
+from tests.preset_fixture import update_preset
 from partyline.orchestrator_contracts import ReopenIn, TaskIn
 from partyline.orchestrator_reopen import reopen_task
 from partyline.orchestrator_revive import restart_implementer, restart_reviewer
@@ -15,8 +16,7 @@ from tests.orchestrator_fixture import TaskFixture
 
 class TaskPresetRolesTest(TaskFixture):
     def traits(self, name, implements, manage):
-        self.db._exec('UPDATE presets SET implements=?,can_manage=? WHERE name=?',
-                      (implements, manage, name))
+        update_preset(self.db, name, implements=implements, can_manage=manage)
 
     async def test_create_matrix_and_review_policy(self):
         for implements, manage in ((0, 0), (0, 1), (1, 0), (1, 1)):
@@ -78,7 +78,7 @@ class TaskPresetRolesTest(TaskFixture):
         row = await self.create()
         owner = self.db.get_attachment(row['implementer_id'])['runtime_owner']
         self.db.set_attachment_status(row['implementer_id'], 'detached', owner)
-        self.db._exec("UPDATE presets SET command='fake --new-flag' WHERE name='builder'")
+        update_preset(self.db, "builder", command='fake --new-flag')
         restarted = await restart_implementer(self.runtime, self.captain, self.conv_id)
         self.assertEqual(restarted['implementer_id'], row['implementer_id'])
         self.assertEqual(require_resume(self.db, row['implementer_id']), 'implementer')
@@ -87,7 +87,7 @@ class TaskPresetRolesTest(TaskFixture):
         reviewer = await ensure_reviewer(self.runtime, self.row())
         self.db.set_attachment_status(reviewer['id'], 'detached', reviewer['runtime_owner'])
         self.db._exec("UPDATE attachments SET cli_session='existing' WHERE id=?", (reviewer['id'],))
-        self.db._exec("UPDATE presets SET command='fake --new-flag' WHERE name='inspector'")
+        update_preset(self.db, "inspector", command='fake --new-flag')
         with patch('partyline.server._resume_adapter', new=AsyncMock(side_effect=self.resume)) as resume:
             await ensure_reviewer(self.runtime, self.row())
             resume.assert_awaited_once_with(reviewer['id'], [])

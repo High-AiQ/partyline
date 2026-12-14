@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from contextlib import closing
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -34,9 +35,11 @@ class PresetTraitTests(unittest.TestCase):
         self.db._exec(
             "INSERT INTO presets(id,title,name,adapter,command,created_at)"
             " VALUES(?,?,?,?,?,?)",
-            ("legacy", "Old", "old", "fake", "run", 1.0),
+            ("legacy", "Old", "old", "opencode", "run", 1.0),
         )
-        row = self.db.get_preset("legacy")
+        Path(self.db.presets_path).unlink()
+        with closing(Db(self.db.path)) as migrated:
+            row = migrated.get_preset("legacy")
         self.assertEqual(row["reads_images"], 0)
         self.assertEqual(row["can_manage"], 0)
         self.assertEqual(row["implements"], 1)
@@ -88,9 +91,10 @@ class PresetTraitTests(unittest.TestCase):
             " VALUES('legacy','Old','old','raw','run',1,1,1)"
         )
         expected = {"reads_images": False, "can_manage": False, "implements": False, "emitter": True}
-        self.assertEqual({key: self.client.get("/api/presets").json()[0][key] for key in expected}, expected)
+        Path(self.db.presets_path).unlink()
         with closing(Db(self.db.path)) as migrated:
             self.assertEqual({key: migrated.get_preset("legacy")[key] for key in expected}, expected)
+        self.assertEqual({key: self.client.get("/api/presets").json()[0][key] for key in expected}, expected)
         edited = self.client.put("/api/presets/legacy", json={
             "title": "Renamed", "name": "old", "emitter": False, "implements": True,
         })
