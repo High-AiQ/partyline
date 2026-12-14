@@ -167,7 +167,7 @@ class CodexCommandTest(unittest.IsolatedAsyncioTestCase):
             on_status,
         )
         event_clock(adapter)
-        adapter.alive = lambda: True
+        adapter.alive = lambda: not posted  # the 90s warning is the last thing this test waits for
         adapter.master = 1
         adapter._find_rollout = lambda: None
         with (
@@ -177,7 +177,73 @@ class CodexCommandTest(unittest.IsolatedAsyncioTestCase):
         ):
             await adapter._run()
 
+        self.assertEqual(len(posted), 1)
         self.assertTrue(posted[0][2].startswith("codex: no rollout file after 90s"))
+        self.assertIn("still watching", posted[0][2])
+
+    async def test_a_rollout_that_appears_after_the_90s_warning_is_still_relayed(self):
+        posted: list[tuple[str, str, str]] = []
+
+        async def post(sender: str, sender_type: str, body: str) -> None:
+            posted.append((sender, sender_type, body))
+
+        with tempfile.TemporaryDirectory() as home:
+            adapter = PartylineAdapter(
+                {"command": ["codex"], "cwd": "/work", "id": "att-1", "name": "codex",
+                 "resume": False,
+                 "adapter_metadata": {"capabilities": {"transcript": True}}},
+                post, AsyncMock())
+            event_clock(adapter)
+            adapter._home = home
+            adapter.alive = lambda: True
+            adapter.on_cli_session = Mock()
+            adapter._fresh = lambda timestamp: True
+            created = False
+            clock_wait = adapter.wait_for_change
+
+            async def late_wait(timeout=None):
+                nonlocal created
+                elapsed = await clock_wait(timeout)
+                if adapter.event_time() >= 120 and not created:
+                    created = True
+                    path = os.path.join(home, "sessions", "2026", "12", "14", "rollout-late.jsonl")
+                    os.makedirs(os.path.dirname(path))
+                    with open(path, "w", encoding="utf-8") as fh:
+                        for record in (
+                            {"type": "session_meta", "payload": {"id": "sess-late", "cwd": "/work"}},
+                            {"type": "event_msg", "timestamp": "2026-12-14T00:00:00Z",
+                             "payload": {"type": "user_message", "message": adapter._claim_token}},
+                            {"type": "event_msg", "timestamp": "2026-12-14T00:00:01Z",
+                             "payload": {"type": "agent_message", "message": "late hello"}},
+                        ):
+                            fh.write(json.dumps(record) + "\n")
+                return elapsed
+
+            adapter.wait_for_change = late_wait
+
+            async def tail(path, handle):
+                with open(path, encoding="utf-8") as fh:
+                    for line in fh.readlines()[1:]:
+                        adapter.observe_claim(line)
+                        await handle(json.loads(line))
+
+            adapter._tail_jsonl = tail
+            with (
+                patch("partyline.adapters.bundled.codex.adapter.asyncio.sleep", AsyncMock()),
+                patch.object(adapter, "send_keys", AsyncMock()),
+            ):
+                await adapter._run()
+
+        warnings = [body for _, _, body in posted if "no rollout file after 90s" in body]
+        self.assertEqual(len(warnings), 1)
+        self.assertTrue(created)
+        self.assertTrue(any("rollout found after" in body and "reachable again" in body
+                            for _, _, body in posted))
+        adapter.on_cli_session.assert_called_once_with("sess-late")
+        self.assertIn(("codex", "agent", "late hello"), posted)
+        kinds = [("warn" if "no rollout file" in body else "found" if "rollout found" in body
+                  else body) for _, _, body in posted]
+        self.assertEqual(kinds, ["warn", "found", "late hello"])
 
     async def run_tail_with(self, record: dict, extra_att: dict | None = None,
                             fresh: bool = True) -> tuple[PartylineAdapter, list[tuple]]:

@@ -206,28 +206,30 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
         # ever match the same rollout, and serializing discovery only ever
         # gagged later attachments behind one CLI stuck on a trust screen.
         started = self.event_time()
-        waited = 0.0
+        waited, warned = 0.0, False
         if not self.resume:
             await self.send_keys(self.briefing())
 
-        while True:
+        while True:  # the 90s mark warns once; the search lasts as long as the CLI lives
             path = self._find_rollout()
             if path or not self.alive():
                 break
-            await self.wait_for_change(None if self.resume else max(0, 90.0 - waited))
+            await self.wait_for_change(None if self.resume or warned else max(0, 90.0 - waited))
             waited = self.event_time() - started
-            if self.resume:
-                continue
-            if waited >= 90.0:
+            if not self.resume and not warned and waited >= 90.0:
+                warned = True
                 await self.post(
                     "system", "system",
-                    f"{self.att['name']}: no rollout file after 90s — the CLI is probably "
-                    f"on a login/trust/update screen. Run it manually once in "
+                    f"{self.att['name']}: no rollout file after 90s — still watching, but "
+                    f"nothing it says can reach the line until one appears. The CLI is "
+                    f"probably on a login/trust/update screen; run it manually once in "
                     f"{self.att['cwd']}, then re-attach.",
                 )
-                return
         if not path:
             return
+        if warned:
+            await self.post("system", "system", f"{self.att['name']}: rollout found after "
+                            f"{int(self.event_time() - started)}s — the line is reachable again.")
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 cli_session = (json.loads(fh.readline()).get("payload") or {}).get("id")
