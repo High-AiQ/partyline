@@ -130,6 +130,43 @@ class ApiTest(TaskFixture):
         detail = self.client.get(f"/api/conversations/{accepted.json()['conv_id']}/task")
         self.assertEqual(detail.json()['verification_scope'], 'affected_checks')
 
+    async def test_separate_review_floor_validates_writes_and_normalizes_legacy_rows(self):
+        route = '/api/conversations/root/captain-style'
+        for default, floor in [('inspector', 'inspector'), ('captain', 'preset'), ('none', 'preset')]:
+            with self.subTest(default=default, floor=floor):
+                response = self.client.put(route, json={
+                    'captain_mode': 'orchestrator', 'default_review_policy': default,
+                    'min_review_policy': floor,
+                })
+                self.assertEqual(response.status_code, 422, response.text)
+        changed = self.client.put(route, json={
+            'captain_mode': 'orchestrator', 'default_review_policy': 'inspector',
+            'min_review_policy': 'preset',
+        })
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(changed.json()['min_review_policy'], 'preset')
+        self.db._exec("UPDATE conversations SET min_review_policy='deleted-reviewer' WHERE id='root'")
+        detail = self.client.get('/api/conversations/root')
+        self.assertEqual(detail.json()['conversation']['min_review_policy'], 'preset')
+
+        self.actor = self.captain
+        body = {'name': 'check floor', 'goal': 'Do scoped work', 'implementer': 'builder'}
+        for policy in ('none', 'captain'):
+            with self.subTest(policy=policy):
+                denied = self.client.post('/api/conversations/root/tasks', json={**body, 'review': policy})
+                self.assertEqual(denied.status_code, 403, denied.text)
+                self.assertIn('a separate reviewer preset is required', denied.json()['detail'])
+        allowed = self.client.post('/api/conversations/root/tasks', json=body)
+        self.assertEqual(allowed.status_code, 201, allowed.text)
+        self.assertEqual(allowed.json()['policy'], 'inspector')
+
+        self.actor = self.human
+        appointment = self.client.post('/api/conversations/root/lead', json={
+            'attachment_id': 'captain', 'captain_can_implement': True,
+        })
+        self.assertEqual(appointment.status_code, 200, appointment.text)
+        self.assertEqual(self.db.get_conversation('root')['min_review_policy'], 'preset')
+
     async def test_express_promotion_keeps_the_committed_sha_and_worktree(self):
         from partyline.orchestrator_contracts import TaskIn
         from partyline.orchestrator_service import create_task
@@ -175,8 +212,16 @@ class ApiTest(TaskFixture):
 
     async def test_express_promotion_to_preset_review_staffs_exact_sha(self):
         row, sha = await self._promotable_express()
+        self.db._exec("UPDATE conversations SET min_review_policy='preset' WHERE id='root'")
         self.actor = self.captain
-        response = self.client.post(f"/api/conversations/{row['conv_id']}/task/promote", json={
+        route = f"/api/conversations/{row['conv_id']}/task/promote"
+        for policy in ('none', 'captain'):
+            with self.subTest(policy=policy):
+                denied = self.client.post(route, json={'review': policy})
+                self.assertEqual(denied.status_code, 403, denied.text)
+                self.assertIn('a separate reviewer preset is required', denied.json()['detail'])
+                self.assertEqual(self.row()['mode'], 'express')
+        response = self.client.post(route, json={
             'review': 'inspector', 'verification_scope': 'affected_checks', 'evidence': 'prototype checks',
         })
         self.assertEqual(response.status_code, 200, response.text)

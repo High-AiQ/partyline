@@ -15,6 +15,13 @@ from .task_workspaces import anchor, workspaces
 from .suite_workspaces import repositories_for, workspace_for
 from .suite_batch import task_commits
 
+SUITE_TEST_SCOPE = (
+    'On the initial integration pass, run every suite named in each repository\'s AGENTS.md and '
+    'one combined end-to-end run across all selected trees served together. After a failed pass, '
+    'rerun only the previously failing tests and tests affected by the fixes. Run the full suite '
+    'again for broad or high-risk fixes or at a person\'s request. ')
+
+
 SUITE = (
     'Suite run: no reviewer. In each selected repository worktree, create an integration branch '
     'from current main (or the repository default branch; fetch it in this worktree first), '
@@ -22,19 +29,18 @@ SUITE = (
     'to preserve accepted SHAs whenever possible. '
     'Fetch and switch only in the assigned suite worktrees; never switch shared main checkouts. '
     'Report conflicts you cannot resolve trivially; for version-number conflicts keep the batch '
-    'numbers the captain gives in the goal. Run every suite the repository has, following its '
-    'AGENTS.md. Run one combined end-to-end run across all selected trees served together. '
-    'For partyline run ./scripts/capped-test, uv run --locked coverage report (>=90%), '
+    'numbers the captain gives in the goal. '
+    f'{SUITE_TEST_SCOPE}'
+    'For a full partyline pass run ./scripts/capped-test, uv run --locked coverage report (>=90%), '
     'the full frontend npm run verify then npm run build, node --test partyline_chrome/*.test.js, '
     'and all e2e suites (tests/ui/); run frontend builds and backend tests sequentially. '
     'End with deliver(what, where), optionally passing repositories=[{repository, sha}, ...]: '
-    'name each integration branch '
-    'and SHA, pass or fail per suite, '
-    'and map every failure to tasks whose changed files the failing test touches. State that '
-    'attribution is best-effort, including unknown ownership. Do not push or open the PR. '
+    'name each integration branch and SHA, give pass/fail per suite and the commands run, and record '
+    'failing test IDs for the follow-up. Map each failure to tasks whose changed files the failing test '
+    'touches. Mark attribution as best-effort and identify unknown ownership. Do not push or open the PR. '
     'After a pass the captain pushes and opens the PR from the integration branch; after failures '
-    'the captain reopens responsible tasks or creates fixes, then starts another suite run or '
-    'reopens this suite line with new SHAs. During long runs, post short progress beats to your line '
+    'the captain limits fixes to the reported failures, then starts or reopens a suite with the failed '
+    'test IDs and fix SHAs in the goal. During long runs, post short progress beats to your line '
     '(N/M suites done, failures so far), not only at the end. ')
 
 
@@ -101,8 +107,7 @@ def suite_brief(row):
 
 def suite_goal(goal, row):
     locations = '\n'.join(f"- {item['repository']}: {item.get('path')}" for item in row['suite_repositories'])
-    return (f'{goal.strip()}\n\nSuite worktrees:\n{locations}\n'
-            'Run every repository\'s suites and one combined end-to-end run across all trees.')
+    return f'{goal.strip()}\n\nSuite worktrees:\n{locations}\n{SUITE_TEST_SCOPE.strip()}'
 
 
 def record_integration(db, row, repositories=None):

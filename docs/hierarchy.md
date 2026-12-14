@@ -1347,7 +1347,10 @@ with **Reads images**. A person can directly attach, resume, replace or appoint 
 processes. Agents check the current preset for subsequent staffing. When attaching a
 sub-captain, select the captain role to appoint it on a line without a captain. A named
 default review policy must satisfy the reviewer requirement. The built-in `captain` policy
-uses the orchestrator itself.
+uses the orchestrator itself. The minimum review floor applies to full tasks and express
+promotions. `none` allows any review policy, `captain` requires captain review or a separate
+reviewer preset, and `preset` requires a separate reviewer preset. A preset name saved as a
+floor by an older release is read as `preset`.
 
 An orchestrator creates tasks through `create_task(name, goal, implementer, review)`.
 The task goal is capped at 20,000 characters; longer briefs live in a committed file
@@ -1599,17 +1602,18 @@ shield (full), bolt (express) or 🧪 (suite). Legacy `light` API inputs and sto
   the goal also lists all selected worktrees.
   Placement failure returns a repository-specific `creation_error` without staffing the worker;
   fix the reported cause and retry the same assignment. Never use the shared main checkouts.
-  Use a suite run **before every batch PR**; never ask task sublines to run full suites.
+  Use a suite run **before every batch PR**. Full task sublines run affected checks only,
+  covering tests that reach their changed code.
 
 The flow is **tasks accepted → suite on the merged batch → reopen failures or create fixes →
-suite again → PR**. The suite implementer creates an integration branch from current main
-in each repository's worktree and uses `git cherry-pick --ff` in batch order to preserve
-accepted SHAs whenever possible. Report
-conflicts that cannot be resolved trivially; version conflicts keep the batch numbers the
-captain supplies in the goal.
-Run every suite named by the repository's `AGENTS.md`. For partyline that means the capped
-full suite, ≥90% coverage, full frontend verify and build, `node --test partyline_chrome/*.test.js`
-and every e2e suite (`tests/ui/`). Keep frontend builds sequential with backend tests.
+suite verification of the fixes → PR**. The suite implementer creates an integration branch
+from current main in each repository's worktree and uses `git cherry-pick --ff` in batch order
+to preserve accepted SHAs whenever possible. Report conflicts that cannot be resolved trivially.
+For version conflicts, keep the batch numbers the captain supplies in the goal.
+On the initial pass, run every suite named by the repository's `AGENTS.md`. For partyline that
+means the capped full suite, ≥90% coverage, full frontend verify and build,
+`node --test partyline_chrome/*.test.js` and every e2e suite (`tests/ui/`). Keep frontend builds
+sequential with backend tests.
 For a backend and a frontend repo, use one suite, one combined end-to-end run:
 
 ```python
@@ -1622,18 +1626,24 @@ create_task(name="integration", goal="Run both repositories' suites and combined
 
 Serve all selected integration trees together for the combined end-to-end run.
 
-End with `deliver(what, where)`: integration branch and SHA, pass/fail for each suite, and
-each failure mapped to tasks whose changed files the failing test touches. Call attribution
-best-effort and identify unknown ownership. Delivery records the integration tip and keeps
+Use `deliver(what, where)` to report the integration branch and SHA, exact commands and results,
+and failing test identifiers mapped to tasks whose changed files the failing test touches. Call
+attribution best-effort and identify unknown ownership. Delivery records the integration tip and keeps
 it reachable in every selected repository. Optionally pass
 `repositories=[{"repository": path, "sha": integration_sha}, ...]` to `deliver` to verify all
 integration tips. Review state, accept and retirement cover every repository.
 A suite runner **never pushes or opens the PR**. After a pass the captain
 pushes and creates the PR from the integration branch.
 
-On failure reopen the responsible task with `reopen_task`, or create a new task. Then create
-a new suite run, or `reopen_task(suite_id, goal, batch=[new SHAs or task IDs/tags], repository=...)`;
-repository is optional for a single-repository suite. Blocked suites can also be reopened
+Limit corrections to the reported failures. Reopen responsible tasks with `reopen_task`,
+create a fix task, or fix in place when the captain policy permits direct edits. Give the
+follow-up suite the failing test identifiers from the prior run and the fix SHAs. Rerun only
+the previously failing tests and tests affected by the fixes. Repeat the full suite for broad
+or high-risk fixes, or when a person requests it.
+
+Create a new suite run, or use
+`reopen_task(suite_id, goal, batch=[new SHAs or task IDs/tags], repository=...)`.
+Repository is optional for a single-repository suite. Blocked suites can also be reopened
 with corrected batches and a new goal; missing selected worktrees are repaired, and a
 running worker is restarted when needed to refresh its write fence. Existing work is
 preserved. For several repositories, pass

@@ -5,6 +5,19 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
+ReviewFloor = Literal['none', 'captain', 'preset']
+REVIEW_LEVELS = {'none': 0, 'captain': 1, 'preset': 2}
+
+
+def normalize_review_floor(value: str) -> ReviewFloor:
+    """Legacy stored reviewer names imply a separate reviewer floor."""
+    return value if value in ('none', 'captain') else 'preset'
+
+
+def review_level(policy: str) -> int:
+    return REVIEW_LEVELS[normalize_review_floor(policy)]
+
+
 class CaptainStyleIn(BaseModel):
     model_config = ConfigDict(extra='forbid')
     captain_mode: Literal['orchestrator']
@@ -14,7 +27,7 @@ class CaptainStyleIn(BaseModel):
         'visual_manual', 'affected_checks', 'full_integration'] = 'full_integration'
     min_verification_scope: Literal[
         'visual_manual', 'affected_checks', 'full_integration'] = 'affected_checks'
-    min_review_policy: str = 'none'
+    min_review_policy: ReviewFloor = 'none'
     require_new_tests: bool = False
 
 

@@ -52,6 +52,7 @@ class SuiteTest(TaskFixture):
         self.assertTrue(allows(self.db, self.worker, self.conv_id, 'deliver'))
         self.assertFalse(allows(self.db, self.worker, self.conv_id, 'request_review'))
         pack = task_pack(self.db, self.conv_id, 'implementer')
+        self.assertIn('On the initial integration pass', pack)
         for phrase in ['no reviewer', sha, 'current main', 'cherry-pick', 'best-effort',
                        'Do not push or open the PR', 'coverage', 'tests/ui/', 'deliver(what, where)']:
             self.assertIn(phrase, pack)
@@ -109,6 +110,9 @@ class SuiteTest(TaskFixture):
         self.assertEqual([item['sha'] for item in reopened.json()['suite_batch']], [sha, integration])
         self.assertEqual(reopened.json()['mode'], 'suite')
         self.assertIsNone(reopened.json()['reviewer_id'])
+        for text in (self.row()['goal'], task_pack(self.db, self.conv_id, 'implementer')):
+            self.assertIn('rerun only the previously failing tests and tests affected by the fixes', text)
+            self.assertIn('broad or high-risk fixes or at a person\'s request', text)
 
     async def test_full_reopen_refuses_suite_inputs_and_legacy_rows_normalize(self):
         row, sha = await self.accepted()
