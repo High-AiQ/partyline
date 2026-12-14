@@ -6,6 +6,7 @@ import json
 
 from pydantic import BaseModel, Field, field_validator
 
+from .orchestrator_policy_contracts import ReviewFloor, normalize_review_floor
 from .task_modes import TaskMode
 
 
@@ -58,7 +59,7 @@ class ConversationResponse(BaseModel):
         "visual_manual", "affected_checks", "full_integration"] = "full_integration"
     min_verification_scope: Literal[
         "visual_manual", "affected_checks", "full_integration"] = "affected_checks"
-    min_review_policy: str = "none"
+    min_review_policy: ReviewFloor = "none"
     require_new_tests: bool = False
     task_status: Literal["implementing", "idle", "in_review", "approved", "done", "blocked"] | None = None
     task_round: int | None = None
@@ -67,6 +68,11 @@ class ConversationResponse(BaseModel):
     task_implementer_name: str | None = None
     task_reviewer_name: str | None = None
     task_repositories: list[str] = Field(default_factory=list)
+
+    @field_validator('min_review_policy', mode='before')
+    @classmethod
+    def _review_floor(cls, value):
+        return normalize_review_floor(value)
 
     @field_validator('task_repositories', mode='before')
     @classmethod

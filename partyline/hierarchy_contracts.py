@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from .conversation_contracts import LineStatus
 from .goal import MAX_GOAL, MAX_TASK_GOAL, MAX_TOPIC
+from .orchestrator_policy_contracts import ReviewFloor
 
 MAX_REPORT_BODY = 2000
 MAX_MESSAGE_BODY = 10_000
@@ -23,7 +24,7 @@ class LeadIn(BaseModel):
         "visual_manual", "affected_checks", "full_integration"] | None = None
     min_verification_scope: Literal[
         "visual_manual", "affected_checks", "full_integration"] | None = None
-    min_review_policy: str | None = Field(default=None, min_length=1, max_length=120)
+    min_review_policy: ReviewFloor | None = None
     require_new_tests: bool | None = None
 
 

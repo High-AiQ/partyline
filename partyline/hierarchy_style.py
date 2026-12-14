@@ -1,6 +1,6 @@
 """Preserve effective policy when appointing a captain with a style change."""
 
-from .orchestrator_contracts import CaptainStyleIn
+from .orchestrator_policy_contracts import CaptainStyleIn, normalize_review_floor
 from .orchestrator_store import write_captain_style
 
 
@@ -15,7 +15,7 @@ def apply_appointment_style(db, actor, conv_id, requested, prior):
                                     or prior['default_verification_scope']),
         min_verification_scope=(requested.min_verification_scope
                                 or prior['min_verification_scope']),
-        min_review_policy=requested.min_review_policy or prior['min_review_policy'],
+        min_review_policy=requested.min_review_policy or normalize_review_floor(prior['min_review_policy']),
         require_new_tests=(prior.get('require_new_tests', False)
                            if requested.require_new_tests is None else requested.require_new_tests))
     write_captain_style(db, actor, conv_id, style)

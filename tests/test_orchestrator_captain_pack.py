@@ -14,13 +14,24 @@ class CaptainPackTest(unittest.TestCase):
         self.assertIn('default_verification=full_integration', pack)
         self.assertIn('no automatic requirement to author new tests', pack)
         for phrase in ('review=captain', 'review_verdict(approve|changes, findings)',
-                       'override=true', 'never ask full/express task workers for full suites',
+                       'override=true', 'Full tasks run affected checks only',
                        'repository batches', 'whole base_sha..accepted ranges',
                        'batch version numbers', 'sequential reattachment finished',
                        'staffing_role=emitter', 'share_ref', 'Retire finished tasks',
                        'Do not promise future work'):
             self.assertIn(phrase, pack)
         self.assertEqual(ORCHESTRATOR, pack)
+
+    def test_legacy_review_floor_and_targeted_follow_up_fit_in_pack(self):
+        pack = build_orchestrator_pack({
+            'min_review_policy': 'former-reviewer', 'default_review_policy': 'reviewer' * 15,
+            'captain_can_implement': True, 'default_verification_scope': 'visual_manual',
+            'min_verification_scope': 'visual_manual',
+        })
+        self.assertIn('min_review=preset', pack)
+        self.assertIn('Rerun only previously failing tests and tests affected by the fixes', pack)
+        self.assertIn('broad/high-risk fixes or when a person requests it', pack)
+        self.assertLessEqual(len(pack), 4000)
 
     def test_hands_on_policy_allows_direct_edits_and_delegation_without_contradiction(self):
         pack = build_orchestrator_pack({

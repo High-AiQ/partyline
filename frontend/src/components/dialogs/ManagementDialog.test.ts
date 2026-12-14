@@ -9,6 +9,7 @@ import { room } from "../../state/room.svelte";
 import * as usage from "../../lib/computer-usage-api";
 
 beforeEach(() => {
+  vi.spyOn(api, "presets").mockResolvedValue([]);
   vi.spyOn(usage, "computerUsage").mockReturnValue(new Promise<usage.ComputerUseSummary>(() => undefined));
 });
 
@@ -47,6 +48,54 @@ describe("management dialog metrics", () => {
 });
 
 describe("management dialog captain control", () => {
+  it("shows the saved captain mode on mount and after reopening", async () => {
+    const initial = detailWith(null);
+    let persisted = initial;
+    vi.spyOn(api, "conversation").mockImplementation(() => Promise.resolve(persisted));
+    vi.spyOn(hierarchyApi, "lead").mockResolvedValue({ attachment_id: null });
+    vi.spyOn(room, "loadConversations").mockResolvedValue();
+    const save = vi.spyOn(orchestratorApi, "setStyle").mockImplementation((_id, style) => {
+      persisted = { ...initial, conversation: { ...initial.conversation, ...style } };
+      return Promise.resolve(persisted.conversation);
+    });
+
+    for (const [label, nextValue] of [
+      ["Coordination only", "true"],
+      ["Can edit & delegate", "false"],
+      ["Coordination only", null],
+    ] as const) {
+      const dialog = mount(ManagementDialog, {
+        target: document.body,
+        props: { conversation: initial.conversation, close: vi.fn() },
+      });
+      try {
+        const select = await vi.waitFor(() => {
+          const mode = document.querySelector("#captainMode");
+          if (!(mode instanceof HTMLSelectElement)) throw new Error("missing captain mode");
+          return mode;
+        });
+        expect(select.selectedIndex !== -1).toBe(true);
+        expect(select.options[select.selectedIndex]?.text).toBe(label);
+        if (nextValue !== null) {
+          select.value = nextValue;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+          [...document.querySelectorAll("button")]
+            .find((button) => button.textContent.trim() === "save captain policy")
+            ?.click();
+          await vi.waitFor(() => {
+            expect(document.body.textContent).toContain("captain policy saved");
+          });
+          expect(save).toHaveBeenLastCalledWith(
+            initial.conversation.id,
+            expect.objectContaining({ captain_can_implement: nextValue === "true" }),
+          );
+        }
+      } finally {
+        await unmount(dialog);
+      }
+    }
+  });
+
   it("appoints the chosen live process as captain", async () => {
     vi.spyOn(api, "conversation").mockResolvedValue(detailWith(null));
     vi.spyOn(hierarchyApi, "lead").mockResolvedValue({ attachment_id: null });
@@ -101,7 +150,6 @@ describe("management dialog captain control", () => {
 
   it("sends the unsaved captain style with the appointment", async () => {
     vi.spyOn(api, "conversation").mockResolvedValue(detailWith(null));
-    vi.spyOn(api, "presets").mockResolvedValue([]);
     vi.spyOn(hierarchyApi, "lead").mockResolvedValue({ attachment_id: null });
     const appoint = vi.spyOn(hierarchyApi, "appoint").mockResolvedValue({ attachment_id: "att-1" });
     const save = vi.spyOn(orchestratorApi, "setStyle");

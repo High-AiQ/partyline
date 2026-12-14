@@ -18,6 +18,13 @@ export const ConversationStarResponseSchema = z.object({
 });
 export type ConversationStarResponse = z.infer<typeof ConversationStarResponseSchema>;
 
+export const ReviewFloorSchema = z.enum(["none", "captain", "preset"]);
+export type ReviewFloor = z.infer<typeof ReviewFloorSchema>;
+
+export function reviewFloorForPolicy(policy: string): ReviewFloor {
+  return policy === "none" || policy === "captain" ? policy : "preset";
+}
+
 /**
  * The server owns these enums and can be a release ahead of or behind this bundle
  * (a pulled checkout serves the new UI before the service restarts). An unknown
@@ -35,7 +42,8 @@ export const ConversationSchema = z.object({
     .enum(["visual_manual", "affected_checks", "full_integration"])
     .optional()
     .catch(undefined),
-  min_review_policy: z.string().optional(),
+  // Older servers may return a preset name for a separate reviewer floor.
+  min_review_policy: z.string().transform(reviewFloorForPolicy).optional().catch(undefined),
   require_new_tests: z.boolean().optional().catch(false),
   task_status: z
     .enum(["implementing", "idle", "in_review", "approved", "done", "blocked"])

@@ -27,8 +27,8 @@ from .suite_workspaces import ready
 from .memory_live_raise import check_task_memory
 from .orchestrator_staff import ensure_reviewer, restart, spawn
 from .orchestrator_store import (
-    EXPRESS_BRIEF, EXPRESS_NO_REVIEW, require_override, require_root, require_task, task,
-    validate_policy)
+    EXPRESS_BRIEF, EXPRESS_NO_REVIEW, VERIFICATION_ORDER, enforce_review_floor,
+    require_override, require_root, require_task, task, validate_policy)
 
 logger = logging.getLogger(__name__)
 
@@ -52,13 +52,12 @@ async def _create_task(runtime, actor, root_id, body):
         policy = 'none'
     else:
         policy = validate_policy(db, body.review or root['default_review_policy'])
-    from .orchestrator_store import VERIFICATION_ORDER
     scope = body.verification_scope or root['default_verification_scope']
     new_tests = root['require_new_tests'] if body.require_new_tests is None else body.require_new_tests
     if body.mode == 'full' and VERIFICATION_ORDER[scope] < VERIFICATION_ORDER[root['min_verification_scope']]:
         raise HTTPException(403, 'verification scope is below the person-set minimum')
-    if body.mode == 'full' and policy == 'none' and root['min_review_policy'] != 'none':
-        raise HTTPException(403, 'review policy is below the person-set minimum')
+    if body.mode == 'full':
+        enforce_review_floor(policy, root['min_review_policy'])
     if body.review_model is not None or body.review_effort is not None:
         if policy in ('none', 'captain'):
             raise HTTPException(422, 'review overrides require a reviewer preset')

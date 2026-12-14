@@ -4,6 +4,7 @@ import json
 
 from fastapi import HTTPException
 
+from .orchestrator_policy_contracts import REVIEW_LEVELS, normalize_review_floor, review_level
 from .task_workspaces import workspaces
 from .suite_workspaces import workspace_for
 from .workspace_visibility import workspace_visibility
@@ -101,6 +102,13 @@ def validate_policy(db, policy):
 VERIFICATION_ORDER = {'visual_manual': 0, 'affected_checks': 1, 'full_integration': 2}
 
 
+def enforce_review_floor(policy: str, floor: str) -> None:
+    if review_level(policy) < review_level(floor):
+        requirement = ('a separate reviewer preset is required' if normalize_review_floor(floor) == 'preset'
+                       else 'captain review or a separate reviewer is required')
+        raise HTTPException(403, f'review policy {policy!r} is below the person-set minimum: {requirement}')
+
+
 def write_captain_style(db, actor, conv_id, body):
     """Person-only, root-only style write shared by captain-style and appointing."""
     if actor.kind != 'user':
@@ -108,11 +116,12 @@ def write_captain_style(db, actor, conv_id, body):
     conv = db.get_conversation(conv_id)
     if conv['parent_id'] is not None:
         raise HTTPException(409, 'captain style can only be set on a root line')
+    if body.min_review_policy not in REVIEW_LEVELS:
+        raise HTTPException(422, 'minimum review floor must be none, captain, or preset')
     validate_policy(db, body.default_review_policy)
-    validate_policy(db, body.min_review_policy)
     if VERIFICATION_ORDER[body.default_verification_scope] < VERIFICATION_ORDER[body.min_verification_scope]:
         raise HTTPException(422, 'default verification scope cannot be below its minimum floor')
-    if body.default_review_policy == 'none' and body.min_review_policy != 'none':
+    if review_level(body.default_review_policy) < review_level(body.min_review_policy):
         raise HTTPException(422, 'default review policy cannot be below its minimum floor')
     db._exec('UPDATE conversations SET captain_mode=?,default_review_policy=?,captain_can_implement=?, '
              'default_verification_scope=?,min_verification_scope=?,min_review_policy=?,require_new_tests=? '

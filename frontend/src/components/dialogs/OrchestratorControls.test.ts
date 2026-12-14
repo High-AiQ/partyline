@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "../../lib/api";
 import { ConversationSchema } from "../../lib/contracts";
 import { orchestratorApi } from "../../lib/orchestrator-api";
+import { PresetSchema } from "../../lib/preset-contracts";
 import CaptainStyleSection from "./CaptainStyleSection.svelte";
 import TaskHistorySetting from "./TaskHistorySetting.svelte";
 import TaskStatusChip from "../rail/TaskStatusChip.svelte";
@@ -10,6 +11,17 @@ import TaskLineHeader from "../chat/TaskLineHeader.svelte";
 import { room } from "../../state/room.svelte";
 
 const root = ConversationSchema.parse({ id: "root", name: "Root", topic: "", created_at: 1 });
+const reviewer = PresetSchema.parse({
+  id: "reviewer",
+  title: "Independent reviewer",
+  name: "inspector",
+  adapter: "codex",
+  command: "codex",
+  created_at: 1,
+  can_manage: true,
+});
+const implementer = { ...reviewer, id: "builder", name: "builder", title: "Builder", can_manage: false };
+
 function select(id: string, value: string): void {
   const field = document.querySelector(id);
   if (!(field instanceof HTMLSelectElement)) throw new Error(`missing ${id}`);
@@ -27,17 +39,9 @@ afterEach(() => {
 describe("orchestrator controls", () => {
   it("loads presets and saves the effective captain policy", async () => {
     vi.spyOn(api, "presets").mockResolvedValue([
-      {
-        id: "p",
-        title: "Independent reviewer",
-        name: "inspector",
-        adapter: "codex",
-        command: "codex",
-        created_at: 1,
-        reads_images: false,
-        implements: true,
-        can_manage: false,
-      },
+      implementer,
+      reviewer,
+      { ...implementer, id: "emitter", name: "emitter", title: "Emitter", emitter: true },
     ]);
     const updated = { ...root, captain_mode: "orchestrator" as const, default_review_policy: "inspector" };
     const save = vi.spyOn(orchestratorApi, "setStyle").mockResolvedValue(updated);
@@ -58,13 +62,30 @@ describe("orchestrator controls", () => {
       await vi.waitFor(() => {
         expect(document.body.textContent).toContain("Independent reviewer");
       });
-      const review = document.querySelector("#defaultReviewPolicy");
-      expect(review instanceof HTMLSelectElement && review.value).toBe("captain");
-      select("#defaultReviewPolicy", "inspector");
+      const review = document.querySelector<HTMLSelectElement>("#defaultReviewPolicy");
+      const floor = document.querySelector<HTMLSelectElement>("#minimumReviewPolicy");
+      expect(review?.value).toBe("captain");
+      expect(Array.from(review?.options ?? [], (option) => option.value)).toEqual([
+        "none",
+        "captain",
+        "inspector",
+      ]);
+      expect(Array.from(floor?.options ?? [], (option) => [option.value, option.text])).toEqual([
+        ["none", "No review required"],
+        ["captain", "Review required (captain or separate reviewer)"],
+        ["preset", "Separate reviewer required"],
+      ]);
+      select("#defaultReviewPolicy", "none");
+      await tick();
+      select("#minimumReviewPolicy", "captain");
+      await tick();
+      expect(review?.value).toBe("captain");
+      select("#minimumReviewPolicy", "preset");
+      await tick();
+      expect(review?.value).toBe("inspector");
       select("#captainMode", "true");
       select("#defaultVerification", "affected_checks");
       select("#minimumVerification", "affected_checks");
-      select("#minimumReviewPolicy", "captain");
       const requireTests = document.querySelector<HTMLInputElement>("#requireNewTests");
       if (!requireTests) throw new Error("missing require new tests toggle");
       requireTests.click();
@@ -76,13 +97,57 @@ describe("orchestrator controls", () => {
           captain_can_implement: true,
           default_verification_scope: "affected_checks",
           min_verification_scope: "affected_checks",
-          min_review_policy: "captain",
+          min_review_policy: "preset",
           require_new_tests: true,
         });
       });
       await vi.waitFor(() => {
         expect(onupdate).toHaveBeenCalledWith(updated);
       });
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("keeps the saved review option and normalizes a legacy floor", async () => {
+    vi.spyOn(api, "presets").mockResolvedValue([reviewer, implementer]);
+    const conversation = ConversationSchema.parse({
+      ...root,
+      default_review_policy: "builder",
+      min_review_policy: "former-reviewer",
+    });
+    const component = mount(CaptainStyleSection, {
+      target: document.body,
+      props: { conversation, review: "builder", showSave: true, onupdate: vi.fn() },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(document.body.textContent).toContain("Independent reviewer");
+      });
+      expect(document.querySelector<HTMLSelectElement>("#minimumReviewPolicy")?.value).toBe("preset");
+      const selected = document.querySelector<HTMLSelectElement>("#defaultReviewPolicy")?.selectedOptions[0];
+      expect(selected?.value).toBe("builder");
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("explains how to satisfy a separate reviewer floor when no reviewer preset exists", async () => {
+    vi.spyOn(api, "presets").mockResolvedValue([implementer]);
+    const component = mount(CaptainStyleSection, {
+      target: document.body,
+      props: { conversation: root, review: "none", showSave: true, onupdate: vi.fn() },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(document.querySelector<HTMLSelectElement>("#minimumReviewPolicy")?.disabled).toBe(false);
+      });
+      select("#minimumReviewPolicy", "preset");
+      await tick();
+      expect(document.querySelector("#reviewerPresetHint")?.textContent).toContain(
+        "Add a preset that can manage a line to use this floor.",
+      );
+      expect(document.querySelector<HTMLButtonElement>("button")?.disabled).toBe(true);
     } finally {
       await unmount(component);
     }

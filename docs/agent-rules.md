@@ -73,8 +73,10 @@ node --test partyline_chrome/*.test.js
 Run backend tests and frontend builds sequentially. A full or express task calling
 `./scripts/capped-test` without test arguments is refused; use the scoped gates. Suite
 runners report each suite's pass/fail and best-effort failure attribution. The captain
-reopens responsible tasks or creates fixes and repeats the suite run, then pushes and
-opens the PR from the passing integration branch. Suite runners never push or open PRs.
+reopens responsible tasks or arranges fixes scoped to the reported failures. The follow-up
+suite runs only the previously failing tests and tests affected by the fixes. Repeat the
+full suite for broad or high-risk fixes, or when a person requests it. The captain then
+pushes and opens the PR from the passing integration branch. Suite runners never push or open PRs.
 
 A hung allocating test has twice taken this whole machine down (19 GB and 31 GB incidents,
 `docs/lessons.md`); `./scripts/capped-test` exits 137 when a test *allocated without bound*,

@@ -9,7 +9,8 @@ from .contracts import ConversationsChangedEvent
 from .orchestrator_contracts import PromoteIn, ReviewRequestIn
 from .orchestrator_notices import report, tell
 from .orchestrator_revive import task_lock
-from .orchestrator_store import VERIFICATION_ORDER, require_task_or_root, task, validate_policy
+from .orchestrator_store import (
+    VERIFICATION_ORDER, enforce_review_floor, require_task_or_root, task, validate_policy)
 from .task_workspaces import anchor, moved, workspaces
 
 
@@ -60,8 +61,7 @@ async def promote_task(runtime, actor, conv_id, body: PromoteIn):
     scope = body.verification_scope or row.get('verification_scope') or root['default_verification_scope']
     if VERIFICATION_ORDER[scope] < VERIFICATION_ORDER[root['min_verification_scope']]:
         raise HTTPException(403, 'verification scope is below the person-set minimum')
-    if policy == 'none' and root['min_review_policy'] != 'none':
-        raise HTTPException(403, 'review policy is below the person-set minimum')
+    enforce_review_floor(policy, root['min_review_policy'])
     repos = _commits(db, row, body)
     primary = repos[0]
     async with task_lock(runtime, conv_id):

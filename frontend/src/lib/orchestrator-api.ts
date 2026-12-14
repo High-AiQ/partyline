@@ -1,7 +1,7 @@
 /** Human captain-style and task-retention controls. */
 import { z } from "zod";
 import { request } from "./http";
-import { ConversationSchema } from "./conversation-contracts";
+import { ConversationSchema, ReviewFloorSchema } from "./conversation-contracts";
 
 export const CaptainStyleSchema = z.object({
   captain_mode: z.literal("orchestrator"),
@@ -9,7 +9,7 @@ export const CaptainStyleSchema = z.object({
   captain_can_implement: z.boolean(),
   default_verification_scope: z.enum(["visual_manual", "affected_checks", "full_integration"]),
   min_verification_scope: z.enum(["visual_manual", "affected_checks", "full_integration"]),
-  min_review_policy: z.string().min(1),
+  min_review_policy: ReviewFloorSchema,
   require_new_tests: z.boolean(),
 });
 export type CaptainStyle = z.infer<typeof CaptainStyleSchema>;
