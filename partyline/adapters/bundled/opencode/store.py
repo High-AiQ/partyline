@@ -99,9 +99,10 @@ class SessionStore:
         data = self._decode(raw)
         timing = data.get("time")
         content = data.get("content")
-        if (kind != "assistant" or not isinstance(content, list) or not isinstance(timing, dict)
-                or timing.get("completed") is None):
+        completed = isinstance(timing, dict) and timing.get("completed") is not None
+        if kind != "assistant" or not completed or not (content is None or isinstance(content, list)):
             return row
+        content = content or []
         parts = db.execute(
             "SELECT data FROM session_part WHERE session_id = ? AND message_id = ? ORDER BY ordinal",
             (self._session_id, ident),

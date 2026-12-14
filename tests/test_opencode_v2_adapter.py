@@ -166,6 +166,134 @@ class OpenCodeV2Tests(unittest.IsolatedAsyncioTestCase):
         await self.adapter._poll()
         self.assertEqual([call.args[-1] for call in self.post.await_args_list], ["part", "inline"])
 
+    async def test_a_completed_row_without_content_still_reads_its_stored_parts(self):
+        self.db.execute("CREATE TABLE session_part(message_id TEXT, session_id TEXT, "
+                        "ordinal INTEGER, type TEXT, data TEXT)")
+        self.claim()
+        self.row("answer", "assistant", {"time": {"completed": 1}}, seq=2)
+        self.row("odd", "assistant", {"time": {"completed": 1}, "content": "text"}, seq=3)
+        for ident in ("answer", "odd"):
+            self.db.execute("INSERT INTO session_part VALUES(?,?,?,?,?)", (
+                ident, "ours", 0, "text", json.dumps({"type": "text", "text": f"{ident} part"})))
+        self.db.commit()
+        await self.adapter._poll()
+        self.post.assert_awaited_once_with("agent", "agent", "answer part")
+
+    def error_row(self, ident, error, seq, content=None):
+        data = {"time": {"completed": 1}, "error": error}
+        if content is not None:
+            data["content"] = content
+        self.row(ident, "assistant", data, seq=seq)
+
+    QUOTA = "quota or rate limit exceeded [details redacted]"
+
+    async def test_a_structured_model_error_is_surfaced_once_as_a_redacted_class(self):
+        self.claim()
+        secret = "sk-mock-credential-1234"
+        self.error_row("a", {"name": "APIError", "data": {"message": f"quota exceeded for {secret}"}}, 2)
+        self.error_row("b", f"rate limit hit, key {secret}", 3)
+        await self.adapter._poll()
+        await self.adapter._poll()
+        self.post.assert_awaited_once_with("system", "system", f"⚠ @agent: model error — {self.QUOTA}")
+        self.assertNotIn(secret, str(self.post.await_args_list))
+        self.assertTrue(self.adapter.provider_failed)
+
+    async def test_a_structured_model_error_uses_the_provider_callback_when_wired(self):
+        noted = AsyncMock()
+        adapter = self.make(on_provider_error=noted)
+        adapter._session_id = "ours"
+        self.error_row("a", {"name": "APIError", "message": "bad gateway"}, 2)
+        await adapter._poll()
+        noted.assert_awaited_once_with("provider request failed [details redacted]", True)
+        self.post.assert_not_awaited()
+
+    async def test_user_aborts_and_speech_do_not_raise_a_model_error(self):
+        self.claim()
+        self.error_row("a", {"name": "MessageAbortedError", "data": {"message": "stopped"}}, 2)
+        self.error_row("b", "aborted", 3)
+        self.error_row("c", "Interrupted.", 4)
+        self.error_row("e", "MessageAbortedError", 5)
+        self.error_row("f", {"name": "MessageAbortedError"}, 6)
+        self.error_row("d", {"name": "APIError", "message": "late"}, 7,
+                       [{"type": "text", "text": "answer"}])
+        await self.adapter._poll()
+        self.post.assert_awaited_once_with("agent", "agent", "answer")
+
+    async def test_a_failure_seen_in_the_row_and_the_log_is_announced_once_in_either_order(self):
+        for log_first in (True, False):
+            self.post.reset_mock()
+            adapter = self.make()
+            adapter._session_id = "ours"
+            adapter._provider_log = Mock(poll=Mock(return_value=[(self.QUOTA, True)]))
+            self.db.execute("DELETE FROM session_message")
+            self.error_row("a", {"name": "APIError", "message": "quota exceeded"}, 2)
+            with patch("partyline.adapters.bundled.opencode.v2.receipt", new_callable=AsyncMock):
+                if log_first:
+                    await adapter._poll_provider()
+                await adapter._poll()
+                if not log_first:
+                    await adapter._poll_provider()
+            self.assertEqual(self.post.await_count, 1, log_first)
+
+    async def test_a_distinct_failure_after_a_new_turn_is_announced_again(self):
+        self.claim()
+        self.error_row("a", {"name": "APIError", "message": "quota exceeded"}, 2)
+        self.row("idle", "idle", {"outcome": "failed"}, seq=3)
+        self.row("again", "user", {"text": "retry"}, seq=4)
+        self.error_row("b", {"name": "APIError", "message": "quota exceeded"}, 5)
+        await self.adapter._poll()
+        self.assertEqual(self.post.await_count, 2)
+
+    async def test_a_log_repeat_does_not_hide_the_same_failure_in_a_later_turns_row(self):
+        self.claim()
+        self.adapter._provider_log = Mock(poll=Mock(return_value=[(self.QUOTA, False)]))
+        with patch("partyline.adapters.bundled.opencode.v2.receipt", new_callable=AsyncMock):
+            await self.adapter._poll_provider()
+        self.post.assert_not_awaited()
+        self.error_row("a", {"name": "APIError", "message": "quota exceeded"}, 2)
+        await self.adapter._poll()
+        self.post.assert_awaited_once()
+
+    async def test_a_background_turn_after_idle_announces_a_repeated_failure(self):
+        self.claim()
+        self.error_row("a", {"name": "APIError", "message": "quota exceeded"}, 2)
+        self.row("idle", "idle", {"outcome": "failed"}, seq=3)
+        self.row("job", "synthetic", {"text": "job finished"}, seq=4)
+        self.error_row("b", {"name": "APIError", "message": "quota exceeded"}, 5)
+        await self.adapter._poll()
+        self.assertEqual(self.post.await_count, 2)
+
+    async def test_input_arriving_mid_turn_does_not_repeat_the_failure_notice(self):
+        for kind, data in (("user", {"text": "steer"}), ("synthetic", {"text": "job finished"})):
+            self.post.reset_mock()
+            adapter = self.make()
+            adapter._session_id = "ours"
+            adapter._provider_log = Mock(poll=Mock(return_value=[(self.QUOTA, True)]))
+            self.db.execute("DELETE FROM session_message")
+            self.row("begin", "user", {"text": "first"}, seq=1)
+            self.error_row("a", {"name": "APIError", "message": "quota exceeded"}, 2)
+            self.row("input", kind, data, seq=3)
+            with patch("partyline.adapters.bundled.opencode.v2.receipt", new_callable=AsyncMock):
+                await adapter._poll()
+                await adapter._poll_provider()
+            self.assertEqual(self.post.await_count, 1, kind)
+
+    async def test_a_notice_given_before_the_claim_is_not_repeated_for_the_claim_turn(self):
+        self.adapter._provider_log = Mock(poll=Mock(return_value=[(self.QUOTA, True)]))
+        with patch("partyline.adapters.bundled.opencode.v2.receipt", new_callable=AsyncMock):
+            await self.adapter._poll_provider()
+        self.claim()
+        self.error_row("a", {"name": "APIError", "message": "quota exceeded"}, 2)
+        await self.adapter._poll()
+        self.post.assert_awaited_once()
+
+    async def test_only_known_user_abort_names_are_ignored(self):
+        self.claim()
+        self.error_row("a", {"name": "ConnectionAbortedError", "message": "socket closed"}, 2)
+        await self.adapter._poll()
+        self.post.assert_awaited_once_with(
+            "system", "system", "⚠ @agent: model error — provider request failed [details redacted]")
+
     async def test_a_turn_a_background_job_started_is_a_turn(self):
         """A subagent or background command finishing prompts the model with no user row.
 

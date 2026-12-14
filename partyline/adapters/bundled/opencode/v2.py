@@ -17,6 +17,7 @@ import time
 from partyline.adapters import Adapter
 from partyline.adapters.bundled.opencode.command import Command
 from partyline.adapters.bundled.opencode.provider_log import ProviderLog
+from partyline.adapters.bundled.opencode.row_error import announce, error_cause
 from partyline.adapters.bundled.opencode.store import SessionStore
 from partyline.adapters.bundled.opencode.wakes import WakeSettlement
 from partyline.adapters.compaction import is_compaction_record
@@ -42,6 +43,7 @@ class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter
         self._claim_seq = 0
         self._seen: set[str] = set()
         self.provider_failed = False
+        self._failure_causes: set[str] = set()  # announced this turn, from either source
         self._provider_log = None
         self._busy = False
         self.last_transcript_progress = time.monotonic()
@@ -112,11 +114,7 @@ class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter
         self.provider_failed = True
         self._busy = False
         for cause, fresh in errors:
-            if noted := self.att.get("on_provider_error"):
-                await noted(cause, fresh)
-            elif fresh:
-                await self.post("system", "system",
-                                f"⚠ @{self.att['name']}: model provider error — {cause}")
+            await announce(self, cause, fresh, "model provider error")
         await receipt(self.att, ENDED)
 
     async def _poll(self) -> bool:
@@ -150,16 +148,22 @@ class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter
                 if not isinstance(timing, dict) or timing.get("completed") is None:
                     continue
                 await self.note_turn_usage((ident, data))
-                content = data.get("content", [])
+                content, spoke = data.get("content", []), False
                 if isinstance(content, list):
                     for part in content:
                         if not isinstance(part, dict) or part.get("type") != "text":
                             continue
                         text = part.get("text")
                         if isinstance(text, str) and text.strip():
-                            self.provider_failed = False
+                            self.provider_failed, spoke = False, True
                             await self.post(self.att["name"], "agent", text)
+                if not spoke and (cause := error_cause(data)):
+                    await announce(self, cause, True, "model error")
             elif kind == "user":
+                if not self._busy and self._claim_token not in raw:
+                    # A new turn may fail for the same reason again; steering mid-turn
+                    # and the claim row (which keeps pre-claim notices) are not new turns.
+                    self._failure_causes.clear()
                 self.observe_claim(raw)
                 await self._observe_user_part(raw, part_id=ident)
                 if not self._busy:
@@ -173,6 +177,7 @@ class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter
                 # turn never ended for the return path. An unfinished assistant row is
                 # not the signal: an aborted step leaves one behind after its idle.
                 if not self._busy:
+                    self._failure_causes.clear()
                     self._busy = True
                     await receipt(self.att, BEGAN)
             elif kind == "idle":
