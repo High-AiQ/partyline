@@ -6,6 +6,7 @@ import unittest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.preset_fixture import update_preset
 from partyline import compaction_limit
 from partyline.adapters.briefing import fresh_checkpoint_briefing
 from partyline.auth_guard import install_auth_guard
@@ -95,9 +96,9 @@ class LimitSettingTest(unittest.TestCase):
         self.db._exec("UPDATE attachments SET preset='builder' WHERE id='machine'")
         att = self.db.get_attachment("machine")
         self.assertEqual(compaction_limit.limit_for(self.db, att), 5)
-        self.db._exec("UPDATE presets SET max_compactions=0 WHERE name='builder'")
+        update_preset(self.db, "p1", max_compactions=0)
         self.assertEqual(compaction_limit.limit_for(self.db, att), 0)  # explicit 0 is respected
-        self.db._exec("UPDATE presets SET max_compactions=NULL WHERE name='builder'")
+        update_preset(self.db, "p1", max_compactions=None)
         self.db.set_setting(compaction_limit.SETTING, "7")
         self.assertEqual(compaction_limit.limit_for(self.db, att), 7)
         self.assertEqual(compaction_limit.limit_for(object(), att), 0)

@@ -143,8 +143,7 @@ def accept(db, conv, caller, ident, live, pending=None, now=None):
                 raise HTTPException(403, 'Only the offered attachment may accept')
             old, target = _validate(db.conn, conv, row['from_attachment_id'], caller, live, pending, now)
             from .preset_roles import require_attachment_role
-            presets = [dict(p) for p in db.conn.execute('SELECT * FROM presets').fetchall()]
-            require_attachment_role(db, attachment_row(target), 'captain', presets)
+            require_attachment_role(db, attachment_row(target), "captain")
             db.conn.execute("UPDATE attachments SET is_lead=0 WHERE id=?", (old['id'],))
             db.conn.execute("UPDATE attachments SET is_lead=1,is_successor=0 WHERE id=?", (caller,))
             for side in ('a', 'b'):

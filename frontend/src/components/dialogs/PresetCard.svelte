@@ -11,11 +11,12 @@
 
   interface Props {
     preset: PresetDraft;
+    onconflict?: () => void;
     onsaved?: (_preset: Preset) => void;
     onremoved?: (_preset: PresetDraft) => void;
   }
 
-  let { preset, onsaved, onremoved }: Props = $props();
+  let { preset, onsaved, onremoved, onconflict }: Props = $props();
 
   interface EditablePreset
     extends Pick<PresetDraft, "title" | "name" | "adapter" | "command">, PresetTraitValues {
@@ -77,7 +78,8 @@
       await session.loadPresets();
       onsaved?.(saved);
     } catch (failure: unknown) {
-      error = failure instanceof ApiError ? failure.message : "save failed";
+      if (onconflict && failure instanceof ApiError && failure.status === 409) onconflict();
+      else error = failure instanceof ApiError ? failure.message : "save failed";
     } finally {
       busy = false;
     }
@@ -91,7 +93,8 @@
       await session.loadPresets();
       onremoved?.(preset);
     } catch (failure: unknown) {
-      error = failure instanceof ApiError ? failure.message : "could not delete preset";
+      if (onconflict && failure instanceof ApiError && failure.status === 409) onconflict();
+      else error = failure instanceof ApiError ? failure.message : "could not delete preset";
       busy = false;
     }
   }

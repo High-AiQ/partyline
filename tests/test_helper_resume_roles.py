@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from fastapi import HTTPException
 
+from tests.preset_fixture import update_preset
 from partyline import server
 from partyline.contracts import AttachmentPatchRequest
 from partyline.preset_roles import require_resume
@@ -38,18 +39,18 @@ class HelperResumeRolesTest(TaskFixture):
             require_resume(self.db, 'direct')
         self.assertIn('Fast implementer', error.exception.detail)
         self.assertIsNone(require_resume(self.db, 'direct', person=True))
-        self.db._exec("UPDATE presets SET implements=1 WHERE name='plain'")
+        update_preset(self.db, "plain", implements=1)
         self.assertEqual(require_resume(self.db, 'direct'), 'implementer')
 
     async def test_a_task_implementer_without_the_trait_is_still_refused(self):
         row = await self.create()
-        self.db._exec("UPDATE presets SET implements=0 WHERE name='builder'")
+        update_preset(self.db, "builder", implements=0)
         with self.assertRaises(HTTPException) as error:
             require_resume(self.db, row['implementer_id'])
         self.assertIn('Fast implementer', error.exception.detail)
 
     def test_a_lead_without_the_manage_trait_is_still_refused(self):
-        self.db._exec("UPDATE presets SET can_manage=0 WHERE name='inspector'")
+        update_preset(self.db, "inspector", can_manage=0)
         self.db._exec("UPDATE attachments SET preset='inspector' WHERE id='captain'")
         with self.assertRaises(HTTPException) as error:
             require_resume(self.db, 'captain')

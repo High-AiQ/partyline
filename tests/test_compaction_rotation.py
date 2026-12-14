@@ -10,6 +10,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from tests.preset_fixture import update_preset
 from partyline import compaction_rotation as rotation
 from partyline import resource_budget
 from partyline.adapters.base import Adapter
@@ -241,15 +242,15 @@ class ThrashAndLimitSettingsTest(RotationFixture):
         self.assertEqual(len(rings), 1)
 
     async def test_a_preset_override_beats_the_instance_setting(self):
-        self.db._exec("UPDATE presets SET max_compactions=1 WHERE name='builder'")
+        update_preset(self.db, "builder", max_compactions=1)
         await self.compact("worker")
         self.assertIn("worker", rotation.armed_table(self.runtime))
         rotation.armed_table(self.runtime).clear()
-        self.db._exec("UPDATE presets SET max_compactions=0 WHERE name='builder'")
+        update_preset(self.db, "builder", max_compactions=0)
         for _ in range(4):
             await self.compact("worker")
         self.assertEqual(rotation.armed_table(self.runtime), {})
-        self.db._exec("UPDATE presets SET max_compactions=NULL WHERE name='builder'")
+        update_preset(self.db, "builder", max_compactions=None)
         await self.compact("worker")  # inherits the default of 2
         self.assertIn("worker", rotation.armed_table(self.runtime))
 
@@ -258,7 +259,7 @@ class RolesTest(RotationFixture):
     async def test_a_captain_keeps_captainship_and_its_pack_state(self):
         self.db.create_conversation("child", "Child")
         write_notes(self.db, "root", "attachment", HANDOFF, "captain")
-        self.db._exec("UPDATE presets SET can_manage=0 WHERE name='boss'")
+        update_preset(self.db, "boss", can_manage=0)
         await self.compact("captain")
         await self.compact("captain")
         await self.turn("captain")
@@ -277,7 +278,7 @@ class RolesTest(RotationFixture):
         row = await self.create()
         ident = row["implementer_id"]
         self.go_live(ident)
-        self.db._exec("UPDATE presets SET implements=0 WHERE name='builder'")
+        update_preset(self.db, "builder", implements=0)
         self.starts.clear()  # the task's own first staffing is not a rotation
         await self.compact(ident)
         await self.compact(ident)
@@ -536,7 +537,7 @@ class RealStartTest(RotationFixture):
     async def test_plain_process_without_captain_or_fast_trait_rotates(self):
         self.db._exec("UPDATE attachments SET is_lead=0 WHERE id='captain'")
         self.db._exec("DELETE FROM attachments WHERE id='captain'")
-        self.db._exec("UPDATE presets SET implements=0 WHERE name='builder'")
+        update_preset(self.db, "builder", implements=0)
         from fastapi import HTTPException
         from partyline.preset_roles import require_resume
         with self.assertRaises(HTTPException) as error:
@@ -558,7 +559,7 @@ class RealStartTest(RotationFixture):
         row = await self.create()
         ident = row["implementer_id"]
         self.go_live(ident)
-        self.db._exec("UPDATE presets SET implements=0 WHERE name='builder'")
+        update_preset(self.db, "builder", implements=0)
         for _ in range(2):
             await self.compact(ident)
         await self.turn(ident)

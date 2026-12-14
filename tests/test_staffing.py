@@ -276,8 +276,7 @@ class CaptainInstancesTest(unittest.TestCase):
             "can_manage": True, "implements": False, "max_instances": 3})
         self.assertEqual(made.status_code, 200, made.text)
         self.assertEqual(made.json()["max_instances"], 3)
-        row = self.db._exec(
-            "SELECT max_instances FROM presets WHERE id=?", ("astra",)).fetchone()
+        row = self.db.get_preset(made.json()["id"])
         self.assertEqual(row["max_instances"], 3)
 
     def test_auto_compact_tokens_round_trips_and_resolves_at_spawn(self):

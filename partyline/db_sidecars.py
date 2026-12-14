@@ -13,9 +13,9 @@ import os
 
 
 def ensure(db) -> list[str]:
-    """Create absent SQLite sidecars and the runtime lock, then return all paths."""
+    """Create absent sidecars and locks, then return all paths."""
     paths = [db.path, db.runtime_lock_path,
-             f"{db.path}-wal", f"{db.path}-shm"]
+             f"{db.path}-wal", f"{db.path}-shm", db.presets_path, db.presets_lock_path]
     for path in paths[1:]:
         descriptor = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(descriptor)

@@ -10,6 +10,7 @@ import time
 import uuid
 from typing import Literal, TypedDict
 
+from .preset_store import PresetStore, preset_path
 from .preset_traits import attachment_row as _att_row
 from .db_schema import MIGRATIONS, SCHEMA
 from .db_sidecars import ensure as ensure_db_sidecars
@@ -65,7 +66,7 @@ def _restart_plan_row(row) -> RestartPlan:
 
 
 class Db:
-    def __init__(self, path):
+    def __init__(self, path, presets_path=None):
         self.path = os.path.abspath(os.fspath(path))
         # SQLite transactions do not protect pty writes; this cross-process
         # lock serializes ownership changes against authorized deliveries.
@@ -81,6 +82,9 @@ class Db:
                 except (sqlite3.OperationalError, sqlite3.IntegrityError):
                     pass  # already applied, or an index the data cannot yet satisfy
             self.conn.commit()
+        self.presets_path = preset_path(self.path, presets_path)
+        self.presets_lock_path = f"{self.presets_path}.lock"
+        self.preset_store = PresetStore(self)
         ensure_db_sidecars(self)
         self.events = DatabaseEvents(self.conn)
 
@@ -599,17 +603,13 @@ class Db:
 
     # -- presets -----------------------------------------------------------
     def list_presets(self):
-        cur = self._exec("SELECT * FROM presets ORDER BY title COLLATE NOCASE")
-        return [dict(r) for r in cur.fetchall()]
+        return self.preset_store.list()
 
     def get_preset(self, preset_id):
-        cur = self._exec("SELECT * FROM presets WHERE id=?", (preset_id,))
-        row = cur.fetchone()
-        return dict(row) if row else None
+        return self.preset_store.get(preset_id)
 
     def save_preset(self, preset_id, title, name, adapter, command, **traits):
-        from .preset_traits import write_preset
-        return write_preset(self, preset_id, title, name, adapter, command, traits)
+        return self.preset_store.save(preset_id, title, name, adapter, command, **traits)
 
     def delete_preset(self, preset_id):
-        self._exec("DELETE FROM presets WHERE id=?", (preset_id,))
+        self.preset_store.delete(preset_id)

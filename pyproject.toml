@@ -14,6 +14,7 @@ dependencies = [
     "h11>=0.14",
     "pywin32>=311 ; sys_platform == 'win32'",
     "pyyaml>=6.0.3",
+    "tomlkit>=0.13",
 ]
 
 [project.optional-dependencies]

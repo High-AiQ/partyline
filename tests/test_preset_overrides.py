@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 from fastapi import HTTPException
 
+from tests.preset_fixture import update_preset
 from partyline.preset_overrides import attachment_command, label, rewrite
 
 
@@ -109,7 +110,7 @@ class OverridePersistenceTests(TaskFixture):
             self.assertIn('reviewer preset', result.json()['detail'])
 
     async def test_task_override_survives_restart_and_is_listed(self):
-        self.db._exec("UPDATE presets SET adapter='codex',command='wrapper --model old' WHERE name='builder'")
+        update_preset(self.db, "builder", adapter='codex', command='wrapper --model old')
         with patch.dict(server.ADAPTERS, {'codex': Adapter}), patch.dict(
                 server.ADAPTER_METADATA, {'codex': {'command': ['wrapper']}}):
             body = TaskIn(name='override', goal='work', implementer='builder', review='none',
@@ -140,8 +141,7 @@ class OverridePersistenceTests(TaskFixture):
         from partyline.db import Db
         from partyline.orchestrator_staff import ensure_reviewer
 
-        self.db._exec("UPDATE presets SET adapter='claude',command='wrapper --effort high' "
-                      "WHERE name='inspector'")
+        update_preset(self.db, "inspector", adapter='claude', command='wrapper --effort high')
         with patch.dict(server.ADAPTERS, {'claude': Adapter}), patch.dict(
                 server.ADAPTER_METADATA, {'claude': {'command': ['wrapper']}}):
             row = await create_task(self.runtime, self.captain, 'root', TaskIn(

@@ -14,6 +14,7 @@ from urllib.error import HTTPError
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from tests.preset_fixture import update_preset
 from partyline import agent_client, auth_store, auth_tokens, server
 from partyline.auth_guard import install_auth_guard
 from partyline.conversation_routes import register_conversation_routes
@@ -107,7 +108,7 @@ class GuardrailTest(unittest.TestCase):
     def test_role_traits_refuse_agent_staffing_but_allow_person_attach(self):
         child = self.child('root', 'roles')
         path = f"/api/conversations/{child['id']}/attachments"
-        self.db._exec("UPDATE presets SET implements=0,can_manage=0 WHERE id='fixture-manager'")
+        update_preset(self.db, "fixture-manager", implements=0, can_manage=0)
         payload = {'name': 'unassigned', 'adapter': 'fake', 'command': 'fake'}
         refused = self.client.post(path, json=payload, headers=self.machine('root-lead'))
         self.assertEqual(refused.status_code, 403, refused.text)
@@ -118,7 +119,7 @@ class GuardrailTest(unittest.TestCase):
     def test_captain_only_preset_can_staff_a_subcaptain(self):
         child = self.child('root', 'roles')
         path = f"/api/conversations/{child['id']}/attachments"
-        self.db._exec("UPDATE presets SET implements=0,can_manage=1 WHERE id='fixture-manager'")
+        update_preset(self.db, "fixture-manager", implements=0, can_manage=1)
         payload = {'name': 'leader', 'adapter': 'fake', 'command': 'fake'}
         refused = self.client.post(path, json=payload, headers=self.machine('root-lead'))
         self.assertEqual(refused.status_code, 403, refused.text)
