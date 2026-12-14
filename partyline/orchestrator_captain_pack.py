@@ -9,7 +9,8 @@ DEFAULT_POLICY = {
 }
 
 _BASE_GUIDANCE = (
-    'Use captain(op="review_env") and reuse the implementer\'s setup. '
+    'Use captain(op="review_env") for reviewer environment gaps. Reuse setup or test commands the '
+    'implementer already reported in its gates. '
     'Do not promise future work without a wake source. Act on idle alerts. '
     'create_task delivers the goal; tasks() lists status and staffing. '
     'Goal decisions: new work → create_task; active task → set_task_goal; approved/done task → reopen_task. '
