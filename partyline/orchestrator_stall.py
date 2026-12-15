@@ -17,7 +17,7 @@ import time
 from fastapi import HTTPException
 
 from .contracts import ConversationsChangedEvent, MessageEvent, MessageResponse
-from .orchestrator_notices import handed_to, notify_root, peer, report
+from .orchestrator_notices import handed_to, notify_root, report
 from .lease_lifecycle import holds_any_lease
 from .orchestrator_sha_check import flag
 from .orchestrator_reopen import unreopened
@@ -34,14 +34,14 @@ def candidate(db, att):
     if att and reviewer_progress.candidate(row, att):
         return True
     return bool(row and row['implementer_id'] == att['id']
-                and row['status'] in ('implementing', 'idle') and row['stall_stage'] in (0, 2)
-                and peer(db, att) is None)
+                and row['status'] in ('implementing', 'idle') and row['stall_stage'] in (0, 2))
 
 
 def delivered(db, att, messages):
     row = task(db, att['conv_id'])
     if row and row['reviewer_id'] == att['id'] and row['reviewer_env_gap'] and messages:
-        db._exec('UPDATE task_reviews SET reviewer_env_gap=0 WHERE conv_id=?', (att['conv_id'],))
+        db._exec('UPDATE task_reviews SET reviewer_env_gap=0,reviewer_stall_report_id=NULL WHERE conv_id=?',
+                         (att['conv_id'],))
     if row and row['implementer_id'] == att['id'] and row['stall_stage'] == 1:
         if any(message.get('id') == row['stall_notice_id'] for message in messages):
             db._exec('UPDATE task_reviews SET stall_stage=2 WHERE conv_id=? AND stall_stage=1',
@@ -273,7 +273,8 @@ async def began(runtime, att):
     """A blocked implementer starting a turn after fresh word from above is working again."""
     row = task(runtime.db, att['conv_id'])
     if row and row['reviewer_id'] == att['id'] and row['status'] == 'in_review':
-        runtime.db._exec('UPDATE task_reviews SET reviewer_env_gap=0 WHERE conv_id=?', (att['conv_id'],))
+        runtime.db._exec('UPDATE task_reviews SET reviewer_env_gap=0,reviewer_stall_report_id=NULL '
+                         'WHERE conv_id=?', (att['conv_id'],))
     if row and row['implementer_id'] == att['id'] and row['status'] == 'idle':
         await _set_status(runtime, att['conv_id'], 'implementing', 'idle')
     if (row and row['implementer_id'] == att['id'] and row['status'] == 'blocked'

@@ -65,8 +65,11 @@ class CaptainIdleTest(TaskFixture):
         grace.set()
         await returns.idle.drain()
         self.assertEqual(self.notices(), [])
-        await returns.turn_ended(self.worker.attachment_id)  # a worker's receipt queues nothing
-        self.assertEqual(returns.idle.tasks, {})
+        self.db._exec("UPDATE task_reviews SET status='blocked' WHERE conv_id=?", (self.conv_id,))
+        await returns.turn_ended(self.worker.attachment_id)
+        self.assertIn(self.worker.attachment_id, returns.idle.workers)
+        await returns.idle.drain()
+        self.assertEqual(len(self.notices()), 2)
 
     def notices(self):
         return [row for row in self.db.messages_after('root', 0)
@@ -114,6 +117,54 @@ class CaptainIdleTest(TaskFixture):
         self.runtime.reattaching.clear()
         await self.end()
         self.assertEqual(len(self.notices()), 2)
+
+    async def test_last_worker_receipt_checks_ancestors_once(self):
+        await self.setup_tree()
+        returns = self.presence.returns
+        returns.sleep = AsyncMock()
+        worker = self.worker.attachment_id
+        self.db._exec("UPDATE task_reviews SET status='blocked' WHERE conv_id=?", (self.conv_id,))
+        self.presence.queue.hold('captain', [{'id': 10}])
+        with patch('partyline.goal_stall.wait_until_quiet', AsyncMock(return_value=True)):
+            await returns.turn_ended(worker)
+            await returns.idle.drain()
+            self.assertEqual(self.notices(), [])
+            self.presence.queue.release('captain', [{'id': 10}])
+            self.db.create_conversation('other-line', 'Other')
+            self.db._exec("UPDATE conversations SET parent_id='root' WHERE id='other-line'")
+            self.db.add_attachment('other', 'other-line', 'other', 'fake', ['fake'], self.repo, 'owner')
+            self.db.set_attachment_status('other', 'running', 'owner')
+            self.presence.queue.hold('other', [{'id': 11}])
+            await returns.turn_ended(worker)
+            await returns.idle.drain()
+            self.assertEqual(self.notices(), [])
+            self.presence.queue.release('other', [{'id': 11}])
+            await self.presence.started(self.conv_id, worker)
+            await returns.turn_ended(worker)
+            await returns.idle.drain()
+            self.assertEqual(self.notices(), [])
+            await self.presence.finished(self.conv_id, worker)
+            await returns.turn_ended(worker)
+            await returns.idle.drain()
+            self.assertEqual(len(self.notices()), 2)
+            await returns.turn_ended(worker)
+            await returns.idle.drain()
+            await self.end()
+            self.assertEqual(len(self.notices()), 2)
+
+    async def test_failed_provider_receipt_checks_ancestor_after_settle(self):
+        await self.setup_tree()
+        worker = self.worker.attachment_id
+        self.runtime.live[worker].provider_failed = True
+        returns = self.presence.returns
+        returns.sleep = AsyncMock()
+        with patch('partyline.return_path.wait_until_quiet', AsyncMock(return_value=True)), \
+             patch('partyline.goal_stall.wait_until_quiet', AsyncMock(return_value=True)):
+            await returns.turn_ended(worker)
+            await returns.drain()
+        self.assertEqual(len(self.notices()), 2)
+        self.assertEqual(self.db._exec('SELECT stall_stage FROM task_reviews WHERE conv_id=?',
+                                       (self.conv_id,)).fetchone()[0], 0)
 
     async def test_empty_and_integrated_board_are_silent(self):
         await self.setup_tree()

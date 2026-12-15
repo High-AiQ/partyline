@@ -51,7 +51,8 @@ async def nudge_reviewer(runtime, actor, conv_id):
             raise HTTPException(409, 'reviewer has already been nudged this round; ask the root captain')
         # The private message is durable before delivery; claim before the await
         # so concurrent calls and failed delivery cannot enqueue a second nudge.
-        db._exec('UPDATE task_reviews SET reviewer_nudged=1 WHERE conv_id=?', (conv_id,))
+        db._exec('UPDATE task_reviews SET reviewer_nudged=1,reviewer_stall_report_id=NULL '
+                 'WHERE conv_id=?', (conv_id,))
         await tell(runtime, att['id'], NUDGE)
     return task(db, conv_id)
 
