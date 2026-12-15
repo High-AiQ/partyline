@@ -77,6 +77,17 @@ class ReviewerProgressTest(TaskFixture):
         self.assertIn('round 2', self.records()[-1]['body'])
         self.assertEqual(row['reviewer_id'], self.row()['reviewer_id'])
 
+    async def test_nudged_reviewer_can_report_another_stall(self):
+        await self.open_review()
+        await self.end()
+        first = self.row()['reviewer_stall_report_id']
+        record = self.records()[0]
+        reports.acknowledge(self.db, first, 'root', record['revision'])
+        await nudge_reviewer(self.runtime, self.worker, self.conv_id)
+        self.assertIsNone(self.row()['reviewer_stall_report_id'])
+        await self.end()
+        self.assertNotEqual(first, self.row()['reviewer_stall_report_id'])
+
     async def test_report_delivery_retries_when_root_returns_without_revising_stall(self):
         await self.open_review()
         captain = self.runtime.live.pop('captain')

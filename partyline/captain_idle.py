@@ -173,7 +173,7 @@ class Deferred:
     """
 
     def __init__(self, returns):
-        self.returns, self.tasks = returns, {}
+        self.returns, self.tasks, self.workers = returns, {}, {}
 
     def schedule(self, captain):
         if not captain or not captain.get('is_lead'):
@@ -181,7 +181,34 @@ class Deferred:
         self.cancel(captain['id'])
         self.tasks[captain['id']] = asyncio.create_task(self._check(captain['id']))
 
+    def schedule_ancestors(self, finisher):
+        if not finisher or finisher.get('is_lead'):
+            return
+        ident = finisher['id']
+        if task := self.workers.pop(ident, None):
+            task.cancel()
+        self.workers[ident] = asyncio.create_task(self._ancestors(ident))
+
+    async def _ancestors(self, ident):
+        from .goal_stall import wait_until_quiet
+
+        returns = self.returns
+        await returns.sleep(returns.grace)
+        ended = returns.ended_at.get(ident, returns.clock())
+        quiet = await wait_until_quiet(returns.runtime, returns.presence, ident, ended,
+                                       returns.clock, returns.sleep)
+        self.workers.pop(ident, None)
+        finisher = returns._row(ident)
+        if quiet and finisher:
+            db = returns.runtime.db
+            for line in ancestors(db, finisher['conv_id']):
+                captain = lead_attachment(db, line)
+                if captain and captain['status'] in LIVE:
+                    await safe_check(returns.runtime, returns.presence, captain)
+
     def cancel(self, att_id):
+        if task := self.workers.pop(att_id, None):
+            task.cancel()
         if task := self.tasks.pop(att_id, None):
             task.cancel()
 
@@ -195,6 +222,6 @@ class Deferred:
 
     async def drain(self):
         """Wait out every queued check — for tests and shutdown."""
-        for task in list(self.tasks.values()):
+        for task in [*self.tasks.values(), *self.workers.values()]:
             await asyncio.gather(task, return_exceptions=True)
 

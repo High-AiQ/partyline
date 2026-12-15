@@ -900,6 +900,36 @@ class ReturnPathTest(Tree):
         self.assertNotIn("sub", self.runtime.returns.requesters)
         self.assertIn("@lead page one accepted", self.adapters["lead"].bodies())
 
+    async def test_child_summary_after_local_human_wake_returns_to_parent(self):
+        await self.human("child", "@sub please summarize")
+        await self.turn("sub", "The work is complete.")
+        [notice] = self.returns_to("lead")
+        self.assertIn("last said: «The work is complete.»", notice)
+
+    async def test_child_summary_after_goal_wake_returns_to_parent(self):
+        self.runtime.returns.note_delivered('sub', [{'id': 1, 'sender_type': 'system',
+            'body': '☏ goal still open on line «Child»: finish'}])
+        await self.turn('sub', 'The work is complete.')
+        self.assertIn('The work is complete.', self.returns_to('lead')[0])
+
+    async def test_busy_child_keeps_parent_request_until_work_is_quiet(self):
+        await self.say('lead', '@sub take this work')
+        await self.presence.started('child', 'builder')
+        await self.turn('sub', 'Work is in progress.')
+        self.assertEqual(self.returns_to('lead'), [])
+        self.assertIn('lead', self.runtime.returns.requesters['sub'])
+        await self.presence.finished('child', 'builder')
+        await self.human('child', '@sub status please')
+        await self.turn('sub', 'The work is complete.')
+        self.assertIn('The work is complete.', self.returns_to('lead')[0])
+
+    async def test_child_summary_does_not_return_while_worker_is_busy(self):
+        await self.human("child", "@sub status please")
+        await self.presence.started("child", "builder")
+        await self.turn("sub", "Work is in progress.")
+        self.assertEqual(self.returns_to("lead"), [])
+        await self.presence.finished("child", "builder")
+
     async def test_a_silent_return_never_rings_the_finisher(self):
         """A worker's report wakes the child captain; silence tells the parent, not the captain."""
         await self.say("builder", "@sub done")

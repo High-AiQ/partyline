@@ -74,6 +74,24 @@ class StallTest(TaskFixture):
                 root = [m for m in self.messages('root') if f'report {report_id}' in m['body']]
                 self.assertEqual(len(root), 1)
 
+    async def test_attached_reviewer_does_not_suppress_implementer_stall(self):
+        await self.create('captain')
+        row = await request_review(self.runtime, self.worker, self.conv_id,
+                                   ReviewRequestIn(sha=self.commit(), what='feature', where='tests'))
+        self.db._exec("UPDATE task_reviews SET status='implementing',stall_stage=0 WHERE conv_id=?",
+                      (self.conv_id,))
+        returns = self.runtime.returns = ReturnPath(self.runtime)
+        returns.grace = 0
+        await self.end(returns)
+        self.assertEqual(self.row()['stall_stage'], 1)
+        messages = self.messages(self.conv_id)
+        self.assertFalse(any(m['body'].startswith('↩') and
+                             m.get('audience_attachment_id') == row['reviewer_id'] for m in messages))
+        returns.note_delivered(self.worker.attachment_id, self.reminders())
+        await self.end(returns)
+        self.assertEqual(self.row()['stall_stage'], 3)
+        self.assertIsNotNone(self.row()['report_id'])
+
     async def test_the_reminder_names_the_call_this_state_owes(self):
         await self.create('captain')
         returns = self.runtime.returns = ReturnPath(self.runtime)

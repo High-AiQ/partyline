@@ -9,7 +9,7 @@ import asyncio
 import time
 
 from .hierarchy import lead_attachment
-from .return_captain import parent_captain
+from .return_captain import available_parent, defer_busy_parent, parent_captain
 from . import captain_idle, unreached
 from .goal_stall import wait_until_quiet
 from .mention_relay import LIVE, is_foreign, post_private, reaches_a_process, speaker_attachment
@@ -26,27 +26,21 @@ RETURN_GRACE_SECONDS = 3.0
 
 
 class ReturnPath:
-    """Per-attachment memory of who asked and whether anyone was answered."""
-
     def __init__(self, runtime, presence=None):
         self.runtime = runtime
         self.presence = presence
         self.grace = RETURN_GRACE_SECONDS
-        # requester att_id -> notices owed to it while it was mid-turn
         self.deferred: dict[str, list[tuple[str, str, str]]] = {}
         # att_id -> requester attachment id -> its row at wake time, plus the
         # id of the message that rang this process, so a notice can point at
         # everything said since.
         self.requesters: dict[str, dict[str, dict]] = {}
-        # att_id -> human handle -> the line the human typed on
         self.askers: dict[str, dict[str, str]] = {}
         self.addressed: set[str] = set()
         self.last_said: dict[str, str] = {}
-        # att_id woke by a process or a foreign human, not by a system notice
+        # att_id had a real wake, including a human or an open-goal wake
         self.real_wake: set[str] = set()
-        # att_id whose silent settle should also tell the parent line's captain
         self.notify_parent: set[str] = set()
-        # att_id -> the return decision waiting out its grace
         self.pending: dict[str, asyncio.Task] = {}
         self.idle = captain_idle.Deferred(self)
         self.told: dict[str, tuple] = {}  # speaker -> its last unreached notice (unreached.py)
@@ -104,7 +98,8 @@ class ReturnPath:
             elif kind == "human" and is_foreign(message):
                 self.askers.setdefault(att_id, {})[message["sender"]] = message["source_conv_id"]
                 woke = True
-        if woke:
+        if woke or any(m.get("sender_type") == "human" or
+                       str(m.get("body") or "").startswith("☏ goal still open") for m in messages):
             self.real_wake.add(att_id)
 
     def _release_reached(self, att_id: str, body: str) -> None:
@@ -180,6 +175,7 @@ class ReturnPath:
                                audience=att_id, source=(source_att, source.get("conv_id")))
         if finisher and task_stall.has_pending_delivery(self.runtime, finisher):
             self._close_speech(att_id)
+            self.idle.schedule_ancestors(finisher)
             return
         if not delivered_deferred:
             self.idle.schedule(finisher)
@@ -191,7 +187,7 @@ class ReturnPath:
             undeliverable and manager and manager["status"] in LIVE
             and manager["id"] != att_id and not finisher.get("is_lead")
         )
-        parent = parent_captain(self.runtime.db, finisher) if finisher and real and not said else None
+        parent = available_parent(self.runtime, self.presence, finisher) if finisher and real else None
         owed = bool(self.requesters.get(att_id) or self.askers.get(att_id) or line_captain or parent)
         # A hand-off, or a turn a notice alone woke, carries unreached requesters and
         # sends nothing. Silence after a real wake still owes those requesters.
@@ -202,6 +198,7 @@ class ReturnPath:
                 self._close_speech(att_id)
             else:
                 self._clear(att_id)
+            self.idle.schedule_ancestors(finisher)
             return
         if parent:
             self.notify_parent.add(att_id)
@@ -255,7 +252,9 @@ class ReturnPath:
             return []
         if line_task(self.runtime.db, finisher["conv_id"]):
             await task_stall.settle(self.runtime, finisher, review)
-            peer = task_peer(self.runtime.db, finisher)
+            row = line_task(self.runtime.db, finisher["conv_id"])
+            peer = (None if row["implementer_id"] == att_id and row["status"] in ("implementing", "idle")
+                    else task_peer(self.runtime.db, finisher))
             requesters = {peer['id']: peer} if peer else {}
             askers = {}
         if said and is_undeliverable_closing(self.runtime.db, finisher, said) and not finisher.get("is_lead"):
@@ -266,8 +265,9 @@ class ReturnPath:
                         **manager,
                         "since_id": finisher.get("last_seen") or None,
                     }
-        elif not said and tell_parent:
+        elif tell_parent and available_parent(self.runtime, self.presence, finisher):
             self._add_parent(att_id, finisher, requesters)
+        defer_busy_parent(self, finisher, requesters)
         posted = []
         for requester in requesters.values():
             if requester["id"] == att_id:
@@ -296,4 +296,5 @@ class ReturnPath:
             posted.append(await self.runtime.post_message(line_id, "system", "system", body))
         if self.presence is not None:
             await self.presence.goal_stall.check_tree(finisher["conv_id"])
+        self.idle.schedule_ancestors(finisher)
         return posted
