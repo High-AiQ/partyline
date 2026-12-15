@@ -7,6 +7,7 @@ import json
 import os
 import time
 import uuid
+from contextlib import contextmanager
 
 
 
@@ -103,6 +104,22 @@ class JsonlPasteReceipts:
         })
         return True
 
+    @contextmanager
+    def _jsonl_paste_retry(self, original_marker: str, marker: str):
+        """Let either paste prove the same receipt, including during the retry write."""
+        receipt = next((item for item in self._jsonl_receipts
+                        if item["marker"] == original_marker), None)
+        if receipt is None:
+            yield
+            return
+        retry_markers = receipt.setdefault("retry_markers", [])
+        retry_markers.append(marker)
+        try:
+            yield
+        except BaseException:
+            retry_markers.remove(marker)
+            raise
+
     async def _observe_jsonl_paste(self, record: dict) -> None:
         text = _user_text(record)
         if text is None:
@@ -113,7 +130,10 @@ class JsonlPasteReceipts:
         """Settle a paste from structured user text outside JSONL adapters."""
         observed = _normal(text)
         match = next((receipt for receipt in self._jsonl_receipts
-                      if not receipt["proven"] and receipt["marker"] in observed), None)
+                      if not receipt["proven"] and (
+                          receipt["marker"] in observed
+                          or any(marker in observed for marker in receipt.get("retry_markers", ()))
+                      )), None)
         if match is not None:
             match["proven"] = True
         confirm = self.att.get("confirm_delivery_ids")

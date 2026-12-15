@@ -30,7 +30,7 @@ from partyline.adapters.bundled.antigravity.conversation_log import (
     log_mark,
     suffix_offset,
 )
-from partyline.adapters.bundled.antigravity.wakes import WakeSettlement
+from partyline.adapters.bundled.antigravity.wakes import Wake, WakeSettlement
 from partyline.adapters.receipts import BEGAN, ENDED, receipt
 
 LOG_ROOT = os.path.expanduser("~/.partyline/sessions/antigravity")
@@ -60,8 +60,7 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
 
     def __init__(self, att, post, on_status, on_cli_session=None):
         super().__init__(att, post, on_status, on_cli_session)
-        self._outstanding: list[tuple[str, float, tuple[int, ...], bool]] = []
-        self._resend_counts: dict[str, int] = {}
+        self._outstanding: list[Wake] = []
         self._notices = 0
         self._turn_open = False
         self._background_tasks: set[str] = set()
@@ -122,7 +121,7 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
         if self._ready_result is not True:
             return False
         if (self.master is not None or getattr(self, '_windows', None)) and any(
-            self._composer_shows(wake[0]) for wake in self._outstanding
+            self._composer_shows(wake.paste) for wake in self._outstanding
         ):
             async with self._paste_lock:
                 await self._write_all(b"\r")

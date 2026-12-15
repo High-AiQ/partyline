@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from dataclasses import dataclass
 from datetime import datetime
 
 from partyline.adapters.bundled.antigravity import logparse
@@ -48,6 +49,25 @@ MIN_TRUNCATED_PREFIX = 512
 REPOOL_GRACE = 10.0
 
 MAX_RESENDS = 2
+
+
+@dataclass(eq=False)
+class Wake:
+    digest: str
+    message_ids: tuple[int, ...]
+    mid_turn: bool
+    attempts: list[tuple[str, float]]
+
+    def payload(self, marker: str) -> str:
+        return f"{marker}\n\n{self.digest}"
+
+    @property
+    def paste(self) -> str:
+        return self.payload(self.attempts[-1][0])
+
+    @property
+    def pasted_at(self) -> float:
+        return self.attempts[-1][1]
 
 
 def _timestamp(created_at) -> float | None:
@@ -118,10 +138,10 @@ class WakeSettlement:
         wake = None
         if digest.strip() and self.alive():
             ids = tuple(message["id"] for message in messages if isinstance(message.get("id"), int))
-            wake = (f"{marker}\n\n{digest}", time.time(), ids, self._turn_open)
+            wake = Wake(digest, ids, self._turn_open, [(marker, time.time())])
             self._outstanding.append(wake)
         try:
-            return await super().deliver(messages)
+            return await super().deliver(messages, text=digest)
         except BaseException:
             if wake is not None:
                 self._outstanding = [item for item in self._outstanding if item is not wake]
@@ -143,33 +163,25 @@ class WakeSettlement:
         turn-end settlement instead of being re-fed to the bit bucket.
         """
         created = _timestamp(created_at)
-        kept: list[tuple] = []
-        for digest, pasted_at, message_ids, mid_turn in self._outstanding:
-            if created is not None and pasted_at >= created:
-                kept.append((digest, pasted_at, message_ids, mid_turn))
+        for wake in self._outstanding.copy():
+            if wake not in self._outstanding:
                 continue
-            if self._evidences(content, digest, truncated=truncated):
-                if mid_turn and not transcript:
-                    kept.append((digest, pasted_at, message_ids, mid_turn))
-                    continue
-                self._notices = 0
-                self._resend_counts.pop(digest, None)
+            if any(
+                (created is None or pasted_at < created)
+                and self._evidences(content, wake.payload(marker), truncated=truncated)
+                for marker, pasted_at in wake.attempts
+            ):
+                if transcript or not wake.mid_turn:
+                    self._outstanding.remove(wake)
+                    self._notices = 0
                 continue
-            if mid_turn or self._turn_open:
-                kept.append((digest, pasted_at, message_ids, mid_turn))
+            if wake.mid_turn or self._turn_open or (created is not None and wake.pasted_at >= created):
                 continue
-            count = self._resend_counts.get(digest, 0) + 1
-            self._resend_counts[digest] = count
-            if count <= MAX_RESENDS:
-                kept.append((digest, pasted_at, message_ids, mid_turn))
-                marker = self._new_paste_marker()
-                self._track_jsonl_paste(
-                    digest, [{"id": message_id} for message_id in message_ids], marker
-                )
-                await self.send_keys(f"{marker}\n\n{digest}")
+            if len(wake.attempts) <= MAX_RESENDS:
+                await self._resend(wake)
             else:
-                self._resend_counts.pop(digest, None)
-                await self._repool(list(message_ids))
+                self._outstanding.remove(wake)
+                await self._repool(list(wake.message_ids))
                 if self._notices < self.MAX_NOTICES:
                     self._notices += 1
                     await self.post(
@@ -177,7 +189,18 @@ class WakeSettlement:
                         f"{self.att['name']}: the CLI submitted other input after "
                         "this wake was pasted — wake queued for next turn-end",
                     )
-        self._outstanding = kept
+
+    async def _resend(self, wake: Wake) -> None:
+        original_marker = wake.attempts[0][0]
+        marker = self._new_paste_marker()
+        attempt = (marker, time.time())
+        wake.attempts.append(attempt)
+        try:
+            with self._jsonl_paste_retry(original_marker, marker):
+                await self.send_keys(wake.paste)
+        except BaseException:
+            wake.attempts.remove(attempt)
+            raise
 
     async def _note_log_line(self, line: str) -> None:
         """Settle outstanding wakes against a logged submission.
@@ -194,14 +217,13 @@ class WakeSettlement:
         """Repool wakes a finished turn proves were never ingested."""
         if not self._outstanding or not self.alive():
             return
-        doomed = {wake[2] for wake in self._outstanding}
+        doomed = set(self._outstanding)
         await asyncio.sleep(REPOOL_GRACE)
-        survivors = [wake for wake in self._outstanding if wake[2] in doomed]
-        self._outstanding = [wake for wake in self._outstanding if wake[2] not in doomed]
+        survivors = [wake for wake in self._outstanding if wake in doomed]
+        self._outstanding = [wake for wake in self._outstanding if wake not in doomed]
         if not survivors:
             return
-        self._resend_counts.clear()
-        ids = [message_id for wake in survivors for message_id in wake[2]]
+        ids = [message_id for wake in survivors for message_id in wake.message_ids]
         await self._repool(ids)
         if self._notices < self.MAX_NOTICES:
             self._notices += 1
