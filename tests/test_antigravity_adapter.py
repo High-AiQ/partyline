@@ -15,7 +15,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from tests.adapter_event_clock import install as event_clock
 
@@ -473,7 +473,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         digest = "[greg]: " + "x" * 4000 + "\n[astra]: tail that was cut"
         adapter.format_digest = lambda _messages: digest
         await adapter.deliver([{"id": 41, "sender": "greg", "body": digest}])
-        marker = adapter._outstanding[0][0].split("\n", 1)[0]
+        marker = adapter._outstanding[0].paste.split("\n", 1)[0]
         self.assertTrue(adapter.send_keys.await_args.args[0].startswith(marker))
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 1))
         record = json.loads(step(
@@ -487,6 +487,77 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(adapter._outstanding, [], "the wake was proven, not re-sent")
         adapter.send_keys.assert_awaited_once()  # the original paste only
+
+    async def test_delivery_formats_once_and_settles_with_the_stateful_rider(self):
+        rider = Mock(side_effect=["(open tasks: #1 review)", ""])
+        adapter = self.make(ready=True, digest_rider=rider)
+        adapter.proc = Process()
+        adapter.send_keys = AsyncMock()
+        confirm = adapter.att["confirm_delivery_ids"] = AsyncMock(return_value=True)
+        repool = adapter.att["repool_message_ids"] = AsyncMock()
+
+        with patch.object(adapter, "format_digest", wraps=adapter.format_digest) as format_digest:
+            messages = [{"id": 42, "sender": "greg", "body": "wake with a rider"}]
+            await adapter.deliver(messages)
+
+        paste = adapter.send_keys.await_args.args[0]
+        record = json.loads(step(1, "USER_EXPLICIT", "USER_INPUT", paste, later(time.time())))
+        await adapter._observe_jsonl_paste(record)
+        await adapter._settle_user_input_record(record, record["content"])
+        with patch.object(wakes_module.asyncio, "sleep", new=AsyncMock()):
+            await adapter._settle_turn_end()
+
+        format_digest.assert_called_once_with(messages)
+        rider.assert_called_once_with()
+        self.assertIn("(open tasks: #1 review)", paste)
+        self.assertEqual(adapter._outstanding, [])
+        adapter.send_keys.assert_awaited_once()
+        confirm.assert_awaited_once_with([42])
+        repool.assert_not_awaited()
+
+    async def test_idle_resend_settles_from_either_paste(self):
+        for evidence in ("original", "retry", "truncated retry"):
+            with self.subTest(evidence=evidence):
+                adapter = self.make(ready=True)
+                adapter.proc = Process()
+                adapter.send_keys = AsyncMock()
+                confirm = adapter.att["confirm_delivery_ids"] = AsyncMock(return_value=True)
+                repool = adapter.att["repool_message_ids"] = AsyncMock()
+                body = "[greg]: " + "x" * 800
+                adapter.format_digest = Mock(return_value=body)
+                messages = [{"id": 42, "sender": "greg", "body": body}]
+                await adapter.deliver(messages)
+                original = adapter.send_keys.await_args.args[0]
+                original_at = time.time()
+
+                with patch.object(wakes_module.time, "time", return_value=original_at + 10):
+                    await adapter._note_log_line(glog_submission("/status", original_at + 5))
+
+                retry = adapter.send_keys.await_args.args[0]
+                marker, _, resent_body = retry.partition("\n\n")
+                self.assertNotEqual(marker, original.split("\n", 1)[0])
+                self.assertEqual(retry.count("[partyline-paste: "), 1)
+                self.assertEqual(resent_body, body)
+                # A transcript may report the same other input after the log did.
+                await adapter._note_user_input("/status", later(original_at))
+                self.assertEqual(adapter.send_keys.await_count, 2)
+
+                content, created = retry, later(original_at + 10)
+                extra = {}
+                if evidence == "original":
+                    content, created = original, later(original_at)
+                elif evidence == "truncated retry":
+                    content = f"<USER_REQUEST>\n{retry[:650]}<truncated 200 bytes>\n</USER_REQUEST>"
+                    extra["truncated_fields"] = ["content"]
+                record = json.loads(step(1, "USER_EXPLICIT", "USER_INPUT", content, created, **extra))
+                await adapter._observe_jsonl_paste(record)
+                await adapter._settle_user_input_record(record, record["content"])
+
+                self.assertEqual(adapter._outstanding, [])
+                self.assertEqual(adapter.send_keys.await_count, 2)
+                adapter.format_digest.assert_called_once_with(messages)
+                confirm.assert_awaited_once_with([42])
+                repool.assert_not_awaited()
 
     async def test_user_input_observed_during_write_settles_antigravity_paste(self):
         adapter = self.make(ready=True)
@@ -730,10 +801,10 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
         await adapter.deliver([{"id": 41, "sender": "greg", "body": "wake one"}])
-        paste = adapter._outstanding[0][0]
+        paste = adapter._outstanding[0].paste
         self.assertTrue(paste.startswith(adapter._jsonl_receipts[0]["marker"]))
-        self.assertEqual([wake[0] for wake in adapter._outstanding], [paste])
-        pasted = adapter._outstanding[0][1]
+        self.assertEqual([wake.paste for wake in adapter._outstanding], [paste])
+        pasted = adapter._outstanding[0].pasted_at
 
         # 1st skip proof -> 1st resend
         await adapter._note_user_input(
@@ -741,16 +812,16 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(len(sent), 2)
         self.assertEqual(sent[0], paste)
-        self.assertTrue(sent[1].startswith(adapter._jsonl_receipts[-1]["marker"]))
+        self.assertTrue(sent[1].startswith(adapter._jsonl_receipts[0]["retry_markers"][0]))
         self.assertEqual(adapter._jsonl_receipts[-1]["ids"], [41])
-        self.assertEqual([wake[0] for wake in adapter._outstanding], [paste])
+        self.assertEqual([wake.paste for wake in adapter._outstanding], [sent[1]])
 
         # 2nd skip proof -> 2nd resend
         await adapter._note_user_input(
             "<USER_REQUEST>\n/second command\n</USER_REQUEST>", later(pasted)
         )
         self.assertEqual(len(sent), 3)
-        self.assertEqual([wake[0] for wake in adapter._outstanding], [paste])
+        self.assertEqual([wake.paste for wake in adapter._outstanding], [sent[2]])
 
         # 3rd skip proof -> give up, post notice, repool
         await adapter._note_user_input(
@@ -774,14 +845,14 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
         await adapter.deliver([{"sender": "greg", "body": "mid-turn wake"}])
-        paste = adapter._outstanding[0][0]
+        paste = adapter._outstanding[0].paste
         # The record was written before the paste: no verdict either way.
         await adapter._note_user_input(
             "<USER_REQUEST>\n/unrelated earlier turn\n</USER_REQUEST>",
             time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 10)),
         )
         self.assertEqual(sent, [paste])
-        self.assertEqual([wake[0] for wake in adapter._outstanding], [paste])
+        self.assertEqual([wake.paste for wake in adapter._outstanding], [paste])
         self.assertEqual(self.messages, [])
 
     async def test_a_transcript_input_containing_the_digest_verifies_it(self):
@@ -790,12 +861,12 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
         await adapter.deliver([{"sender": "greg", "body": "wake two"}])
-        paste = adapter._outstanding[0][0]
+        paste = adapter._outstanding[0].paste
         # The TUI took the paste, possibly reflowed: whitespace differences
         # must still verify the digest, with no resend and no notice.
         await adapter._note_user_input(
             "<USER_REQUEST>\n  " + paste.replace("\n", " \n ") + "\n</USER_REQUEST>",
-            later(adapter._outstanding[0][1]),
+            later(adapter._outstanding[0].pasted_at),
         )
         # Only deliver()'s original paste: verification sends nothing.
         self.assertEqual(sent, [paste])
@@ -824,7 +895,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.messages), 2)
         # A later wake that lands resets the cap for future losses.
         await adapter.deliver([{"sender": "greg", "body": "fourth"}])
-        paste = adapter._outstanding[-1][0]
+        paste = adapter._outstanding[-1].paste
         await adapter._note_user_input(
             "<USER_REQUEST>\n" + paste + "\n</USER_REQUEST>", later(time.time())
         )
@@ -864,8 +935,8 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
         await adapter.deliver([{"sender": "greg", "body": 'wake "quoted" five'}])
-        paste = adapter._outstanding[0][0]
-        await adapter._note_log_line(glog_submission(paste, adapter._outstanding[0][1] + 5))
+        paste = adapter._outstanding[0].paste
+        await adapter._note_log_line(glog_submission(paste, adapter._outstanding[0].pasted_at + 5))
         self.assertEqual(sent, [paste])
         self.assertEqual(adapter._outstanding, [])
         self.assertEqual(self.messages, [])
@@ -877,7 +948,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
         await adapter.deliver([{"id": 42, "sender": "greg", "body": "wake six"}])
-        pasted = adapter._outstanding[0][1]
+        pasted = adapter._outstanding[0].pasted_at
 
         # 1st skip -> 1st resend
         await adapter._note_log_line(glog_submission("/status", pasted + 5))
@@ -934,14 +1005,14 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
         await adapter.deliver([{"sender": "greg", "body": "wake seven"}])
-        paste = adapter._outstanding[0][0]
+        paste = adapter._outstanding[0].paste
         # A submission line with no glog prefix carries no ordering evidence.
         await adapter._note_log_line('HandleUserInput called with text: "/status"\n')
         # And a line that is not a submission says nothing at all.
         await adapter._note_log_line(glog_submission("", time.time()).replace(
             'HandleUserInput called with text: ""', "Streaming conversation abc"))
         self.assertEqual(sent, [paste])
-        self.assertEqual([wake[0] for wake in adapter._outstanding], [paste])
+        self.assertEqual([wake.paste for wake in adapter._outstanding], [paste])
         self.assertEqual(self.messages, [])
 
     def test_logparse_rolls_back_a_future_yearless_stamp(self):
@@ -965,7 +1036,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         os.makedirs(self.log_root, exist_ok=True)
         Path(adapter.log_path()).write_text("", encoding="utf-8")
         await adapter.deliver([{"sender": "greg", "body": "via log"}])
-        paste = adapter._outstanding[0][0]
+        paste = adapter._outstanding[0].paste
         polling, judged = asyncio.Event(), asyncio.Event()
         real_sleep = asyncio.sleep
 
@@ -1042,12 +1113,12 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
         await adapter.deliver([{"sender": "greg", "body": "wake eleven"}])
-        paste = adapter._outstanding[0][0]
+        paste = adapter._outstanding[0].paste
         await adapter._note_user_input(paste, "not-a-date")
         self.assertEqual(adapter._outstanding, [])
         # A record carrying no timestamp at all still settles a wake.
         await adapter.deliver([{"sender": "greg", "body": "wake twelve"}])
-        paste = adapter._outstanding[0][0]
+        paste = adapter._outstanding[0].paste
         await adapter._note_user_input(paste, None)
         self.assertEqual(adapter._outstanding, [])
 
@@ -1062,9 +1133,9 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
         await adapter.deliver([{"sender": "greg", "body": "busy wake"}])
-        paste = adapter._outstanding[0][0]
-        await adapter._note_log_line(glog_submission(paste, adapter._outstanding[0][1] + 5))
-        self.assertEqual([wake[0] for wake in adapter._outstanding], [paste])
+        paste = adapter._outstanding[0].paste
+        await adapter._note_log_line(glog_submission(paste, adapter._outstanding[0].pasted_at + 5))
+        self.assertEqual([wake.paste for wake in adapter._outstanding], [paste])
         self.assertEqual(sent, [paste])  # no blind resend into the busy TUI
         self.assertEqual(self.messages, [])
 
@@ -1074,9 +1145,9 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter._turn_open = True
         adapter.send_keys = AsyncMock()
         await adapter.deliver([{"sender": "greg", "body": "queued wake"}])
-        paste = adapter._outstanding[0][0]
+        paste = adapter._outstanding[0].paste
         await adapter._note_user_input(
-            "<USER_REQUEST>\n" + paste + "\n</USER_REQUEST>", later(adapter._outstanding[0][1])
+            "<USER_REQUEST>\n" + paste + "\n</USER_REQUEST>", later(adapter._outstanding[0].pasted_at)
         )
         self.assertEqual(adapter._outstanding, [])
 
@@ -1090,12 +1161,12 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         sent = []
         adapter.send_keys = AsyncMock(side_effect=lambda text: sent.append(text))
         await adapter.deliver([{"id": 7, "sender": "greg", "body": "held wake"}])
-        paste = adapter._outstanding[0][0]
+        paste = adapter._outstanding[0].paste
         await adapter._note_user_input(
-            "<USER_REQUEST>\n/some other command\n</USER_REQUEST>", later(adapter._outstanding[0][1])
+            "<USER_REQUEST>\n/some other command\n</USER_REQUEST>", later(adapter._outstanding[0].pasted_at)
         )
         self.assertEqual(sent, [paste])  # only the original paste
-        self.assertEqual([wake[0] for wake in adapter._outstanding], [paste])
+        self.assertEqual([wake.paste for wake in adapter._outstanding], [paste])
 
     async def test_turn_end_repools_a_mid_turn_wake_that_never_began_a_turn(self):
         adapter = self.make(ready=True)
@@ -1122,7 +1193,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter.att["repool_message_ids"] = AsyncMock(return_value=True)
         adapter.send_keys = AsyncMock()
         await adapter.deliver([{"id": 11, "sender": "greg", "body": "maybe queued"}])
-        paste = adapter._outstanding[0][0]
+        paste = adapter._outstanding[0].paste
 
         async def land_record_during_grace(_seconds):
             await adapter._note_user_input(
@@ -1149,7 +1220,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter.att["repool_message_ids"] = AsyncMock(return_value=True)
         adapter.send_keys = AsyncMock()
         await adapter.deliver([{"id": 21, "sender": "greg", "body": "wake one"}])
-        paste1 = adapter._outstanding[0][0]
+        paste1 = adapter._outstanding[0].paste
         gate = asyncio.Event()
         first_grace = asyncio.Event()
         graces = {"n": 0}

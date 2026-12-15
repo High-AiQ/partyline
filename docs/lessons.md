@@ -1,5 +1,14 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-15 — Formatting a wake twice consumes its stateful riders
+
+Wake receipt tracking assumed a second digest format would reproduce the first.
+Formatting consumes change-deduplicated riders, so the PTY paste lost context and
+could fail to match its receipt. Format once and use the same body for the paste
+and its receipt. On resend, wrap the saved body with a fresh marker and let a
+transcript record from either attempt settle the wake. Regressions live in
+`tests/test_antigravity_adapter.py` and `tests/test_opencode_v2_adapter.py`.
+
 ## 2026-12-14 — An empty preset file clears the catalog
 
 Creating a missing file for a read-only fence bind looked harmless because

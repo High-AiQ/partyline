@@ -252,12 +252,11 @@ class Adapter(TimedCallbacks, AdapterEvents, JsonlPasteReceipts, activation.Acti
     async def on_output(self, data: bytes):
         """Receive bytes from the pty. Transcript adapters can ignore this."""
 
-    async def deliver(self, messages: list[dict]):
+    async def deliver(self, messages: list[dict], *, text: str | None = None):
         if not await self.wait_startup_delivery():
             return False
-        # Being woken ends post-resume silence — only once the wake reached the pty:
-        # clearing first lets a tail release held speech before the turn is recorded.
-        text = await asyncio.to_thread(self.format_digest, messages)
+        if text is None:
+            text = await asyncio.to_thread(self.format_digest, messages)
         marker = getattr(self, "_pending_paste_marker", None)
         self._pending_paste_marker = None
         if marker is None and getattr(self, "jsonl_paste_receipts", False):
@@ -274,7 +273,7 @@ class Adapter(TimedCallbacks, AdapterEvents, JsonlPasteReceipts, activation.Acti
                         if receipt["marker"] != marker
                     ]
                 raise
-        self._silent_until_wake = False
+        self._silent_until_wake = False  # End post-resume silence after the PTY write.
         self.changed()
         if tracked:
             return False

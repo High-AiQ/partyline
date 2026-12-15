@@ -555,6 +555,21 @@ class OpenCodeV2Tests(unittest.IsolatedAsyncioTestCase):
         self.post.assert_not_awaited()
         self.assertEqual(self.adapter._decode("bad json"), {})
 
+    async def test_delivery_formats_once_and_sends_the_stateful_rider(self):
+        adapter = self.adapter
+        adapter.mark_ready()
+        rider = adapter.att["digest_rider"] = Mock(side_effect=["(open tasks: #1 review)", ""])
+        adapter.send_keys = AsyncMock()
+        messages = [{"id": 42, "sender": "greg", "body": "wake with a rider"}]
+
+        with patch.object(adapter, "format_digest", wraps=adapter.format_digest) as format_digest:
+            await adapter.deliver(messages)
+
+        format_digest.assert_called_once_with(messages)
+        rider.assert_called_once_with()
+        adapter.send_keys.assert_awaited_once()
+        self.assertIn("(open tasks: #1 review)", adapter.send_keys.await_args.args[0])
+
     async def test_wake_receipt_requires_recorded_user_marker(self):
         self.claim()
         await self.adapter._poll()

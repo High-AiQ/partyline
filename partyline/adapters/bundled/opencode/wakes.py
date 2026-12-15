@@ -46,7 +46,7 @@ class WakeSettlement:
             }
             self._wake_receipts.append(wake)
         try:
-            await super().deliver(messages)  # type: ignore[misc]
+            await super().deliver(messages, text=digest)  # type: ignore[misc]
         except BaseException:
             if wake is not None:
                 self._wake_receipts = [item for item in self._wake_receipts if item is not wake]
