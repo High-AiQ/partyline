@@ -23,13 +23,15 @@ def _parsed(row, db=None, visibility=False):
     if row is None:
         return None
     record = dict(row)
+    record['workspace_plan'] = json.loads(record.get('workspace_plan') or '{}')
+    record['stale_repositories'] = record['workspace_plan'].get('stale', [])
     record['mode'] = 'full' if record.get('mode') == 'light' else record.get('mode', 'full')
     record['suite_batch'] = json.loads(record.get('suite_batch') or '[]')
     record['suite_repositories'] = json.loads(record.get('suite_repositories') or '[]')
     if not record['suite_repositories'] and record.get('suite_repository'):
         record['suite_repositories'] = [
             {'repository': record['suite_repository'], 'batch': record['suite_batch']}]
-    spaces = workspaces(db, record['conv_id']) if db and record['suite_repositories'] else []
+    spaces = workspaces(db, record['conv_id']) if db and (visibility or record['suite_repositories']) else []
     for item in record['suite_repositories']:
         space = workspace_for(spaces, item['repository'])
         item['path'] = space['path'] if space else None
@@ -46,7 +48,14 @@ def _parsed(row, db=None, visibility=False):
     except ValueError:
         record['repositories'] = []
     if visibility:
-        record['workspaces'] = workspace_visibility(db, record)
+        # Retired tasks retain their start commits even when the live paths are gone.
+        record['workspaces'] = workspace_visibility(db, record, spaces)
+        if record['repositories']:
+            for item in record['repositories']:
+                space = workspace_for(spaces, item['repository'])
+                item['base_sha'] = space['base_sha'] if space else None
+        else:
+            record['repositories'] = _starting_repositories(spaces)
     return record
 
 
@@ -73,13 +82,14 @@ def tasks(db, root_id, visibility=False, retired=True, only_retired=None):
     rows = [_parsed(row, db, visibility=visibility) for row in db._exec(
         f"SELECT * FROM task_reviews WHERE root_id=? {live}{order}{tail}", params).fetchall()]
     for record in rows:
-        # A new task's workspaces are its repositories (create_task says so);
-        # a reviewed task keeps the SHAs it was reviewed with.
-        if not record['repositories']:
-            record['repositories'] = [
-                {'repository': item['repository'], 'sha': item['base_sha'], 'path': item['path']}
-                for item in workspaces(db, record['conv_id'])]
+        if not visibility and not record['repositories']:
+            record['repositories'] = _starting_repositories(workspaces(db, record['conv_id']))
     return rows
+
+
+def _starting_repositories(spaces):
+    return [dict(repository=item['repository'], sha=item['base_sha'], path=item['path'],
+                 base_sha=item['base_sha']) for item in spaces]
 
 
 def all_tasks(db):

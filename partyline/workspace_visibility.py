@@ -26,7 +26,7 @@ def _unaccepted(repository: str, mirror_tip: str | None, host_tip: str | None) -
     return int(count or 0), [_subject(item) for item in (listed or "").splitlines()]
 
 
-def workspace_visibility(db, task_row: dict) -> list[dict]:
+def workspace_visibility(db, task_row: dict, spaces: list[dict] | None = None) -> list[dict]:
     """Describe real and fenced tips without changing refs, worktrees, or the database."""
     conv_id = task_row["conv_id"]
     accepted = {}
@@ -34,7 +34,9 @@ def workspace_visibility(db, task_row: dict) -> list[dict]:
         accepted = {os.path.realpath(item["repository"]): item["sha"]
                     for item in task_row.get("repositories") or [] if item.get("repository")}
     result = []
-    for workspace in workspaces(db, conv_id):
+    if spaces is None:
+        spaces = workspaces(db, conv_id)
+    for workspace in spaces:
         if task_row.get("status") == "done" and not os.path.isdir(workspace["path"]):
             continue
         repository = workspace["repository"]
@@ -46,6 +48,7 @@ def workspace_visibility(db, task_row: dict) -> list[dict]:
             "repository": repository,
             "path": workspace["path"],
             "branch": branch,
+            "base_sha": workspace["base_sha"],
             "mirror_tip": fenced_tip or host_tip,
             "host_tip": host_tip,
             "accepted_sha": accepted.get(os.path.realpath(repository)),

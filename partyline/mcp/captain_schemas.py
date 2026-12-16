@@ -52,7 +52,7 @@ def schema(name):
             ["conv_id", "attachment_id"]),
         "create_child": obj({**line, "name": text("Child line name.", 120),
             "goal": text("Child goal.", 3000), "topic": text("Child context.", 20000),
-            "base": {"type": "string", "enum": ["checkout", "upstream"]},
+            "base": {"type": "string", "enum": ["checkout", "upstream", "default"]},
             "repository": text("Optional repository path.", 4096)}, ["conv_id", "name"]),
         "new_chapter": obj({**line, "name": text(
             "Name for the continuing line; defaults to '<name> · ch N'.", 120)}, ["conv_id"]),

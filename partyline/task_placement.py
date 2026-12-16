@@ -1,13 +1,79 @@
 """Repair missing task workspaces without switching or writing a shared checkout."""
 
+import asyncio
 import os
 import subprocess
 
+from anyio import CancelScope
+
 from .line_worktree import WORKTREES_DIR, _git, line_cwd, repo_root, rev
 from .suite_workspaces import workspace_for
-from .task_workspaces import WorkspaceUnavailable, _add, place_task, workspaces
+from .system_notice import post_system_notice
+from .task_workspaces import (
+    WorkspaceUnavailable, _add, describe, place_task, prepare_task, register_workspaces, workspaces)
+from .workspace_bases import InvalidSelector, UpstreamUnavailable
 from .worktree_paths import branch_name
 from .worktree_recovery import add_worktree, remove_registration
+
+
+async def run_placement(function, *args):
+    """Keep the creation lock until the worker finishes writing worktrees and registrations."""
+    worker = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        # Cancelling to_thread cannot stop a running Git command. A retry
+        # must see either the completed placement or its rollback.
+        finished = asyncio.gather(worker, return_exceptions=True)
+        # AnyIO retries cancellation at every await until shielded. Direct
+        # asyncio Task.cancel() calls can still interrupt this cleanup.
+        with CancelScope(shield=True):
+            while not finished.done():
+                try:
+                    await asyncio.shield(finished)
+                except asyncio.CancelledError:
+                    continue
+        raise
+
+
+async def replay_notices(runtime, actor, row, goal):
+    """Restore birth notices skipped by an interrupted or failed placement."""
+    db, conv_id = runtime.db, row['conv_id']
+    saved = row['workspace_plan']
+    spaces = workspaces(db, conv_id)
+    if not spaces or 'notices' not in saved:
+        return
+    placed = dict(cwd=db.get_conversation(conv_id)['cwd'], branch=spaces[0]['branch'],
+                  plain=saved['plain'], starts={s['repository']: s['base_sha'] for s in spaces})
+    notices = [describe(placed), *saved['notices'], f"☏ goal set by @{actor.name}: {goal}"]
+    # A cancellation during broadcast can leave the message already committed.
+    for notice in notices:
+        if not db._exec("SELECT 1 FROM messages WHERE conv_id=? AND sender_type='system' AND body=?",
+                        (conv_id, notice)).fetchone():
+            await post_system_notice(runtime, conv_id, notice, actor=actor)
+
+
+def ensure_creation(db, row, selected=None):
+    """Never staff a retry on a partial or shared checkout, including legacy partial writes."""
+    repaired = ensure_placement(db, row, selected)
+    starts = row.get('workspace_plan', {}).get('starts', {})
+    if not starts:
+        return repaired
+    cwd = (db.get_conversation(row['conv_id']) or {}).get('cwd')
+    folder = line_cwd(db, row['root_id']) or ''
+    folder = os.path.realpath(repo_root(folder) or folder)
+    managed = os.path.join(folder, WORKTREES_DIR)
+    if not cwd or os.path.dirname(os.path.realpath(cwd)) != managed:
+        raise WorkspaceUnavailable('task has no managed working directory')
+    spaces = workspaces(db, row['conv_id'])
+    for repo, sha in starts.items():
+        space = workspace_for(spaces, repo)
+        expected = os.path.join(cwd, os.path.relpath(os.path.realpath(repo), folder))
+        if (not space or (sha and space['base_sha'] != sha)
+                or os.path.realpath(space['path']) != os.path.realpath(expected)
+                or not os.path.isfile(os.path.join(space['path'], '.git'))):
+            raise WorkspaceUnavailable(f'incomplete task workspace registration for {repo}')
+    return repaired
 
 
 def ensure_placement(db, row, selected=None):
@@ -15,10 +81,23 @@ def ensure_placement(db, row, selected=None):
     spaces = workspaces(db, conv_id)
     cwd = (db.get_conversation(conv_id) or {}).get('cwd')
     placed = False
+    saved = row.get('workspace_plan', {})
+    starts = saved.get('starts', {})
     if not cwd and not spaces:
-        placed = bool(place_task(db, row['root_id'], conv_id))
+        # A failed first placement reserved its start commits. A retry must
+        # neither follow moving refs nor silently fall back to local HEAD.
+        pins = {repo: sha for repo, sha in starts.items() if sha}
+        try:
+            plan = prepare_task(db, row['root_id'], saved.get('base', 'head'), pins, False)
+        except (InvalidSelector, UpstreamUnavailable) as exc:
+            raise WorkspaceUnavailable(str(exc)) from exc
+        if starts and starts.keys() != plan.starts.keys():
+            raise WorkspaceUnavailable('repositories changed since workspace reservation')
+        placed = bool(place_task(db, row['root_id'], conv_id, plan=plan))
         spaces = workspaces(db, conv_id)
         cwd = (db.get_conversation(conv_id) or {}).get('cwd')
+    if (starts or spaces) and not cwd:
+        raise WorkspaceUnavailable('incomplete task workspace registration: missing working directory')
     missing = [entry['repository'] for entry in selected or []
                if not (space := workspace_for(spaces, entry['repository']))
                or not os.path.isfile(os.path.join(space['path'], '.git'))]
@@ -39,7 +118,8 @@ def ensure_placement(db, row, selected=None):
             if os.path.commonpath((os.path.realpath(path), os.path.realpath(cwd))) != os.path.realpath(cwd):
                 raise WorkspaceUnavailable(f'workspace for {repository}: path is outside the task workspace')
             branch = previous['branch'] if previous else branch_name(cwd)
-            head = previous['base_sha'] if previous else rev(repository, 'rev-parse', 'HEAD')
+            head = (previous['base_sha'] if previous else
+                    starts.get(repository) or rev(repository, 'rev-parse', 'HEAD'))
             if not head:
                 raise WorkspaceUnavailable(f'workspace for {repository}: repository has no HEAD commit')
             if os.path.exists(path):
@@ -53,6 +133,8 @@ def ensure_placement(db, row, selected=None):
                     raise WorkspaceUnavailable(f'workspace for {repository}: {path} has detached HEAD')
                 made.append((repository, path, branch, head, False, False))
                 continue
+            # A legacy registration may spell the managed directory through an alias.
+            path = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
             existing = rev(repository, 'rev-parse', '--verify', f'refs/heads/{branch}')
             if existing:
                 try:
@@ -64,6 +146,8 @@ def ensure_placement(db, row, selected=None):
             else:
                 _add(repository, path, branch, head)
             made.append((repository, path, branch, head, True, not existing))
+        entries = [item[:4] for item in made if not workspace_for(spaces, item[0])]
+        register_workspaces(db, conv_id, entries)
     except WorkspaceUnavailable:
         for repository, path, branch, _, added, new_branch in reversed(made):
             if added:
@@ -71,8 +155,4 @@ def ensure_placement(db, row, selected=None):
             if new_branch:
                 _git('branch', '-D', branch, cwd=repository)
         raise
-    for repository, path, branch, head, _, _ in made:
-        if not workspace_for(spaces, repository):
-            db._exec('INSERT INTO task_workspaces(conv_id,repository,path,branch,base_sha) '
-                     'VALUES(?,?,?,?,?)', (conv_id, repository, path, branch, head))
     return True

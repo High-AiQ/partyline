@@ -3,8 +3,11 @@
 import asyncio
 import io
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+
+from anyio import CancelScope
 
 from partyline.db import Db
 from partyline.mcp.server import MCPServer
@@ -12,7 +15,8 @@ from partyline.orchestrator_contracts import TaskIn
 from partyline.orchestrator_service import create_task
 from partyline.orchestrator_store import tasks
 from partyline.role_delivery import bind_role_delivery
-from tests.orchestrator_fixture import TaskFixture
+from partyline.task_workspaces import place_task, workspaces
+from tests.orchestrator_fixture import TaskFixture, git
 
 
 class CreationDeliveryTest(TaskFixture):
@@ -55,6 +59,10 @@ class CreationDeliveryTest(TaskFixture):
         self.assertEqual(len(tasks(self.db, 'root')), 1)
 
     async def test_goal_is_durable_before_first_await_after_line_insert(self):
+        body = TaskIn(name='interrupted', goal='persistent direction', implementer='builder',
+                      bases={'.': 'main'})
+        start = git(self.repo, 'rev-parse', 'HEAD')
+
         async def interrupted_placement(*args):
             raise asyncio.CancelledError()
         original = asyncio.to_thread
@@ -65,12 +73,96 @@ class CreationDeliveryTest(TaskFixture):
                 return await original(function, *args)
             threaded.side_effect = run
             with self.assertRaises(asyncio.CancelledError):
-                await create_task(self.runtime, self.captain, 'root', TaskIn(
-                    name='interrupted', goal='persistent direction', implementer='builder'))
+                await create_task(self.runtime, self.captain, 'root', body)
         reopened = Db(self.db.path)
         self.addCleanup(reopened.close)
         child = reopened._exec("SELECT * FROM conversations WHERE parent_id='root'").fetchone()
         self.assertEqual(child['goal'], 'persistent direction')
+        pending, = tasks(reopened, 'root')
+        self.assertEqual(pending['conv_id'], child['id'])
+        self.assertEqual(pending['workspace_plan']['starts'], {self.repo: start})
+        git(self.repo, 'commit', '-q', '--allow-empty', '-m', 'advance')
+        retry = await create_task(self.runtime, self.captain, 'root', body)
+        self.assertEqual(retry['conv_id'], child['id'])
+        self.assertEqual(retry['repositories'][0]['sha'], start)
+        self.assertEqual(git(retry['repositories'][0]['path'], 'rev-parse', 'HEAD'), start)
+
+    async def test_cancellation_during_git_waits_for_registration_before_retry(self):
+        body = TaskIn(name='cancelled', goal='finish placement', implementer='builder')
+        started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def delayed(*args):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(10):
+                raise AssertionError('placement was never released')
+            return place_task(*args)
+
+        with patch('partyline.child_create.place_task', side_effect=delayed) as place:
+            creating = asyncio.create_task(create_task(self.runtime, self.captain, 'root', body))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                creating.cancel()
+                retry = asyncio.create_task(create_task(self.runtime, self.captain, 'root', body))
+                await asyncio.sleep(0)
+                # Interrupt the cancellation handler too, with a retry already queued.
+                creating.cancel()
+                await asyncio.sleep(0)
+                creating.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(creating.done())
+                self.assertFalse(retry.done())
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await creating
+            row = await retry
+            place.assert_called_once()
+        self.assertEqual(len(workspaces(self.db, row['conv_id'])), 1)
+        self.assertEqual(len(self.db.list_attachments(row['conv_id'])), 1)
+        self.assertEqual(git(self.repo, 'branch', '--format=%(refname:short)', '--list', 'line/*'),
+                         'line/cancelled')
+        self.assertTrue(any('base checkout:' in m['body'] for m in self.db.list_messages(row['conv_id'])))
+
+    async def test_anyio_cancellation_parks_until_placement_finishes(self):
+        body = TaskIn(name='scoped', goal='finish placement', implementer='builder')
+        started = asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        scope = CancelScope()
+
+        def delayed(*args):
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(10):
+                raise AssertionError('placement was never released')
+            return place_task(*args)
+
+        async def scoped_create():
+            with scope:
+                await create_task(self.runtime, self.captain, 'root', body)
+
+        with patch('partyline.child_create.place_task', side_effect=delayed) as place:
+            creating = asyncio.create_task(scoped_create())
+            await asyncio.wait_for(started.wait(), timeout=5)
+            with patch('partyline.task_placement.asyncio.shield', wraps=asyncio.shield) as shield:
+                scope.cancel()
+                retry = asyncio.create_task(create_task(self.runtime, self.captain, 'root', body))
+                try:
+                    for _ in range(20):
+                        await asyncio.sleep(0)
+                    calls = shield.call_count
+                    waiting = not creating.done() and not retry.done()
+                finally:
+                    release.set()
+            await creating
+            row = await retry
+            place.assert_called_once()
+        self.assertTrue(waiting)
+        self.assertLessEqual(calls, 2)
+        self.assertTrue(scope.cancelled_caught)
+        self.assertEqual(len(workspaces(self.db, row['conv_id'])), 1)
+        self.assertEqual(len(self.db.list_attachments(row['conv_id'])), 1)
 
     async def test_failed_paste_does_not_consume_task_goal(self):
         row = await self.create()

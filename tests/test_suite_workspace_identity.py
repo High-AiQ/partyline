@@ -71,7 +71,36 @@ class SuiteWorkspaceIdentityTest(TaskFixture):
         repos = [self.clone(folder / name) for name in ('backend', 'frontend')]
         alias = Path(self.directory.name) / 'workspace-link'
         alias.symlink_to(folder, target_is_directory=True)
-        await self.run_layout(str(alias) + '/', repos)
+        row = await self.run_layout(str(alias) + '/', repos)
+        expected = {repo: git(repo, 'rev-parse', 'HEAD') for repo in repos}
+        detail = self.client.get(f"/api/conversations/{row['conv_id']}/task").json()
+        self.assertEqual({r['repository']: r['base_sha'] for r in detail['repositories']}, expected)
+        self.assertEqual({os.path.realpath(r['repository']): r['base_sha']
+                          for r in detail['workspaces']}, expected)
+
+    async def test_registration_failure_through_plain_folder_alias_leaves_no_git_state(self):
+        folder = Path(self.directory.name) / 'workspace'
+        repos = [self.clone(folder / name) for name in ('one', 'group/two')]
+        alias = Path(self.directory.name) / 'workspace-link'
+        alias.symlink_to(folder, target_is_directory=True)
+        self.db._exec("UPDATE conversations SET cwd=? WHERE id='root'", (str(alias),))
+        body = TaskIn(name='rollback', goal='Build', implementer='builder')
+        before = {repo: git(repo, 'worktree', 'list', '--porcelain') for repo in repos}
+        self.db._exec("CREATE TEMP TRIGGER fail_cwd BEFORE UPDATE OF cwd ON conversations "
+                      "WHEN NEW.parent_id='root' BEGIN SELECT RAISE(ABORT, 'cwd failed'); END")
+        with self.assertLogs('partyline.orchestrator_service', level='ERROR'):
+            failed = await create_task(self.runtime, self.captain, 'root', body)
+        self.db._exec("DROP TRIGGER fail_cwd")
+        self.assertIn('cwd failed', failed['creation_error'])
+        self.assertEqual(workspaces(self.db, failed['conv_id']), [])
+        self.assertFalse((folder / '.partyline-worktrees' / 'rollback').exists())
+        for repo in repos:
+            self.assertEqual(git(repo, 'worktree', 'list', '--porcelain'), before[repo])
+            self.assertEqual(git(repo, 'branch', '--list', 'line/*'), '')
+        retry = await create_task(self.runtime, self.captain, 'root', body)
+        self.assertIsNone(retry['creation_error'])
+        self.assertEqual(retry['conv_id'], failed['conv_id'])
+        self.assertEqual([s['branch'] for s in workspaces(self.db, retry['conv_id'])], ['line/rollback'] * 2)
 
     async def test_root_is_a_linked_worktree_with_nested_repository_in_main(self):
         backend = self.clone(Path(self.repo) / 'backend')

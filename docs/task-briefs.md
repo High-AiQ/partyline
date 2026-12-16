@@ -12,9 +12,8 @@ that the goal names, so implementer and reviewer read the same requirements.
    `briefs/<slug>.md`. Cover what to build, what is out of scope, the acceptance checks the
    reviewer can run, the gates that must pass, and what the captain already ruled out.
 2. **Commit the brief on the root line's branch before `create_task`.** The default
-   `base` is `checkout`: the task's worktree is cut from the root's current commit, so a
-   brief that is not committed there is not in the implementer's checkout. Use
-   `base='upstream'` only when the brief is already on upstream.
+   task base is `head`, so each worktree starts at its local checkout's current commit.
+   If you choose a different base, make sure that commit includes the brief.
 3. **Keep the goal short and point at the file by path and commit.** The goal states the
    outcome, the brief path, and the acceptance in one line.
 
@@ -31,6 +30,27 @@ create_task(
 The implementer opens the brief from its checkout before it starts. Because the brief is
 a committed file, the reviewer checking the SHA reads the same acceptance checks the
 captain wrote, not a paraphrase of them.
+
+## Choosing task start commits
+
+Use `base='default'` to fetch each repository's default branch from `origin`.
+The server uses `origin/HEAD` when present and queries the remote otherwise.
+A missing or unfetchable default fails creation with HTTP 409. The older
+`base='upstream'` mode can use the current branch's upstream when
+`origin/HEAD` is missing. Child lines support both modes too.
+
+For a mixed workspace, pass a map such as
+`bases={".": "439df6c", "services/api": "origin/main", "ui": "refs/heads/stable"}`.
+Keys can be absolute paths, paths relative to the workspace folder, or unique
+basenames. Use `.` for a root repository. Each omitted repository follows
+`base`. Unknown or ambiguous selectors fail with HTTP 400 and unresolved
+commits fail with HTTP 409.
+
+The server checks every local HEAD it will use. For machines, a 409 lists
+all stale repositories. People may proceed and see `stale_repositories` in
+the response and checkout notices on the child line. Retry the same request
+with the same base and overrides to reuse the recorded commits. After review,
+`tasks(conv_id)` still shows each starting commit in `workspaces[].base_sha`.
 
 ## What the goal still carries
 

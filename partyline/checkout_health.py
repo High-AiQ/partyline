@@ -3,10 +3,9 @@
 A root captain briefed itself from a checkout whose ``main`` was 102 commits
 behind ``origin/main`` and carried an old, uncommitted plan document. Nothing
 told it, so it planned the wrong book; every child line it spawned was cut
-from the same stale base. Git knows all of this in one fetch and three
-counts, so the line hears it when a captain is appointed and when a child is
-born, and a machine may not cut a child from a base that is behind its
-upstream: work started there is merged into the past.
+from the same stale base. The line hears the checkout report when a captain
+is appointed and when a child is born. A machine may not cut a child from
+a base that is behind its upstream.
 
 The check never changes the checkout. Pulling, resetting or stashing a
 person's working tree is theirs to do; the report says what it found and the
@@ -17,7 +16,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 FETCH_TIMEOUT = 20
 GIT_TIMEOUT = 5
@@ -35,55 +34,107 @@ class CheckoutHealth:
     branch: str            # "HEAD" when detached
     upstream: str | None   # e.g. origin/main; None when the branch tracks nothing
     fetched: bool          # the upstream was refreshed just now
-    ahead: int
-    behind: int
+    ahead: int | None
+    behind: int | None
     modified: int          # tracked files with changes
     untracked: int
+    status_known: bool = True
 
     @property
     def stale(self) -> bool:
-        return self.behind > 0
+        return self.behind is not None and self.behind > 0
 
     @property
     def dirty(self) -> bool:
         return bool(self.modified or self.untracked)
 
 
-def _count(cwd: str, spec: str) -> int:
-    done = _git(cwd, "rev-list", "--count", spec)
-    return int(done.stdout.strip() or 0) if done.returncode == 0 else 0
-
-
-def inspect(path: str | None, *, fetch: bool = True) -> CheckoutHealth | None:
-    """Read the checkout's state; refresh its upstream first when asked.
-
-    A failed fetch (offline, no credentials) is not an error: the report says
-    the upstream was not refreshed and the counts are against what was last
-    fetched. Outside a repository there is nothing to report."""
-    if not path or not os.path.isdir(path):
-        return None
+def _count(cwd: str, spec: str) -> int | None:
     try:
+        done = _git(cwd, "rev-list", "--count", spec)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return int(done.stdout.strip()) if done.returncode == 0 and done.stdout.strip() else None
+
+
+def _divergence(path: str) -> tuple[int | None, int | None]:
+    try:
+        done = _git(path, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")
+        if not done.returncode:
+            ahead, behind = done.stdout.split()
+            return int(ahead), int(behind)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    # A slow ahead query must not mask a stale checkout.
+    return _count(path, "@{upstream}..HEAD"), _count(path, "HEAD..@{upstream}")
+
+
+def _snapshot(path: str) -> CheckoutHealth | None:
+    """Read the branch, cached divergence and file counts in a single Git call."""
+    try:
+        status = _git(path, "status", "--porcelain=v2", "--branch", "--ahead-behind",
+                      "--untracked-files=normal")
+    except (OSError, subprocess.SubprocessError):
+        status = None
+    if status is None or status.returncode:
+        # A slow working tree must not hide a stale branch. Read just the refs.
         head = _git(path, "rev-parse", "--short=7", "HEAD")
         if head.returncode or not head.stdout.strip():
             return None
         branch = _git(path, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "HEAD"
-        upstream_done = _git(path, "rev-parse", "--abbrev-ref", "@{upstream}")
-        upstream = upstream_done.stdout.strip() if upstream_done.returncode == 0 else None
-        fetched = False
-        if fetch and upstream:
-            remote = upstream.split("/", 1)[0]
-            fetched = _git(path, "fetch", "--quiet", remote, timeout=FETCH_TIMEOUT).returncode == 0
-        ahead = _count(path, "@{upstream}..HEAD") if upstream else 0
-        behind = _count(path, "HEAD..@{upstream}") if upstream else 0
-        status = _git(path, "status", "--porcelain", "--untracked-files=normal")
-        lines = [line for line in status.stdout.splitlines() if line.strip()]
-        untracked = sum(1 for line in lines if line.startswith("??"))
-        return CheckoutHealth(
-            sha=head.stdout.strip(), branch=branch, upstream=upstream, fetched=fetched,
-            ahead=ahead, behind=behind, modified=len(lines) - untracked, untracked=untracked,
-        )
+        tracking = _git(path, "rev-parse", "--abbrev-ref", "@{upstream}")
+        upstream = tracking.stdout.strip() if not tracking.returncode else None
+        count = None if upstream else 0
+        return CheckoutHealth(head.stdout.strip(), branch, upstream, False, count, count,
+                              0, 0, status_known=False)
+
+    headers = {}
+    modified = untracked = 0
+    for line in status.stdout.split("\n"):
+        if line.startswith("# branch."):
+            key, _, value = line.removeprefix("# branch.").partition(" ")
+            headers[key] = value
+        elif line.startswith(("1 ", "2 ", "u ")):
+            modified += 1
+        elif line.startswith("? "):
+            untracked += 1
+    oid = headers.get("oid")
+    if not oid or oid == "(initial)":
+        return None
+    branch = headers["head"]
+    upstream = headers.get("upstream")
+    ahead = behind = None if upstream else 0
+    if "ab" in headers:
+        ahead, negative_behind = map(int, headers["ab"].split())
+        behind = -negative_behind
+    return CheckoutHealth(oid[:7], "HEAD" if branch == "(detached)" else branch,
+                          upstream, False, ahead, behind, modified, untracked)
+
+
+def inspect(path: str | None, *, fetch: bool = True) -> CheckoutHealth | None:
+    """Refresh a tracked branch when asked, retaining cached counts if offline."""
+    if not path or not os.path.isdir(path):
+        return None
+    try:
+        health = _snapshot(path)
     except (OSError, subprocess.SubprocessError):
         return None
+    if not health or not health.upstream:
+        return health
+    if not fetch and health.behind is not None:
+        return health
+    fetched = False
+    if fetch:
+        remote = health.upstream.split("/", 1)[0]
+        try:
+            fetched = _git(path, "fetch", "--quiet", remote, timeout=FETCH_TIMEOUT).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            pass
+    # A failed fetch can still advance our tracking ref before another ref fails.
+    ahead, behind = _divergence(path)
+    if behind is None and (health.stale or (not fetched and health.behind is not None)):
+        return health  # Only the pre-fetch comparison is reliable.
+    return replace(health, fetched=fetched, ahead=ahead, behind=behind)
 
 
 def _plural(n: int, noun: str) -> str:
@@ -97,8 +148,10 @@ def describe(health: CheckoutHealth | None) -> str | None:
     where = f"{health.sha} on {health.branch}"
     if health.upstream is None:
         sync = "tracking no upstream"
-    elif not health.ahead and not health.behind:
+    elif health.ahead == health.behind == 0:
         sync = f"up to date with {health.upstream}"
+    elif not health.ahead and not health.behind:
+        sync = f"comparison with {health.upstream} unavailable"
     else:
         parts = []
         if health.behind:
@@ -108,7 +161,7 @@ def describe(health: CheckoutHealth | None) -> str | None:
         sync = f"{' and '.join(parts)} {health.upstream}"
     if health.upstream and not health.fetched:
         sync += " (upstream not refreshed)"
-    tree = "clean"
+    tree = "clean" if health.status_known else "status unavailable"
     if health.dirty:
         bits = []
         if health.modified:

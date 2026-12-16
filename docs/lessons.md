@@ -1655,8 +1655,18 @@ waits for nothing.
 `idle` means an implementer's turn ended without queued mail; a stall is a separate stage on
 that row, and a declared wait lives in `wait_reason` and `wait_until`. Treating `resume_work`
 as a generic captain nudge therefore gave an idle or stalled task a blocked-only 409 with no
-way forward. Keep the blocked-only transition, but make the refusal name `message_task` and
-any live wait reason. `tests/test_orchestrator_resume.py` proves the recommended nudge works.
+way forward. Keep the blocked-only transition for the root captain, but make its refusal name the
+status, the `message_task` or `reopen_task` action, and any live wait reason. The implementer, who
+cannot call captain tools, resumes an idle or implementing task cleanly instead of hitting a 409.
+`tests/test_orchestrator_resume.py` and `tests/test_resume_work_states.py` prove both.
+
+## A refused post to the parent line must say what works
+
+A child's post to its parent or an ancestor line is refused on purpose: up the tree goes through
+structured tools or an @mention on the child's own line. The opaque "this credential cannot act on
+that line" read as a lost message, so workers reported a 403 as an error. `parent_post_refusal.py`
+now names the route for the caller's role (implementer, reviewer, child captain, child worker);
+lines with no ancestor relation keep the generic text so their existence never leaks.
 
 ## A scope launcher exit code does not identify an OOM
 

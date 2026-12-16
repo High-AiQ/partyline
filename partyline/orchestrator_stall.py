@@ -24,6 +24,7 @@ from .orchestrator_reopen import unreopened
 from .orchestrator_handles import message_task
 from .orchestrator_contracts import MessageTaskIn
 from .orchestrator_store import require_task, require_task_or_root, task
+from .orchestrator_resume_refusal import captain_refusal, implementer_refusal
 from .orchestrator_wait import live as live_wait
 from . import orchestrator_reviewer as reviewer_progress
 from .task_workspaces import anchor, moved, workspaces
@@ -218,11 +219,14 @@ async def resume_work(runtime, actor, conv_id, body):
     captain (or a person) gives a blocked implementer new direction, which clears the block."""
     row, by_root = require_task_or_root(runtime.db, actor, conv_id)
     if row['status'] != 'blocked':
-        detail = ('only a blocked task can resume work; use message_task(conv_id, text) '
-                  'to nudge an idle or stalled task')
-        if live_wait(row):
-            detail += f"; the implementer is waiting on «{row['wait_reason']}»"
-        raise HTTPException(409, detail)
+        if by_root:
+            raise captain_refusal(row)
+        if row['status'] not in ('idle', 'implementing'):
+            raise implementer_refusal(row)
+        # Nothing was blocked, so there is no `unblocked:` notice: an idle or already
+        # active implementer just returns to a clean, working state.
+        await _unblock(runtime, row)
+        return task(runtime.db, conv_id)
     if not by_root:
         await _unblock(runtime, row, body.note)
         return task(runtime.db, conv_id)

@@ -14,10 +14,11 @@ from __future__ import annotations
 
 import os
 import shutil
+import sqlite3
 import subprocess
 from typing import NamedTuple
 
-from .checkout_health import fetch_upstream
+from .workspace_bases import UpstreamUnavailable, WorkspacePlan, plan_bases
 from .git_fence import mirror_branch_ref
 from .line_worktree import WORKTREES_DIR, _exclude, _git, line_cwd, repo_root, rev, slug
 from .nested_repositories import SKIP, nested_repositories
@@ -65,46 +66,53 @@ class WorkspaceUnavailable(OSError):
     """Placement failed: never fall back to a partial or shared checkout."""
 
 
-class UpstreamUnavailable(Exception):
-    """A repository has no fetched upstream to cut the task from."""
+def register_workspaces(db, conv_id: str, entries: list[tuple], cwd: str | None = None) -> None:
+    """Publish all registrations and the new working directory in one transaction."""
+    try:
+        with db.lock, db.conn:
+            inserted = db.conn.executemany(
+                "INSERT INTO task_workspaces(conv_id,repository,path,branch,base_sha) VALUES(?,?,?,?,?)",
+                [(conv_id, *entry) for entry in entries])
+            if inserted.rowcount != len(entries):
+                raise WorkspaceUnavailable("incomplete workspace registration")
+            if cwd is not None:
+                updated = db.conn.execute("UPDATE conversations SET cwd=? WHERE id=?", (cwd, conv_id))
+                if updated.rowcount != 1:
+                    raise WorkspaceUnavailable("could not register the task working directory")
+    except sqlite3.Error as exc:
+        raise WorkspaceUnavailable(f"could not register task workspaces: {exc}") from exc
 
 
-def _upstream_starts(repos: list[str]) -> dict[str, str]:
-    """Each repository's fetched default upstream commit, before anything is created."""
-    starts = {}
-    for repo in repos:
-        ref, error = fetch_upstream(repo)
-        start = rev(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}") if ref else None
-        if not start:
-            raise UpstreamUnavailable(f"{error or f'no upstream to cut from: {ref} has no commit'} ({repo})")
-        starts[repo] = start
-    return starts
+def prepare_task(db, root_id: str, base: str, bases: dict[str, str] | None, human: bool) -> WorkspacePlan:
+    """Discover once, so the stale guard covers exactly the repositories we place."""
+    cwd = line_cwd(db, root_id)
+    top = repo_root(cwd)
+    folder = top or cwd or ""
+    repos = repositories_under(folder) if os.path.isdir(folder) else []
+    plan = plan_bases(folder, top is None, repos, base, bases, human)
+    if not repos and base in ("upstream", "default"):
+        raise UpstreamUnavailable(f"no repository to cut the task from {base} in {folder}")
+    return plan
 
 
-def place_task(db, root_id: str, conv_id: str, base: str = "checkout") -> dict | None:
-    """Create the task's workspace, or None when the root folder holds no repository.
-
-    ``base="upstream"`` cuts every repository from its fetched default upstream
-    instead of its own HEAD; a repository without one raises ``UpstreamUnavailable``.
-    """
-    folder = line_cwd(db, root_id)
-    top = repo_root(folder) if folder else None
-    folder = top or folder
-    if not folder or not os.path.isdir(folder):
-        return None
-    repos = repositories_under(folder)
+def place_task(db, root_id: str, conv_id: str, base: str = "checkout",
+               bases: dict[str, str] | None = None, plan: WorkspacePlan | None = None) -> dict | None:
+    """Place the pinned repositories, or inherit when there are none."""
+    plan = plan or prepare_task(db, root_id, base, bases, True)
+    folder, plain = plan.folder, plan.plain
+    repos = list(plan.starts)
     if not repos:
         return None
-    starts = _upstream_starts(repos) if base == "upstream" else {}
     stem = slug((db.get_conversation(conv_id) or {}).get("name") or conv_id)
     name, n = stem, 1
     while not _free(repos, folder, name):
         n += 1
         name = f"{stem}-{n}"
-    task_dir = os.path.join(folder, WORKTREES_DIR, name)
+    # Git records the physical path. Use it from the start so a failed add
+    # or database write can unregister worktrees through a symlinked root.
+    task_dir = os.path.join(os.path.realpath(folder), WORKTREES_DIR, name)
     branch = branch_name(task_dir)
     os.makedirs(os.path.dirname(task_dir), exist_ok=True)
-    plain = top is None
     if plain:
         os.makedirs(task_dir)
         for guide in GUIDES:  # the root's guidance, linked: nothing ever writes through it
@@ -117,12 +125,13 @@ def place_task(db, root_id: str, conv_id: str, base: str = "checkout") -> dict |
             where = os.path.join(task_dir, os.path.relpath(repo, folder)) if nested else task_dir
             if nested and not plain:
                 _exclude(folder, os.path.relpath(repo, folder))
-            head = starts.get(repo) or rev(repo, "rev-parse", "HEAD")
+            head = plan.starts[repo]
             if not head:
                 raise WorkspaceUnavailable(f'workspace for {repo}: repository has no HEAD commit')
             if not _add(repo, where, branch, head):
                 raise WorkspaceUnavailable(f'workspace for {repo}: git worktree add failed')
             made.append((repo, where, head))
+        register_workspaces(db, conv_id, [(repo, path, branch, sha) for repo, path, sha in made], task_dir)
     except WorkspaceUnavailable:
         for done, path, _head in reversed(made):
             remove_registration(done, path)
@@ -130,12 +139,8 @@ def place_task(db, root_id: str, conv_id: str, base: str = "checkout") -> dict |
         if plain:
             shutil.rmtree(task_dir, ignore_errors=True)
         raise
-    for repo, where, head in made:
-        db._exec("INSERT INTO task_workspaces(conv_id,repository,path,branch,base_sha) "
-                 "VALUES(?,?,?,?,?)", (conv_id, repo, where, branch, head))
-    db._exec("UPDATE conversations SET cwd=? WHERE id=?", (task_dir, conv_id))
     return {"cwd": task_dir, "branch": branch, "base": None, "plain": plain,
-            "workspaces": [repo for repo, _w, _h in made]}
+            "workspaces": repos, "starts": plan.starts}
 
 
 def describe(placed: dict) -> str:
@@ -146,7 +151,7 @@ def describe(placed: dict) -> str:
         where += " — a git worktree, with a worktree of each repository nested under the root's folder"
     return (where + f"; every repository has branch {placed['branch']} (commit in the one you "
             "changed); request_review with no arguments reviews each that moved. Repositories: "
-            + ", ".join(placed["workspaces"]))
+            + ", ".join(f"{repo} ({sha})" for repo, sha in placed["starts"].items()))
 
 
 def tip(workspace: dict, conv_id: str) -> str | None:

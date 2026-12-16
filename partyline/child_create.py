@@ -12,11 +12,13 @@ from .hierarchy import HierarchyError, create_child_conversation
 from .hierarchy_contracts import ChildCreatedResponse
 from .line_worktree import describe, line_cwd, place_child, placement_root, repo_root
 from .machine_scope import deny_staffed_split, deny_unless, is_human
-from .task_workspaces import UpstreamUnavailable, WorkspaceUnavailable, describe as task_describe, place_task
+from .task_placement import run_placement
+from .task_workspaces import WorkspaceUnavailable, describe as task_describe, place_task, prepare_task
+from .workspace_bases import InvalidSelector, UpstreamUnavailable, resolve_start
 from .system_notice import post_system_notice
 
 
-async def create_child(runtime, principal, conv_id, body, workspace=False, on_ready=None):
+async def create_child(runtime, principal, conv_id, body, workspace=False, reserve=None):
     db = runtime.db
     from .orchestrator_store import task
     if task(db, conv_id):
@@ -27,16 +29,26 @@ async def create_child(runtime, principal, conv_id, body, workspace=False, on_re
     target, target_error = await asyncio.to_thread(placement_root, body.repository)
     if target_error:
         raise HTTPException(400, target_error)
-    # The stale-base guard reads the parent's checkout, or the target's when placed there.
-    base_health = await asyncio.to_thread(
-        checkout_health.inspect, cwd if target is None else target)
-    # A task workspace resolves its upstream per repository inside place_task.
-    cut_workspace = workspace and body.base == "upstream"
-    base_ref, base_error = (None, None) if cut_workspace else await asyncio.to_thread(
-        checkout_health.child_base_ref, target or cwd, body.base == "upstream",
-        is_human(principal), base_health)
-    if base_error:
-        raise HTTPException(409, base_error)
+    plan = base_health = base_ref = None
+    try:
+        if workspace:
+            plan = await asyncio.to_thread(
+                prepare_task, db, conv_id, body.base, body.bases, is_human(principal))
+        elif body.base == "default":
+            if not (target or cwd):
+                raise UpstreamUnavailable("no repository to cut from the remote default")
+            base_ref = await asyncio.to_thread(resolve_start, target or cwd, body.base)
+        else:
+            base_health = await asyncio.to_thread(checkout_health.inspect, target or cwd)
+            base_ref, base_error = await asyncio.to_thread(
+                checkout_health.child_base_ref, target or cwd, body.base == "upstream",
+                is_human(principal), base_health)
+            if base_error:
+                raise HTTPException(409, base_error)
+    except InvalidSelector as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except UpstreamUnavailable as exc:
+        raise HTTPException(409, str(exc)) from exc
     name = body.name.strip() or "untitled"
     try:
         conv = create_child_conversation(db, conv_id, str(uuid.uuid4()), name,
@@ -45,22 +57,18 @@ async def create_child(runtime, principal, conv_id, body, workspace=False, on_re
         raise HTTPException(exc.status_code, exc.detail) from exc
     placed = None
     if workspace:
+        # Persist the identity and pins before yielding. A cancelled request
+        # can then resume the same task even if placement never started.
+        if reserve is not None:
+            reserve(conv, plan)
         try:
-            placed = await asyncio.to_thread(place_task, db, conv_id, conv["id"], body.base)
-        except UpstreamUnavailable as exc:
-            db.delete_conversation(conv["id"])
-            raise HTTPException(409, str(exc)) from exc
+            placed = await run_placement(place_task, db, conv_id, conv["id"], body.base, body.bases, plan)
         except OSError as exc:
-            if on_ready is not None:
-                on_ready(conv)  # retain the retry identity, but never staff a partial workspace
-            else:
+            if reserve is None:
                 db.delete_conversation(conv['id'])
             if isinstance(exc, WorkspaceUnavailable):
                 raise
             raise WorkspaceUnavailable(f'workspace for {repo_root(cwd) or cwd}: {exc}') from exc
-        if cut_workspace and placed is None:
-            db.delete_conversation(conv["id"])
-            raise HTTPException(409, "no repository to cut the task from upstream")
     placed = placed or place_child(db, conv_id, conv["id"], base=base_ref, root=target)
     if (base_ref or target) and not placed.get("branch"):
         # A failed placement must not silently inherit the parent checkout — not
@@ -69,12 +77,12 @@ async def create_child(runtime, principal, conv_id, body, workspace=False, on_re
         db.delete_conversation(conv["id"])
         raise HTTPException(
             409, f"the child worktree could not be created on {base_ref or target}")
-    if on_ready is not None:
-        on_ready(conv)
     if where := (task_describe(placed) if placed.get("workspaces") else describe(placed)):
         await post_system_notice(runtime, conv["id"], where, actor=principal)
     if placed.get("branch"):
-        # The base notice describes the checkout the child actually starts from.
+        if plan:
+            for notice in plan.notices:
+                await post_system_notice(runtime, conv["id"], notice, actor=principal)
         if notice := checkout_health.describe(base_health):
             notice = notice.replace("☏ checkout:", "☏ base checkout:", 1)
             await post_system_notice(runtime, conv["id"], notice, actor=principal)
@@ -93,5 +101,5 @@ async def create_child(runtime, principal, conv_id, body, workspace=False, on_re
                 runtime, conv["id"], f"☏ goal set by {who}: {goal}", actor=principal)
     await runtime.broadcast_all(ConversationsChangedEvent())
     return ChildCreatedResponse(
-        conversation=LineStatus.of(conv)
+        conversation=LineStatus.of(conv), stale_repositories=plan.stale if plan else []
     )

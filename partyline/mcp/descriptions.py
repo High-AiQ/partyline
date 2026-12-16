@@ -33,7 +33,7 @@ SHORT = {
     "blocked": "Tell the root captain you are blocked, with the reason.",
     "env_gap": "Report a review test environment gap to the root captain.",
     "waiting": "Tell the server a long command is running, so you are not called stalled.",
-    "resume_work": "Say you resumed work after being blocked, with a note.",
+    "resume_work": "Say you are working again: clears a block (with a note) or an idle or stalled state.",
     "deliver": "END express/suite: report what and where; suite names branch/SHA and per-suite results.",
 }
 
@@ -63,7 +63,8 @@ def slim_schema(schema):
         return schema
     result = {}
     for key, value in schema.items():
-        if key in NOISE:
+        # A schema-valued additionalProperties defines the values of a map.
+        if key in NOISE and not (key == "additionalProperties" and isinstance(value, dict)):
             continue
         if key == "properties" and isinstance(value, dict):
             result[key] = {prop: slim_schema(rule) for prop, rule in value.items()}

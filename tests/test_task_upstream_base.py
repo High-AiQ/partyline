@@ -72,7 +72,7 @@ class UpstreamTaskTest(UpstreamFixture, TaskFixture):
             TaskIn(name='n', goal='g', implementer='i', base='tip')
         state = {'actions': ['create_task']}
         schema = tools_tasks.tool_list(state)[0]['inputSchema']
-        self.assertEqual(schema['properties']['base']['enum'], ['head', 'upstream'])
+        self.assertEqual(schema['properties']['base']['enum'], ['head', 'upstream', 'default'])
         client = SimpleNamespace(home='root', request=Mock(return_value={}))
         args = {'name': 'n', 'goal': 'g', 'implementer': 'b', 'base': 'upstream'}
         tools_captain.call(client, 'captain', {'op': 'create_task', 'args': args}, state)

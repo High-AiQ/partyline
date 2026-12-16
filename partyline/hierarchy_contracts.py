@@ -36,15 +36,13 @@ class ChildIn(BaseModel):
     context every process on the child line reads — where things are, the
     budget, the gates, the acceptance criterion. Both are optional so a
     scratch line still costs one field, but the manager pack asks for both.
-    ``base`` chooses the start point: the parent checkout's HEAD (default) or
-    the repository's fetched upstream default, the deliberate cut for a
-    checkout left behind.
+    Choose checkout HEAD, a fetched upstream, or strictly the default branch of origin.
     """
 
     name: str = Field(min_length=1, max_length=120)
     goal: str = Field(default="", max_length=MAX_GOAL)
     topic: str = Field(default="", max_length=MAX_TOPIC)
-    base: Literal["checkout", "upstream"] = "checkout"
+    base: Literal["checkout", "upstream", "default"] = "checkout"
     # Absolute path to a git repository this machine has: the child's worktree
     # is placed under that repository's .partyline-worktrees instead of the
     # parent's, for work that lives in another project. Optional; the default
@@ -53,6 +51,7 @@ class ChildIn(BaseModel):
 
 
 class TaskChildIn(ChildIn):
+    bases: dict[str, str] | None = None
     goal: str = Field(max_length=MAX_TASK_GOAL)
 
 
@@ -273,5 +272,13 @@ class MessageIn(BaseModel):
     client_key: str | None = Field(default=None, max_length=64)
 
 
+class StaleRepository(BaseModel):
+    repository: str
+    branch: str
+    behind: int
+    upstream: str | None
+
+
 class ChildCreatedResponse(BaseModel):
+    stale_repositories: list[StaleRepository] = Field(default_factory=list)
     conversation: LineStatus

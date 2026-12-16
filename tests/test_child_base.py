@@ -121,6 +121,17 @@ class ChildBaseTest(unittest.TestCase):
         self.assertIn("cut from origin/main after a fetch",
                       " ".join(self.system_messages(conversation["id"])))
 
+    def test_strict_default_discovers_origin_head_and_ignores_feature_upstream(self):
+        self.advance_origin()
+        _git("remote", "set-head", "origin", "-d", cwd=self.repo)
+        _git("switch", "-qc", "feature", cwd=self.repo)
+        _identity("commit", "--allow-empty", "-qm", "feature", cwd=self.repo)
+        _git("push", "-qu", "origin", "feature", cwd=self.repo)
+        made = self.child("kid", headers=self.captain, base="default")
+        self.assertEqual(made.status_code, 201, made.text)
+        self.assertEqual(self.child_head(made.json()["conversation"]), self.origin_main())
+        self.assertEqual(_git("branch", "--show-current", cwd=self.repo).stdout.strip(), "feature")
+
     def test_the_default_base_stays_the_checkout_head(self):
         self.advance_origin()
         made = self.child("kid")

@@ -14,7 +14,8 @@ import time
 from partyline.adapters import Adapter
 from partyline.adapters.bundled.opencode.command import Command
 from partyline.adapters.bundled.opencode.provider_log import ProviderLog
-from partyline.adapters.bundled.opencode.row_error import announce, error_cause
+from partyline.adapters.bundled.opencode.row_error import announce
+from partyline.adapters.bundled.opencode.v2_assistant import AssistantRows
 from partyline.adapters.bundled.opencode.store import SessionStore
 from partyline.adapters.bundled.opencode.wakes import WakeSettlement
 from partyline.adapters.compaction import is_compaction_record
@@ -24,7 +25,7 @@ from partyline.turn_usage_parse import OpenCodeTurns
 logger = logging.getLogger(__name__)
 RESUME_READY_TIMEOUT_SECONDS = 30.0
 RECHECK_SECONDS = 0.05
-class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter):
+class PartylineAdapter(AssistantRows, TurnUsage, Command, SessionStore, WakeSettlement, Adapter):
     kind = "opencode-v2"
     turn_parser = OpenCodeTurns
     _CLAIMED: dict[tuple[str, str], str] = {}
@@ -35,6 +36,7 @@ class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter
         self._session_id: str | None = None
         self._claim_seq = 0
         self._seen: set[str] = set()
+        self._assistant_init()
         self.provider_failed = False
         self._failure_causes: set[str] = set()  # announced this turn, from either source
         self._provider_log = None
@@ -132,36 +134,9 @@ class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter
                 self._row_versions.pop(ident, None)
                 continue
             if kind == "assistant":
-                timing = data.get("time")
-                if not isinstance(timing, dict) or timing.get("completed") is None:
-                    continue
-                await self.note_turn_usage((ident, data))
-                content, spoke = data.get("content", []), False
-                has_text = isinstance(content, list) and any(
-                    isinstance(part, dict) and part.get("type") == "text"
-                    and isinstance(part.get("text"), str) and part.get("text", "").strip()
-                    for part in content
-                )
-                if isinstance(content, list):
-                    for part in content:
-                        if not isinstance(part, dict):
-                            continue
-                        if part.get("type") in ("tool", "reasoning") and not has_text:
-                            note = self.att.get("on_activity")
-                            if note:
-                                label = "thinking" if part.get("type") == "reasoning" else (
-                                    part.get("tool") or part.get("name", "")
-                                )
-                                await note(label)
-                            continue
-                        if part.get("type") != "text":
-                            continue
-                        text = part.get("text")
-                        if isinstance(text, str) and text.strip():
-                            self.provider_failed, spoke = False, True
-                            await self.post(self.att["name"], "agent", text)
-                if not spoke and (cause := error_cause(data)):
-                    await announce(self, cause, True, "model error")
+                if await self._assistant_row(ident, data):
+                    if ident not in self._seen:
+                        continue
             elif kind == "user":
                 if not self._busy and self._claim_token not in raw:
                     # A new turn may fail for the same reason again; steering mid-turn

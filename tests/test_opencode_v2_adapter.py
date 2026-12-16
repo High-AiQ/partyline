@@ -700,6 +700,92 @@ class OpenCodeV2Tests(unittest.IsolatedAsyncioTestCase):
         turn = noted.await_args.args[0]
         self.assertEqual((turn["response_id"], turn["output"], turn["reasoning"]), ("a1", 581, 380))
 
+    async def test_streamed_text_and_running_tool_are_relayed_once_then_settled(self):
+        usage, activity = AsyncMock(), AsyncMock()
+        self.adapter.note_turn_usage = usage
+        self.adapter.att["on_activity"] = activity
+        self.db.execute("CREATE TABLE session_part(message_id TEXT, session_id TEXT, "
+                        "ordinal INTEGER, type TEXT, data TEXT)")
+        self.claim()
+        self.row("step", "assistant", {"time": {"streamed": 10, "completed": None},
+                                         "content": []}, seq=2)
+        parts = [{"type": "reasoning", "text": "thinking"},
+                 {"type": "text", "text": "Ready"},
+                 {"type": "tool", "name": "inspect", "state": {"status": "running"}}]
+        for index, part in enumerate(parts):
+            self.db.execute("INSERT INTO session_part VALUES(?,?,?,?,?)",
+                            ("step", "ours", index, part["type"], json.dumps(part)))
+        self.db.commit()
+        await self.adapter._poll()
+        await self.adapter._poll()
+        self.post.assert_awaited_once_with("agent", "agent", "Ready")
+        activity.assert_awaited_once_with("inspect")
+        usage.assert_not_awaited()
+        self.assertNotIn("step", self.adapter._seen)
+        self.db.execute("UPDATE session_message SET data=? WHERE id='step'", (json.dumps({
+            "time": {"streamed": 10, "completed": 20}, "content": []}),))
+        self.db.commit()
+        await self.adapter._poll()
+        await self.adapter._poll()
+        usage.assert_awaited_once()
+        self.post.assert_awaited_once()
+        activity.assert_awaited_once()
+        self.assertNotIn("step", self.adapter._assistant_text)
+        self.assertNotIn("step", self.adapter._assistant_activity)
+
+    async def test_unstreamed_assistant_row_is_ignored(self):
+        activity = AsyncMock()
+        self.adapter.att["on_activity"] = activity
+        self.claim()
+        self.row("step", "assistant", {"time": {"streamed": None, "completed": None},
+                                         "content": [{"type": "text", "text": "partial"},
+                                                     {"type": "tool", "name": "run"}]}, seq=2)
+        await self.adapter._poll()
+        self.post.assert_not_awaited()
+        activity.assert_not_awaited()
+
+    async def test_streamed_tool_only_activity_is_not_repeated_on_completion(self):
+        activity = AsyncMock()
+        self.adapter.att["on_activity"] = activity
+        self.claim()
+        self.row("step", "assistant", {"time": {"streamed": 10, "completed": None},
+                                         "content": [{"type": "reasoning"},
+                                                     {"type": "tool", "name": "run"}]}, seq=2)
+        await self.adapter._poll()
+        activity.assert_has_awaits([unittest.mock.call("thinking"), unittest.mock.call("run")])
+        self.db.execute("UPDATE session_message SET data=? WHERE id='step'", (json.dumps({
+            "time": {"streamed": 10, "completed": 20},
+            "content": [{"type": "reasoning"}, {"type": "tool", "name": "run"}]}),))
+        self.db.commit()
+        await self.adapter._poll()
+        self.assertEqual(activity.await_count, 2)
+
+    async def test_completed_without_streamed_still_posts_and_surfaces_error(self):
+        usage = AsyncMock()
+        self.adapter.note_turn_usage = usage
+        self.claim()
+        self.row("answer", "assistant", {"time": {"completed": 1},
+                    "content": [{"type": "text", "text": "Done"}]}, seq=2)
+        self.row("error", "assistant", {"time": {"completed": 2},
+                    "error": {"name": "APIError", "data": {"message": "quota exceeded"}},
+                    "content": []}, seq=3)
+        await self.adapter._poll()
+        self.assertEqual([call.args[-1] for call in self.post.await_args_list], [
+            "Done", "⚠ @agent: model error — quota or rate limit exceeded [details redacted]"])
+        self.assertEqual(usage.await_count, 2)
+
+    async def test_aborted_error_after_streamed_text_does_not_announce(self):
+        self.claim()
+        self.row("step", "assistant", {"time": {"streamed": 10, "completed": None},
+                    "content": [{"type": "text", "text": "Done"}]}, seq=2)
+        await self.adapter._poll()
+        self.db.execute("UPDATE session_message SET data=? WHERE id='step'", (json.dumps({
+            "time": {"streamed": 10, "completed": 20},
+            "error": {"name": "AbortError"}, "content": [{"type": "text", "text": "Done"}]}),))
+        self.db.commit()
+        await self.adapter._poll()
+        self.post.assert_awaited_once_with("agent", "agent", "Done")
+
     async def test_an_unfinished_compaction_row_and_a_manual_reason(self):
         from unittest.mock import AsyncMock
 
