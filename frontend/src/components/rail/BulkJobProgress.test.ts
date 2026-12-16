@@ -121,6 +121,24 @@ describe("bulk job progress", () => {
     }
   });
 
+  it("lists identical failures without colliding", async () => {
+    const lines = [line("a"), line("a2"), line("a3")].map((each) => ({ ...each, name: "same" }));
+    room.conversations = lines;
+    stub();
+    vi.spyOn(api, "archiveConversation").mockRejectedValue(new ApiError("line has uncommitted work", 409));
+    const view = mount(BulkJobProgress, { target: document.body });
+    try {
+      bulkJobs.startBulkArchive(lines);
+      await vi.waitFor(() => {
+        expect(bulkJobs.status).toBe("done");
+      });
+      flushSync();
+      expect(document.querySelectorAll(".bulk-failures li")).toHaveLength(3);
+    } finally {
+      await unmount(view);
+    }
+  });
+
   it("labels a purge", async () => {
     const lines = [line("a"), line("b")];
     room.archived = lines;

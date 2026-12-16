@@ -65,7 +65,7 @@
         <details class="bulk-failures mt-1 text-[10px] text-cream-faint">
           <summary class="cursor-pointer">details</summary>
           <ul class="mt-1 max-h-24 overflow-y-auto">
-            {#each bulkJobs.failed as failure (failure)}
+            {#each bulkJobs.failed as failure, index (index)}
               <li class="break-words py-0.5">{failure}</li>
             {/each}
           </ul>

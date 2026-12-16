@@ -18,6 +18,8 @@
 
   let { onpurge, onpurgeall }: Props = $props();
 
+  /** A purge in flight owns the archive: restoring or deleting a row now could race it. */
+  const purging = $derived(bulkJobs.active && bulkJobs.kind === "purge");
   let loading = $state(false);
   let failed = $state(false);
   /** The id being restored, so only its own button says "restoring…". */
@@ -80,7 +82,7 @@
             ? "wait for the running bulk job to finish"
             : "permanently delete all archived lines",
         }}
-        disabled={loading || room.archived.length === 0 || bulkJobs.active}
+        disabled={loading || room.archived.length === 0 || bulkJobs.active || restoring !== null}
         onclick={() => onpurgeall?.()}>purge all</button
       >
     </div>
@@ -104,15 +106,18 @@
             <button
               type="button"
               class="restore border-green/35 px-1.5 py-1 text-[9.5px] text-green"
-              use:tooltip={{ label: "restore this line" }}
-              disabled={restoring === conversation.id}
+              use:tooltip={{ label: purging ? "wait for the running purge to finish" : "restore this line" }}
+              disabled={restoring === conversation.id || purging}
               onclick={() => restore(conversation)}
               >{restoring === conversation.id ? "restoring…" : "restore"}</button
             >
             <button
               type="button"
               class="purge border-red/35 px-1.5 py-1 text-[9.5px] text-red"
-              use:tooltip={{ label: "permanently delete this line" }}
+              use:tooltip={{
+                label: purging ? "wait for the running purge to finish" : "permanently delete this line",
+              }}
+              disabled={purging}
               onclick={() => {
                 onpurge(conversation);
               }}>delete forever</button

@@ -3,6 +3,7 @@ import { ApiError, api } from "../lib/api";
 import { ArchiveResultSchema, ConversationSchema, PurgeResultSchema } from "../lib/contracts";
 import { bulkJobs } from "./bulk-jobs.svelte";
 import { room } from "./room.svelte";
+import { session } from "./session.svelte";
 
 function line(id: string, parentId: string | null = null) {
   return ConversationSchema.parse({ id, name: `name-${id}`, topic: "", created_at: 1, parent_id: parentId });
@@ -220,6 +221,68 @@ describe("bulk jobs", () => {
     only.resolve(archived("a"));
     await settle();
     expect(bulkJobs.status).toBe("idle");
+  });
+
+  it("drops the queued lines once the person signs out", async () => {
+    const lines = [line("a"), line("b"), line("c")];
+    room.conversations = lines;
+    stubRoom();
+    const first = gate<ReturnType<typeof archived>>();
+    const archive = vi.spyOn(api, "archiveConversation").mockReturnValueOnce(first.promise);
+    const leave = vi.spyOn(room, "leave").mockImplementation(() => undefined);
+    room.conversation = lines[0] ?? null;
+    bulkJobs.startBulkArchive(lines);
+    await vi.waitFor(() => {
+      expect(archive).toHaveBeenCalledTimes(1);
+    });
+    session.logout();
+    first.resolve(archived("a"));
+    await settle();
+    await vi.waitFor(() => {
+      expect(bulkJobs.status).toBe("idle");
+    });
+    expect(archive).toHaveBeenCalledTimes(1);
+    expect(leave).not.toHaveBeenCalled();
+    expect(bulkJobs.failed).toEqual([]);
+  });
+
+  it("publishes counts and the final state without waiting on list reloads", async () => {
+    const lines = [line("a"), line("b")];
+    room.conversations = lines;
+    stubRoom();
+    const stuck = gate<undefined>();
+    vi.spyOn(room, "loadConversations").mockReturnValue(stuck.promise);
+    vi.spyOn(api, "archiveConversation")
+      .mockResolvedValueOnce(archived("a"))
+      .mockRejectedValueOnce(new ApiError("line has uncommitted work", 409));
+    bulkJobs.startBulkArchive(lines);
+    await vi.waitFor(() => {
+      expect(bulkJobs.status).toBe("done");
+    });
+    expect(bulkJobs.completed).toBe(2);
+    expect(bulkJobs.succeeded).toBe(1);
+    stuck.resolve(undefined);
+  });
+
+  it("reaches cancelled even while a list reload is still pending", async () => {
+    const lines = [line("a"), line("b")];
+    room.conversations = lines;
+    stubRoom();
+    const stuck = gate<undefined>();
+    vi.spyOn(room, "loadConversations").mockReturnValue(stuck.promise);
+    const first = gate<ReturnType<typeof archived>>();
+    vi.spyOn(api, "archiveConversation").mockReturnValueOnce(first.promise);
+    bulkJobs.startBulkArchive(lines);
+    await vi.waitFor(() => {
+      expect(bulkJobs.currentName).toBe("name-a");
+    });
+    bulkJobs.cancel();
+    first.resolve(archived("a"));
+    await vi.waitFor(() => {
+      expect(bulkJobs.status).toBe("cancelled");
+    });
+    expect(bulkJobs.summary).toBe("Archived 1 of 2 lines (cancelled)");
+    stuck.resolve(undefined);
   });
 
   it("ignores cancel and dismiss when there is nothing to act on", () => {

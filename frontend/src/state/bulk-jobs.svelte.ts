@@ -7,11 +7,17 @@
  * descendants), a cancel is honoured between lines — never mid-request — and a
  * failing line is recorded without stopping the others. Only one job runs at a
  * time; a finished job that failed or was cancelled stays until dismissed.
+ *
+ * A job belongs to the sign-in that started it: if the person signs out, the
+ * queued requests are dropped rather than sent under the next login. List
+ * refreshes run beside the batch, never in front of it, so the counters and the
+ * final state are published the moment the requests settle.
  */
 import { ApiError, api } from "../lib/api";
 import { archiveOrder } from "../lib/bulk-select";
 import type { Conversation } from "../lib/contracts";
 import { room } from "./room.svelte";
+import { session } from "./session.svelte";
 
 export type BulkJobKind = "archive" | "purge";
 export type BulkJobStatus = "idle" | "running" | "cancelling" | "done" | "cancelled";
@@ -59,11 +65,11 @@ class BulkJobs {
     if (!this.#begin("archive", lines)) return false;
     ondone?.();
     const order = archiveOrder(new Set(lines.map((line) => line.id)), [...room.conversations, ...lines]);
-    void this.#run(order, lines, async (id) => {
+    void this.#run(order, lines, async (id, live) => {
       const result = await api.archiveConversation(id);
       const gone = result.archived_ids.length ? result.archived_ids : [id];
-      if (room.conversation && gone.includes(room.conversation.id)) room.leave();
-      await room.loadConversations().catch(ignore);
+      if (live() && room.conversation && gone.includes(room.conversation.id)) room.leave();
+      this.#refresh(this.#reloadLines);
     });
     return true;
   }
@@ -77,7 +83,7 @@ class BulkJobs {
     ]);
     void this.#run(order, conversations, async (id) => {
       await api.purgeConversation(id);
-      await room.loadArchived().catch(ignore);
+      this.#refresh(this.#reloadArchive);
     });
     return true;
   }
@@ -117,18 +123,39 @@ class BulkJobs {
     return true;
   }
 
+  readonly #reloadLines = (): Promise<void> => room.loadConversations();
+  readonly #reloadArchive = (): Promise<void> => room.loadArchived();
+  #pending = new Set<() => Promise<void>>();
+  #refreshing = false;
+
+  /** Reload a list beside the batch; reloads asked for meanwhile collapse into one more. */
+  #refresh(reload: () => Promise<void>): void {
+    this.#pending.add(reload);
+    if (this.#refreshing) return;
+    this.#refreshing = true;
+    void (async () => {
+      for (const next of this.#pending) {
+        this.#pending.delete(next);
+        await next().catch(ignore);
+      }
+      this.#refreshing = false;
+    })();
+  }
+
   async #run(
     order: readonly string[],
     lines: readonly Conversation[],
-    step: (id: string) => Promise<void>,
+    step: (id: string, live: () => boolean) => Promise<void>,
   ): Promise<void> {
+    const epoch = session.epoch;
+    const live = (): boolean => session.epoch === epoch;
     const names = new Map(lines.map((line) => [line.id, line.name]));
     for (const id of order) {
-      if (this.cancelRequested) break;
+      if (this.cancelRequested || !live()) break;
       const name = names.get(id) ?? id;
       this.currentName = name;
       try {
-        await step(id);
+        await step(id, live);
         this.succeeded += 1;
       } catch (error: unknown) {
         const reason = error instanceof ApiError ? error.message : "could not finish";
@@ -136,17 +163,21 @@ class BulkJobs {
       }
       this.completed += 1;
     }
-    await this.#finish();
+    if (!live()) {
+      this.#reset();
+      return;
+    }
+    this.#finish();
   }
 
-  async #finish(): Promise<void> {
+  #finish(): void {
     const cut = this.cancelRequested && this.completed < this.total;
     this.currentName = "";
     if (this.kind === "archive") {
-      await room.loadConversations().catch(ignore);
+      this.#refresh(this.#reloadLines);
       room.refreshArchiveIfOpen();
     } else {
-      await room.loadArchived().catch(ignore);
+      this.#refresh(this.#reloadArchive);
     }
     if (!cut && !this.failed.length) {
       const message = `${plural(this.succeeded)} ${this.kind === "archive" ? "archived" : "purged"}`;
