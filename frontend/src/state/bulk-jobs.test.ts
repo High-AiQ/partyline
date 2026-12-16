@@ -3,6 +3,7 @@ import { ApiError, api } from "../lib/api";
 import { ArchiveResultSchema, ConversationSchema, PurgeResultSchema } from "../lib/contracts";
 import { bulkJobs } from "./bulk-jobs.svelte";
 import { room } from "./room.svelte";
+import { clearStoredTokens, storeTokens } from "../lib/http";
 import { session } from "./session.svelte";
 
 function line(id: string, parentId: string | null = null) {
@@ -223,27 +224,48 @@ describe("bulk jobs", () => {
     expect(bulkJobs.status).toBe("idle");
   });
 
-  it("drops the queued lines once the person signs out", async () => {
-    const lines = [line("a"), line("b"), line("c")];
-    room.conversations = lines;
-    stubRoom();
-    const first = gate<ReturnType<typeof archived>>();
-    const archive = vi.spyOn(api, "archiveConversation").mockReturnValueOnce(first.promise);
-    const leave = vi.spyOn(room, "leave").mockImplementation(() => undefined);
-    room.conversation = lines[0] ?? null;
-    bulkJobs.startBulkArchive(lines);
-    await vi.waitFor(() => {
-      expect(archive).toHaveBeenCalledTimes(1);
+  describe("when the login changes", () => {
+    afterEach(() => {
+      clearStoredTokens();
+      room.conversation = null;
     });
-    session.logout();
-    first.resolve(archived("a"));
-    await settle();
-    await vi.waitFor(() => {
-      expect(bulkJobs.status).toBe("idle");
+
+    async function interrupted(change: () => void): Promise<{ archived: number; left: number }> {
+      const lines = [line("a"), line("b"), line("c")];
+      room.conversations = lines;
+      stubRoom();
+      storeTokens("access", "refresh");
+      const first = gate<ReturnType<typeof archived>>();
+      const archive = vi.spyOn(api, "archiveConversation").mockReturnValueOnce(first.promise);
+      const leave = vi.spyOn(room, "leave").mockImplementation(() => undefined);
+      room.conversation = lines[0] ?? null;
+      bulkJobs.startBulkArchive(lines);
+      await vi.waitFor(() => {
+        expect(archive).toHaveBeenCalledTimes(1);
+      });
+      change();
+      first.resolve(archived("a"));
+      await vi.waitFor(() => {
+        expect(bulkJobs.status).toBe("idle");
+      });
+      return { archived: archive.mock.calls.length, left: leave.mock.calls.length };
+    }
+
+    it("drops the queued lines once the person signs out", async () => {
+      const { archived, left } = await interrupted(() => {
+        session.logout();
+      });
+      expect(archived).toBe(1);
+      expect(left).toBe(0);
+      expect(bulkJobs.failed).toEqual([]);
     });
-    expect(archive).toHaveBeenCalledTimes(1);
-    expect(leave).not.toHaveBeenCalled();
-    expect(bulkJobs.failed).toEqual([]);
+
+    it("drops the queued lines when another tab signs in as someone else", async () => {
+      const { archived } = await interrupted(() => {
+        storeTokens("access-other", "refresh-other");
+      });
+      expect(archived).toBe(1);
+    });
   });
 
   it("publishes counts and the final state without waiting on list reloads", async () => {

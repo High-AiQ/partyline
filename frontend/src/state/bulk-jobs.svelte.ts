@@ -8,16 +8,17 @@
  * failing line is recorded without stopping the others. Only one job runs at a
  * time; a finished job that failed or was cancelled stays until dismissed.
  *
- * A job belongs to the sign-in that started it: if the person signs out, the
- * queued requests are dropped rather than sent under the next login. List
+ * A job belongs to the sign-in that started it, in any tab: if the person signs
+ * out or in as someone else, the queued requests are dropped rather than sent
+ * under the next login. List
  * refreshes run beside the batch, never in front of it, so the counters and the
  * final state are published the moment the requests settle.
  */
 import { ApiError, api } from "../lib/api";
+import { readSessionId } from "../lib/session-id";
 import { archiveOrder } from "../lib/bulk-select";
 import type { Conversation } from "../lib/contracts";
 import { room } from "./room.svelte";
-import { session } from "./session.svelte";
 
 export type BulkJobKind = "archive" | "purge";
 export type BulkJobStatus = "idle" | "running" | "cancelling" | "done" | "cancelled";
@@ -147,8 +148,8 @@ class BulkJobs {
     lines: readonly Conversation[],
     step: (id: string, live: () => boolean) => Promise<void>,
   ): Promise<void> {
-    const epoch = session.epoch;
-    const live = (): boolean => session.epoch === epoch;
+    const started = readSessionId();
+    const live = (): boolean => readSessionId() === started;
     const names = new Map(lines.map((line) => [line.id, line.name]));
     for (const id of order) {
       if (this.cancelRequested || !live()) break;

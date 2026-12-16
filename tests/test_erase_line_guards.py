@@ -372,6 +372,19 @@ class EraseGuardsTest(CleanupFixture):
         self.db.retiring_lines = set()
         self.assertEqual(self.client.post(url, json={'to': 'reader'}).status_code, 200)
 
+    async def test_a_line_being_purged_cannot_be_restored(self):
+        from unittest.mock import AsyncMock
+        from partyline.conversation_routes import register_conversation_routes
+        register_conversation_routes(self.app, self.runtime, self.media, None, {}, {}, AsyncMock())
+        self.child('doomed')
+        url = '/api/conversations/doomed/restore'
+        with being_deleted(self.db, ['doomed']):
+            response = self.client.post(url)
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertIsNotNone(self.db.get_conversation('doomed')['archived_at'])
+        self.assertEqual(self.client.post(url).status_code, 200)
+        self.assertIsNone(self.db.get_conversation('doomed')['archived_at'])
+
     async def test_a_known_lock_is_refused_before_any_recovery_data_goes(self):
         cwd = self.child('doomed', archived=False)
         (cwd / 'unique.txt').write_text('only copy')

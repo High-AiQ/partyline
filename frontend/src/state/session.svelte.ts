@@ -19,8 +19,6 @@ import { voicePresets } from "./voice-presets.svelte.js";
 
 class Session {
   user = $state<AuthUser | null>(null);
-  /** Bumped on every sign-in and sign-out (not on a token refresh), so background work can tell it outlived its login. */
-  epoch = 0;
   authReady = $state(false);
   clientId = readOrMintClientId();
   version = $state<string | null>(null);
@@ -75,14 +73,12 @@ class Session {
 
   acceptTokens(tokens: AuthTokenResponse): void {
     storeTokens(tokens.access_token, tokens.refresh_token);
-    this.epoch += 1;
     this.user = tokens.user;
     this.authReady = true;
   }
 
   clearSession(): void {
     clearStoredTokens();
-    this.epoch += 1;
     screenStatus.devices = [];
     screenStatus.indicators = [];
     this.user = null;
