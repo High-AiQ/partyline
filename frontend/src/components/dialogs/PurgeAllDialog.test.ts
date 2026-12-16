@@ -2,6 +2,7 @@ import { mount, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PurgeAllDialog from "./PurgeAllDialog.svelte";
 import { api } from "../../lib/api";
+import { bulkJobs } from "../../state/bulk-jobs.svelte";
 import { room } from "../../state/room.svelte.js";
 import type { Conversation } from "../../lib/contracts";
 
@@ -14,6 +15,12 @@ function makeConv(id: string, name: string): Conversation {
     archived_at: 200,
     live_count: 0,
   };
+}
+
+function clickPurge(): void {
+  const button = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("purge all"));
+  if (!(button instanceof HTMLButtonElement)) throw new Error("missing purge all button");
+  button.click();
 }
 
 describe("PurgeAllDialog", () => {
@@ -41,65 +48,49 @@ describe("PurgeAllDialog", () => {
     }
   });
 
-  it("calls api.purgeArchivedConversations, closes dialog, refreshes archive, and shows result toast", async () => {
+  it("hands several lines to the background job and closes at once", async () => {
     const convs = [makeConv("c1", "First Line"), makeConv("c2", "Second Line")];
     const close = vi.fn();
-    const purgeSpy = vi.spyOn(api, "purgeArchivedConversations").mockResolvedValue({
-      purged: ["c1", "c2"],
-      skipped: [],
-    });
-    const loadArchivedSpy = vi.spyOn(room, "loadArchived").mockResolvedValue();
-    const noticeSpy = vi.spyOn(room, "showNotice").mockReturnValue();
-
+    const start = vi.spyOn(bulkJobs, "startBulkPurge").mockReturnValue(true);
+    const purgeAll = vi.spyOn(api, "purgeArchivedConversations");
     const dialog = mount(PurgeAllDialog, {
       target: document.body,
       props: { conversations: convs, close },
     });
 
     try {
-      const button = [...document.querySelectorAll("button")].find((b) =>
-        b.textContent.includes("purge all"),
-      );
-      expect(button).toBeInstanceOf(HTMLButtonElement);
-      if (!(button instanceof HTMLButtonElement)) throw new Error("missing purge all button");
-      button.click();
-
+      clickPurge();
       await vi.waitFor(() => {
-        expect(purgeSpy).toHaveBeenCalledTimes(1);
         expect(close).toHaveBeenCalledTimes(1);
-        expect(loadArchivedSpy).toHaveBeenCalledTimes(1);
-        expect(noticeSpy).toHaveBeenCalledWith("purged 2 lines");
       });
+      expect(start).toHaveBeenCalledWith(convs);
+      expect(purgeAll).not.toHaveBeenCalled();
     } finally {
       await unmount(dialog);
     }
   });
 
-  it("includes skipped count in toast when lines were skipped", async () => {
-    const convs = [makeConv("c1", "First Line"), makeConv("c2", "Child Line")];
+  it("deletes a single line in the dialog without a background job", async () => {
+    const convs = [makeConv("c1", "First Line")];
     const close = vi.fn();
-    vi.spyOn(api, "purgeArchivedConversations").mockResolvedValue({
-      purged: ["c1"],
-      skipped: [{ id: "c2", reason: "line has a child that is not archived" }],
-    });
-    vi.spyOn(room, "loadArchived").mockResolvedValue();
+    const start = vi.spyOn(bulkJobs, "startBulkPurge");
+    const purge = vi.spyOn(api, "purgeConversation").mockResolvedValue({ ok: true, purged: true });
+    const loadArchivedSpy = vi.spyOn(room, "loadArchived").mockResolvedValue();
     const noticeSpy = vi.spyOn(room, "showNotice").mockReturnValue();
-
     const dialog = mount(PurgeAllDialog, {
       target: document.body,
       props: { conversations: convs, close },
     });
 
     try {
-      const button = [...document.querySelectorAll("button")].find((b) =>
-        b.textContent.includes("purge all"),
-      );
-      if (!(button instanceof HTMLButtonElement)) throw new Error("missing purge all button");
-      button.click();
-
+      clickPurge();
       await vi.waitFor(() => {
-        expect(noticeSpy).toHaveBeenCalledWith("purged 1 line, 1 skipped");
+        expect(noticeSpy).toHaveBeenCalledWith("purged 1 line");
       });
+      expect(purge).toHaveBeenCalledWith("c1");
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(loadArchivedSpy).toHaveBeenCalledTimes(1);
+      expect(start).not.toHaveBeenCalled();
     } finally {
       await unmount(dialog);
     }

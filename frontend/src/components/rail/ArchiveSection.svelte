@@ -7,6 +7,7 @@
    */
   import { ApiError, api } from "../../lib/api";
   import type { Conversation } from "../../lib/contracts";
+  import { bulkJobs } from "../../state/bulk-jobs.svelte";
   import { room } from "../../state/room.svelte";
   import { tooltip } from "../../lib/tooltip";
 
@@ -74,8 +75,12 @@
         type="button"
         id="purgeAllArchived"
         class="border border-red/35 px-1.5 py-1 text-[9.5px] text-red hover:border-red hover:text-cream disabled:cursor-not-allowed disabled:opacity-40"
-        use:tooltip={{ label: "permanently delete all archived lines" }}
-        disabled={loading || room.archived.length === 0}
+        use:tooltip={{
+          label: bulkJobs.active
+            ? "wait for the running bulk job to finish"
+            : "permanently delete all archived lines",
+        }}
+        disabled={loading || room.archived.length === 0 || bulkJobs.active}
         onclick={() => onpurgeall?.()}>purge all</button
       >
     </div>

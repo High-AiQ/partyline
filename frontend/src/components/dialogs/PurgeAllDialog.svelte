@@ -1,9 +1,16 @@
 <script lang="ts">
-  /** Delete every archived line for good. Cannot be undone. */
+  /**
+   * Delete every archived line for good. Cannot be undone.
+   *
+   * Several lines go to the background job, children first, so this dialog
+   * closes at once and the batch can be cancelled from the rail. A single line
+   * is deleted here.
+   */
   import Modal from "../Modal.svelte";
   import ConfirmForm from "./ConfirmForm.svelte";
   import { api } from "../../lib/api";
   import type { Conversation } from "../../lib/contracts";
+  import { bulkJobs } from "../../state/bulk-jobs.svelte";
   import { room } from "../../state/room.svelte.js";
 
   interface Props {
@@ -14,16 +21,16 @@
   let { conversations, close }: Props = $props();
 
   async function purge(): Promise<void> {
-    const result = await api.purgeArchivedConversations();
+    const [only] = conversations;
+    if (conversations.length === 1 && only) {
+      await api.purgeConversation(only.id);
+      close();
+      await room.loadArchived();
+      room.showNotice("purged 1 line");
+      return;
+    }
+    bulkJobs.startBulkPurge(conversations);
     close();
-    await room.loadArchived();
-    const count = result.purged.length;
-    const skipped = result.skipped.length;
-    const toast =
-      skipped > 0
-        ? `purged ${String(count)} line${count === 1 ? "" : "s"}, ${String(skipped)} skipped`
-        : `purged ${String(count)} line${count === 1 ? "" : "s"}`;
-    room.showNotice(toast);
   }
 </script>
 

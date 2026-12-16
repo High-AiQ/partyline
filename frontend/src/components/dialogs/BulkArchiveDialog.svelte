@@ -3,17 +3,18 @@
    * Archive several lines at once.
    *
    * One typed word stands in for typing every line name: the list above the
-   * form is the thing being confirmed. Exactly those lines go deepest first,
-   * one at a time, never with include_children. A failure keeps the dialog
-   * open, so a retry never re-sends a line that is already gone.
+   * form is the thing being confirmed. Exactly those lines are archived, deepest
+   * first, one at a time, never with include_children. Several lines are handed
+   * to the background job and this dialog closes at once, so a long batch never
+   * locks the screen; a single line is archived here and a failure keeps the
+   * dialog open for a retry.
    */
-  import { untrack } from "svelte";
   import Modal from "../Modal.svelte";
   import ConfirmForm from "./ConfirmForm.svelte";
   import { ApiError, api } from "../../lib/api";
   import { isLive } from "../../lib/attachments";
   import type { Attachment, Conversation } from "../../lib/contracts";
-  import { archiveOrder } from "../../lib/bulk-select";
+  import { bulkJobs } from "../../state/bulk-jobs.svelte";
   import { room } from "../../state/room.svelte.js";
 
   interface Props {
@@ -25,11 +26,6 @@
   let { lines, close, ondone }: Props = $props();
 
   let live = $state<Attachment[]>([]);
-  const done: string[] = [];
-  // Frozen when the dialog opens: the confirmed list is the whole scope.
-  const order = untrack(() =>
-    archiveOrder(new Set(lines.map((line) => line.id)), [...room.conversations, ...lines]),
-  );
 
   $effect(() => {
     Promise.all(lines.map((line) => api.conversation(line.id)))
@@ -41,26 +37,28 @@
       });
   });
 
-  async function archiveAll(): Promise<void> {
-    const failures: string[] = [];
-    for (const id of order) {
-      if (done.includes(id)) continue;
-      try {
-        const result = await api.archiveConversation(id);
-        done.push(id);
-        const gone = result.archived_ids.length ? result.archived_ids : [id];
-        if (room.conversation && gone.includes(room.conversation.id)) room.leave();
-      } catch (error: unknown) {
-        const name = lines.find((line) => line.id === id)?.name ?? id;
-        failures.push(`${name}: ${error instanceof ApiError ? error.message : "could not archive"}`);
-      }
+  async function archiveOne(line: Conversation): Promise<void> {
+    try {
+      const result = await api.archiveConversation(line.id);
+      const gone = result.archived_ids.length ? result.archived_ids : [line.id];
+      if (room.conversation && gone.includes(room.conversation.id)) room.leave();
+    } catch (error: unknown) {
+      throw new Error(`${line.name}: ${error instanceof ApiError ? error.message : "could not archive"}`, {
+        cause: error,
+      });
     }
     await room.loadConversations();
     room.refreshArchiveIfOpen();
-    if (failures.length) throw new Error(failures.join("; "));
     close();
     ondone?.();
-    room.showNotice(`${String(lines.length)} line${lines.length === 1 ? "" : "s"} archived`);
+    room.showNotice("1 line archived");
+  }
+
+  async function archiveAll(): Promise<void> {
+    const [only] = lines;
+    if (lines.length === 1 && only) return archiveOne(only);
+    bulkJobs.startBulkArchive(lines, ondone);
+    close();
   }
 </script>
 
