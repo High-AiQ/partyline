@@ -63,7 +63,8 @@ def slim_schema(schema):
         return schema
     result = {}
     for key, value in schema.items():
-        if key in NOISE:
+        # A schema-valued additionalProperties defines the values of a map.
+        if key in NOISE and not (key == "additionalProperties" and isinstance(value, dict)):
             continue
         if key == "properties" and isinstance(value, dict):
             result[key] = {prop: slim_schema(rule) for prop, rule in value.items()}

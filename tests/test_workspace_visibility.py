@@ -74,7 +74,24 @@ class WorkspaceVisibilityTest(WorkspaceFixture):
             self.assertEqual(item["unaccepted_subjects"], [])
         with (patch("partyline.workspace_visibility.os.path.isdir", return_value=False),
               patch("partyline.workspace_visibility.rev", side_effect=AssertionError("git called"))):
-            self.assertEqual(tasks(self.db, "root", visibility=True)[0]["workspaces"], [])
+            retired = tasks(self.db, "root", visibility=True)[0]
+            self.assertEqual(retired["workspaces"], [])
+            starts = {item["repository"]: item["base_sha"] for item in listed["workspaces"]}
+            self.assertEqual({r["repository"]: r["base_sha"] for r in retired["repositories"]}, starts)
+            self.assertEqual({r["repository"]: r["sha"] for r in retired["repositories"]}, shas)
+
+    async def test_unreviewed_done_task_retains_repository_history_without_worktrees(self):
+        self.umbrella(False)
+        row = await self.create("captain")
+        for space in workspaces(self.db, self.conv_id):
+            git(space["repository"], "worktree", "remove", space["path"])
+        self.db._exec("UPDATE task_reviews SET status='done' WHERE conv_id=?", (self.conv_id,))
+        self.db._exec("UPDATE conversations SET archived_at=1 WHERE id=?", (self.conv_id,))
+        board = self.client.get("/api/conversations/root/tasks?include_retired=true").json()
+        detail = self.client.get(f"/api/conversations/{self.conv_id}/task").json()
+        for item in (board[0], detail):
+            self.assertEqual(item["workspaces"], [])
+            self.assertEqual(item["repositories"], row["repositories"])
 
     async def test_task_handle_resolution_does_not_spawn_git_but_listing_has_visibility(self):
         self.umbrella(False)

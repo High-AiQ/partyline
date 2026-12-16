@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from .child_create import create_child
 from .contracts import ConversationsChangedEvent
 from .hierarchy_contracts import TaskChildIn
-from .task_workspaces import WorkspaceUnavailable, anchor, workspaces
+from .task_workspaces import WorkspaceUnavailable, anchor
 from . import task_write_set
 from .review_worktrees import ReviewError
 from .review_install_sandbox import DependencyError
@@ -73,6 +73,8 @@ async def _create_task(runtime, actor, root_id, body):
         if (not pending or pending['goal'] not in (body.goal.strip(), expected_goal)
                 or pending['implementer_preset'] != body.implementer or pending['policy'] != policy
                 or pending['mode'] != body.mode
+                or pending['workspace_plan'].get('base', 'head') != body.base
+                or pending['workspace_plan'].get('bases', {}) != (body.bases or {})
                 or pending.get('verification_scope') != scope
                 or bool(pending.get('require_new_tests')) != bool(new_tests)
                 or any(pending.get(k) != getattr(body, k) for k in
@@ -90,27 +92,27 @@ async def _create_task(runtime, actor, root_id, body):
     if pending:
         conv_id, ident = pending['conv_id'], pending['implementer_id']
     else:
-        base = 'upstream' if body.base == 'upstream' else 'checkout'
+        base = 'checkout' if body.base == 'head' else body.base
         conv_id, ident = None, str(uuid.uuid4())
-        def reserve(conv):
+        def reserve(conv, plan):
             nonlocal conv_id
             conv_id = conv['id']
             db._exec(
                 'INSERT INTO task_reviews(conv_id,root_id,implementer_id,implementer_preset,policy,tag,'
                 'created_at,mode,model,effort,review_model,review_effort,verification_scope,'
-                'require_new_tests) '
-                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                'require_new_tests,workspace_plan) '
+                'VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                 (conv_id, root_id, ident, body.implementer, policy, pick_tag(db, conv_id), time.time(),
-                 body.mode, body.model, body.effort, body.review_model, body.review_effort, scope, new_tests))
+                 body.mode, body.model, body.effort, body.review_model, body.review_effort, scope, new_tests,
+                 json.dumps(dict(base=body.base, bases=body.bases or {}, starts=plan.starts,
+                                 stale=plan.stale, notices=plan.notices, plain=plan.plain))))
             record_task_overrides(db, conv_id, actor, body, policy)
             if suite:
                 save_repositories(db, conv_id, suite)
-                from .goal import set_goal
-                set_goal(db, conv_id, suite_goal(body.goal, task(db, conv_id)))
         try:
             await create_child(runtime, actor, root_id,
-                               TaskChildIn(name=body.name, goal=body.goal, base=base),
-                               workspace=True, on_ready=reserve)
+                               TaskChildIn(name=body.name, goal=body.goal, base=base, bases=body.bases),
+                               workspace=True, reserve=reserve)
         except (HTTPException, ValueError, OSError) as exc:
             if conv_id is None:
                 raise  # placement never completed; no task was reserved
@@ -120,9 +122,11 @@ async def _create_task(runtime, actor, root_id, body):
                 return dict(task(db, conv_id, visibility=True), creation_error=creation_error)
     repaired = False
     if pending or suite:
-        from .task_placement import ensure_placement
+        from .task_placement import ensure_creation, replay_notices, run_placement
         try:
-            repaired = await asyncio.to_thread(ensure_placement, db, task(db, conv_id), suite)
+            repaired = await run_placement(ensure_creation, db, task(db, conv_id), suite)
+            if pending and not att:
+                await replay_notices(runtime, actor, pending, body.goal.strip())
         except WorkspaceUnavailable as exc:
             return dict(task(db, conv_id, visibility=True), creation_error=str(exc))
         if suite:
@@ -172,13 +176,9 @@ async def _create_task(runtime, actor, root_id, body):
             logger.exception('task creation delivery failed for %s', conv_id)
     row = task(db, conv_id, visibility=True)
     row['creation_error'] = creation_error
-    # The task folder already holds a worktree of every repository under the
-    # captain's folder; the review entry waits for one, so say so now.
-    if not row['repositories']:
-        row['repositories'] = [
-            {'repository': item['repository'], 'sha': item['base_sha'], 'path': item['path']}
-            for item in workspaces(db, conv_id)]
     return row
+
+
 async def request_review(runtime, actor, conv_id, body):
     db = runtime.db
     row = require_task(db, actor, conv_id)

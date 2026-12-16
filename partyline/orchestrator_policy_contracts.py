@@ -53,3 +53,9 @@ class PromoteIn(BaseModel):
         if len(set(names)) != len(names):
             raise ValueError('each repository may appear once')
         return self
+
+
+class SuiteRepositoryIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    repository: str = Field(min_length=1, max_length=4096)
+    batch: list[str] = Field(min_length=1, max_length=128)

@@ -5,14 +5,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .goal import MAX_TASK_GOAL
+from .hierarchy_contracts import StaleRepository
 from .task_modes import TaskMode
-from .orchestrator_policy_contracts import CaptainStyleIn, PromoteIn, RepositoryShaIn  # noqa: F401
-
-
-class SuiteRepositoryIn(BaseModel):
-    model_config = ConfigDict(extra='forbid')
-    repository: str = Field(min_length=1, max_length=4096)
-    batch: list[str] = Field(min_length=1, max_length=128)
+from .orchestrator_policy_contracts import (
+    CaptainStyleIn, PromoteIn, RepositoryShaIn, SuiteRepositoryIn)  # noqa: F401
 
 
 class TaskIn(BaseModel):
@@ -29,7 +25,12 @@ class TaskIn(BaseModel):
     effort: str | None = None
     review_model: str | None = None
     review_effort: str | None = None
-    base: Literal['head', 'upstream'] = 'head'
+    base: Literal['head', 'upstream', 'default'] = Field(default='head', description=(
+        'Use local HEAD, the default branch of origin, or the configured upstream. '
+        'Only upstream falls back to the current branch upstream when origin/HEAD is unset.'))
+    bases: dict[str, str] | None = Field(default=None, description=(
+        'Map repository paths or unique basenames to a SHA or ref. Use an absolute or relative path, '
+        'or . for the root repository.'))
     mode: TaskMode = Field(
         default='full',
         description='full (default): review as needed, with only affected tests. express: no review '
@@ -68,6 +69,7 @@ class ReviewedRepository(BaseModel):
     repository: str
     sha: str
     path: str
+    base_sha: str | None = None
 
 
 class ReviewRequestIn(BaseModel):
@@ -171,6 +173,7 @@ class WorkspaceVisibility(BaseModel):
     repository: str
     path: str
     branch: str
+    base_sha: str
     mirror_tip: str | None = None
     host_tip: str | None = None
     accepted_sha: str | None = None
@@ -199,6 +202,7 @@ class TaskReview(BaseModel):
     round: int
     sha: str | None = None
     review_worktree: str | None = None
+    stale_repositories: list[StaleRepository] = Field(default_factory=list)
     repositories: list[ReviewedRepository] = Field(default_factory=list)
     workspaces: list[WorkspaceVisibility] = Field(default_factory=list)
     what: str
@@ -223,8 +227,7 @@ class TaskReview(BaseModel):
 class TaskStatus(BaseModel):
     """A task write's reply: the line's identity and state, never its prose.
 
-    The goal, findings, previous findings, report body and workspace detail stay on the
-    read tools (`tasks(conv_id)`, `goal`, `reports get`). `goal_chars` acknowledges a goal write.
+    Read the full task with `tasks(conv_id)`. `goal_chars` acknowledges a goal write.
     """
 
     conv_id: str
@@ -242,6 +245,7 @@ class TaskStatus(BaseModel):
     status: Literal['implementing', 'idle', 'in_review', 'approved', 'done', 'blocked']
     round: int
     sha: str | None = None
+    stale_repositories: list[StaleRepository] = Field(default_factory=list)
     repositories: list[ReviewedRepository] = Field(default_factory=list)
     merged: bool
     report_id: int | None = None

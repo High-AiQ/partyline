@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from partyline import checkout_health
 
@@ -67,6 +68,24 @@ class CheckoutHealthTest(unittest.TestCase):
         health = checkout_health.inspect(self.work, fetch=False)
         self.assertEqual(health.behind, 0)  # not visible until fetched
         self.assertIn("(upstream not refreshed)", checkout_health.describe(health))
+
+    def test_slow_ahead_count_does_not_hide_a_known_behind_count(self):
+        _commit(self.other, "upstream moved")
+        _git("push", "-q", cwd=self.other)
+        original = checkout_health._git
+
+        def slow_ahead(repo, *args, **kwargs):
+            if args[-1] == "@{upstream}..HEAD":
+                raise subprocess.TimeoutExpired("git rev-list", 5)
+            return original(repo, *args, **kwargs)
+
+        with patch.object(checkout_health, "_git", side_effect=slow_ahead):
+            health = checkout_health.inspect(self.work)
+        self.assertIsNone(health.ahead)
+        self.assertEqual(health.behind, 1)
+        self.assertIn("1 commit behind", checkout_health.describe(health))
+        with patch.object(checkout_health, "_count", return_value=None):
+            self.assertIn("unavailable", checkout_health.describe(checkout_health.inspect(self.work)))
 
     def test_a_dirty_but_current_checkout_warns_without_blocking(self):
         with open(os.path.join(self.work, "notes.md"), "w") as fh:

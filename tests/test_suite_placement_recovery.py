@@ -84,6 +84,52 @@ class SuitePlacementRecoveryTest(TaskFixture):
         self.assertEqual(retry['conv_id'], row['conv_id'])
         self.assert_placed(retry)
 
+    async def test_failed_registration_rolls_back_all_rows_and_git_before_retry(self):
+        for index, condition in enumerate((
+            "BEFORE INSERT ON task_workspaces WHEN (SELECT COUNT(*) FROM task_workspaces "
+            "WHERE conv_id=NEW.conv_id)=1",
+            "BEFORE UPDATE OF cwd ON conversations WHEN NEW.parent_id='root'",
+        )):
+            with self.subTest(condition=condition):
+                self.body.name = f'atomic-{index}'
+                self.db._exec(f"CREATE TEMP TRIGGER fail_registration {condition} "
+                              "BEGIN SELECT RAISE(ABORT, 'registration failed'); END")
+                with self.assertLogs('partyline.orchestrator_service', level='ERROR'):
+                    failed = await self.suite()
+                self.db._exec("DROP TRIGGER fail_registration")
+                self.assertIn('registration failed', failed['creation_error'])
+                ident = failed['conv_id']
+                self.assertIsNone(self.db.get_conversation(ident)['cwd'])
+                self.assertEqual(workspaces(self.db, ident), [])
+                self.assertEqual(self.db.list_attachments(ident), [])
+                for repo in (self.repo, *self.repos.values()):
+                    self.assertEqual(git(repo, 'branch', '--list', f'line/{self.body.name}'), '')
+                self.assertFalse(Path(self.repo, '.partyline-worktrees', self.body.name).exists())
+                retry = await self.suite()
+                self.assertEqual(retry['conv_id'], ident)
+                self.assert_placed(retry)
+                self.assertEqual(len(workspaces(self.db, ident)), 3)
+                self.assertEqual(self.db.get_attachment(retry['implementer_id'])['cwd'],
+                                 self.db.get_conversation(ident)['cwd'])
+
+    async def test_partial_legacy_registration_cannot_staff_a_shared_checkout(self):
+        body = TaskIn(name='partial', goal='recover', implementer='builder')
+        failure = task_workspaces.WorkspaceUnavailable('fail')
+        with (patch('partyline.task_workspaces._add', side_effect=failure),
+              self.assertLogs('partyline.orchestrator_service', level='ERROR')):
+            failed = await create_task(self.runtime, self.captain, 'root', body)
+        ident = failed['conv_id']
+        cwd = Path(self.repo, '.partyline-worktrees', 'partial')
+        git(self.repo, 'worktree', 'add', '-b', 'line/partial', str(cwd))
+        self.db._exec('INSERT INTO task_workspaces VALUES(?,?,?,?,?)',
+                      (ident, self.repo, str(cwd), 'line/partial', git(self.repo, 'rev-parse', 'HEAD')))
+        for path in (None, self.repo, str(cwd)):
+            self.db._exec('UPDATE conversations SET cwd=? WHERE id=?', (path, ident))
+            retry = await create_task(self.runtime, self.captain, 'root', body)
+            self.assertEqual(retry['conv_id'], ident)
+            self.assertTrue(retry['creation_error'])
+            self.assertEqual(self.db.list_attachments(ident), [])
+
     async def accepted_range(self):
         row = await self.create('none')
         tips = {}

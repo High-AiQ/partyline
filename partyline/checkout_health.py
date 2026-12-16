@@ -35,23 +35,27 @@ class CheckoutHealth:
     branch: str            # "HEAD" when detached
     upstream: str | None   # e.g. origin/main; None when the branch tracks nothing
     fetched: bool          # the upstream was refreshed just now
-    ahead: int
-    behind: int
+    ahead: int | None
+    behind: int | None
     modified: int          # tracked files with changes
     untracked: int
+    status_known: bool = True
 
     @property
     def stale(self) -> bool:
-        return self.behind > 0
+        return self.behind is not None and self.behind > 0
 
     @property
     def dirty(self) -> bool:
         return bool(self.modified or self.untracked)
 
 
-def _count(cwd: str, spec: str) -> int:
-    done = _git(cwd, "rev-list", "--count", spec)
-    return int(done.stdout.strip() or 0) if done.returncode == 0 else 0
+def _count(cwd: str, spec: str) -> int | None:
+    try:
+        done = _git(cwd, "rev-list", "--count", spec)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return int(done.stdout.strip()) if done.returncode == 0 and done.stdout.strip() else None
 
 
 def inspect(path: str | None, *, fetch: bool = True) -> CheckoutHealth | None:
@@ -72,15 +76,26 @@ def inspect(path: str | None, *, fetch: bool = True) -> CheckoutHealth | None:
         fetched = False
         if fetch and upstream:
             remote = upstream.split("/", 1)[0]
-            fetched = _git(path, "fetch", "--quiet", remote, timeout=FETCH_TIMEOUT).returncode == 0
+            try:
+                fetched = _git(path, "fetch", "--quiet", remote, timeout=FETCH_TIMEOUT).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                # A timeout still leaves the last fetched tracking ref available.
+                fetched = False
         ahead = _count(path, "@{upstream}..HEAD") if upstream else 0
         behind = _count(path, "HEAD..@{upstream}") if upstream else 0
-        status = _git(path, "status", "--porcelain", "--untracked-files=normal")
-        lines = [line for line in status.stdout.splitlines() if line.strip()]
+        # Dirtiness is independent of the upstream counts. A slow worktree
+        # must not turn a known stale checkout into an uninspected one.
+        try:
+            status = _git(path, "status", "--porcelain", "--untracked-files=normal")
+        except (OSError, subprocess.SubprocessError):
+            status = None
+        known = status is not None and status.returncode == 0
+        lines = [line for line in status.stdout.splitlines() if line.strip()] if known else []
         untracked = sum(1 for line in lines if line.startswith("??"))
         return CheckoutHealth(
             sha=head.stdout.strip(), branch=branch, upstream=upstream, fetched=fetched,
             ahead=ahead, behind=behind, modified=len(lines) - untracked, untracked=untracked,
+            status_known=known,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -97,8 +112,10 @@ def describe(health: CheckoutHealth | None) -> str | None:
     where = f"{health.sha} on {health.branch}"
     if health.upstream is None:
         sync = "tracking no upstream"
-    elif not health.ahead and not health.behind:
+    elif health.ahead == health.behind == 0:
         sync = f"up to date with {health.upstream}"
+    elif not health.ahead and not health.behind:
+        sync = f"comparison with {health.upstream} unavailable"
     else:
         parts = []
         if health.behind:
@@ -108,7 +125,7 @@ def describe(health: CheckoutHealth | None) -> str | None:
         sync = f"{' and '.join(parts)} {health.upstream}"
     if health.upstream and not health.fetched:
         sync += " (upstream not refreshed)"
-    tree = "clean"
+    tree = "clean" if health.status_known else "status unavailable"
     if health.dirty:
         bits = []
         if health.modified:
