@@ -3,10 +3,10 @@ import { boundedBlob } from "./bounded-blob";
 import type { ZodError, ZodType } from "zod";
 import { ApiErrorBodySchema, AuthTokenResponseSchema } from "./contracts";
 import type { AuthTokenResponse } from "./contracts";
+import { SESSION_ID_KEY, mintSessionId, readSessionId } from "./session-id";
 
 const ACCESS_TOKEN_KEY = "partyline_access_token";
 const REFRESH_TOKEN_KEY = "partyline_refresh_token";
-const SESSION_ID_KEY = "partyline_session_id";
 export const AUTH_REQUIRED_CLOSE = 4401;
 
 export interface RequestOptions<Output> {
@@ -180,6 +180,7 @@ export async function request<Output>(
 ): Promise<Output> {
   const { schema, method = "GET", body, form, fallback, skipRefresh = false, signal } = options;
   const startedWith = readAccessToken();
+  const startedSession = readSessionId();
   const headers: Record<string, string> = {};
   if (startedWith) headers.Authorization = `Bearer ${startedWith}`;
 
@@ -211,7 +212,11 @@ export async function request<Output>(
     }
     // Keep the retry outside the refresh catch: a 500 or network failure on
     // the second request is its own truth, not another authentication failure.
-    if (refreshed) return request(path, options, false);
+    if (refreshed) {
+      // Meant for the login it started under; never resend it as a newer one.
+      if (readSessionId() !== startedSession) throw new ApiError("your session changed — try again", 401);
+      return request(path, options, false);
+    }
   }
 
   if (response.status === 401 && !skipRefresh) clearSessionIfCurrent(startedWith);
@@ -221,7 +226,7 @@ export async function request<Output>(
 }
 
 async function performRefresh(refreshToken: string): Promise<string> {
-  const sessionId = readToken(SESSION_ID_KEY);
+  const sessionId = readSessionId();
   if (!sessionId) throw new StaleRefreshError();
   let response: Response;
   try {
@@ -240,7 +245,7 @@ async function performRefresh(refreshToken: string): Promise<string> {
   // are newer authority; an old successful refresh must not overwrite them.
   // The stable session id deliberately survives same-account refreshes in
   // other tabs, whose rotated token is equally valid and may win this race.
-  if (readToken(SESSION_ID_KEY) !== sessionId) throw new StaleRefreshError();
+  if (readSessionId() !== sessionId) throw new StaleRefreshError();
   storeRefreshedTokens(tokens.access_token, tokens.refresh_token);
   authHandlers?.onRefreshed(tokens);
   return tokens.access_token;
@@ -262,11 +267,6 @@ function storeRefreshedTokens(accessToken: string, refreshToken: string): void {
   } catch {
     clearStoredTokens();
   }
-}
-
-function mintSessionId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function clearSessionIfCurrent(startedWith: string | null): void {

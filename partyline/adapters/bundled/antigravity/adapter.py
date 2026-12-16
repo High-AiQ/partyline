@@ -1,12 +1,10 @@
 """Adapter for Google's Antigravity CLI (`agy`).
-
 Each attachment pins `--log-file` and reads `Created`/`Resuming conversation <uuid>`
 from its own log to locate `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`.
 Fresh starts pass the briefing via `--prompt-interactive`; resumes pass `--conversation`.
 DONE `PLANNER_RESPONSE` records carry chat speech; `USER_INPUT` begins turns and
 tool-free `PLANNER_RESPONSE` ends them once background tasks settle.
 """
-
 from __future__ import annotations
 
 import asyncio
@@ -282,9 +280,14 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
                     self._schedule_settle()
                     await receipt(self.att, ENDED)
                 elif status == "DONE":
+                    calls = record.get("tool_calls") or []
                     self.provider_failed = False
                     if isinstance(content, str) and content.strip():
                         await self.post(self.att["name"], "agent", content)
+                    note = self.att.get("on_activity")
+                    if calls and note:
+                        call = calls[-1]
+                        await note(call.get("name", "") if isinstance(call, dict) else "")
                     if not record.get("tool_calls") and not self._background_tasks:
                         self._turn_open = False
                         self._schedule_settle()

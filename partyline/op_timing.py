@@ -78,7 +78,8 @@ async def pushed(kind: str, awaitable):
 # base adapter covers every adapter, bundled or imported, with no per-tail timers.
 CALLBACK_KEYS = ('on_process_exit', 'on_provider_error', 'on_compaction', 'post_resume_record',
                  'on_transcript_claimed', 'confirm_delivery_ids', 'credit_delivery_boundary',
-                 'repool_message_ids', 'mark_transcript_delivery', 'startup_attention')
+                 'repool_message_ids', 'mark_transcript_delivery', 'startup_attention',
+                 'on_activity')
 
 
 class Timed:

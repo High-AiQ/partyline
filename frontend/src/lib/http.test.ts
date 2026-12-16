@@ -191,6 +191,22 @@ describe("authenticated HTTP transport", () => {
     );
   });
 
+  it("does not resend a request under a login that replaced the one it started with", async () => {
+    storeTokens("access-old", "refresh-old");
+    const fetch = vi.fn((path: string) => {
+      if (path === "/api/auth/refresh") return Promise.resolve(response(rotated));
+      // Someone signs in again, here or in another tab, while this request is in flight.
+      storeTokens("access-other", "refresh-other");
+      return Promise.resolve(response({ detail: "expired" }, { ok: false, status: 401 }));
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(request("/api/lines/one", { schema: OkSchema, method: "DELETE" })).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/lines/one", "/api/auth/refresh"]);
+  });
+
   it("surfaces the retried request failure instead of masking it as the original 401", async () => {
     storeTokens("access-old", "refresh-old");
     const fetch = vi

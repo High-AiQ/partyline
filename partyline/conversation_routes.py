@@ -19,6 +19,7 @@ from .hierarchy import tree_live_name_conflict
 from .line_worktree import describe, ensure_placed, line_cwd, outside_worktree_note
 from .conversation_contracts import PurgeAllResponse
 from .conversation_erase import register_erase_route
+from .deleting import is_deleting
 from .conversation_purge import execute_purge, execute_purge_all_archived
 from .goal import MAX_TOPIC
 from .contracts import (
@@ -155,6 +156,8 @@ def register_conversation_routes(
         conv = db.get_conversation(conv_id)
         if not conv["archived_at"]:
             raise HTTPException(409, "line is not archived")
+        if is_deleting(db, conv_id):
+            raise HTTPException(409, "line is being deleted; it cannot be restored")
         conv = db.restore_conversation(conv_id)
         await post_system_notice(
             runtime, conv_id, "☏ line restored from the archive", actor=principal)

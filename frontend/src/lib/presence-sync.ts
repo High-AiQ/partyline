@@ -107,6 +107,8 @@ export function eventFromPresenceState(state: PresenceState): WorkingEvent {
     turn: state.turn,
     revision: state.revision,
     held: state.held,
+    activity_steps: state.activity_steps,
+    activity_label: state.activity_label,
   };
 }
 

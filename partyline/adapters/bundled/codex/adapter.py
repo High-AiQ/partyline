@@ -1,12 +1,10 @@
 """Private Codex adapter; tails matching rollout JSONL events.
-
 Each attachment runs Codex with a ``CODEX_HOME`` of its own under
 ``~/.partyline/sessions/codex/<attachment-id>``, seeded with the user's
 auth and a private copy of config: the CLI creates every other file it needs there (verified
 against codex-cli 0.156), and its rollouts land in a directory no other
 attachment writes. A resume links the prior activation's rollout into the
 same home so ``codex resume <id>`` resolves it there.
-
 Isolation is the fence; the claim token is the proof. The briefing and
 every wake carry ``[partyline-claim: <attachment>/<nonce>]``, and a
 rollout is adopted only once it records that token — the paste only this
@@ -14,7 +12,6 @@ pty receives — so even a shared sessions directory cannot pair two
 same-directory attachments by scan order (the 2026-09-22 write-fence
 incident), and the shared tail refuses any file carrying another
 attachment's marker.
-
 A resumed turn is not a new rollout (verified against codex-cli 0.156):
 ``codex resume`` appends the turn in place and projects it into
 ``thread_history_1.sqlite`` under ``CODEX_HOME``. Resume therefore relays
@@ -22,12 +19,10 @@ from that paginated store first (``thread_history.py``), the same way the
 opencode adapter tails its session db, and falls back to the rollout tail
 only when the store never appears.
 """
-
 import asyncio
 import glob
 import json
 import os
-
 from partyline.adapters.events import watch_files
 
 from partyline.adapters.base import Adapter as BaseAdapter
@@ -249,9 +244,17 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
                         noted := self.att.get("on_compaction")):
                     await noted("auto")
                 return
-            if obj.get("type") != "event_msg" or not self._fresh(obj.get("timestamp")):
+            if not self._fresh(obj.get("timestamp")):
                 return
             payload = obj.get("payload") or {}
+            if obj.get("type") == "response_item":
+                kind = payload.get("type")
+                note = self.att.get("on_activity")
+                if note and kind in ("function_call", "custom_tool_call", "reasoning"):
+                    await note("thinking" if kind == "reasoning" else payload.get("name", ""))
+                return
+            if obj.get("type") != "event_msg":
+                return
             # The rollout records the harness's own turn boundaries; presence
             # needs them to clear the working badge, and the freshness filter
             # above keeps a resume's backlog from replaying old ones.

@@ -1,10 +1,8 @@
 """OpenCode 2 session_message transcripts; all input stays in the real TUI.
-
 Schema: anomalyco/opencode v2, packages/schema/src/session-message.ts and
 packages/core/src/session/sql.ts. Idle records close turns, including aborts;
 assistant completion alone can precede another tool step.
 """
-
 import asyncio
 import logging
 import os
@@ -13,7 +11,6 @@ import sqlite3
 import subprocess
 import threading
 import time
-
 from partyline.adapters import Adapter
 from partyline.adapters.bundled.opencode.command import Command
 from partyline.adapters.bundled.opencode.provider_log import ProviderLog
@@ -24,17 +21,13 @@ from partyline.adapters.compaction import is_compaction_record
 from partyline.adapters.receipts import BEGAN, ENDED, receipt
 from partyline.adapters.turn_usage import TurnUsage
 from partyline.turn_usage_parse import OpenCodeTurns
-
 logger = logging.getLogger(__name__)
 RESUME_READY_TIMEOUT_SECONDS = 30.0
 RECHECK_SECONDS = 0.05
-
-
 class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter):
     kind = "opencode-v2"
     turn_parser = OpenCodeTurns
     _CLAIMED: dict[tuple[str, str], str] = {}
-
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self._wakes_init()
@@ -55,19 +48,15 @@ class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter
         self._read_at: int | None = None
         self._recheck_at: float | None = None
         self._store_lock = threading.Lock()
-
     async def start(self):
         path = await asyncio.to_thread(self._resolve_path, "log")
         self._provider_log = await asyncio.to_thread(self._open_provider_log, path)
         await super().start()
-
     def _open_provider_log(self, path):
         return ProviderLog(path if path.suffix == ".log" else path / "opencode.log",
                            self._claim_token, self.att["cwd"])
-
     def _resolve_store(self) -> Path:
         return self._resolve_path("db")
-
     def _resolve_path(self, kind) -> Path:
         # This diagnostic prints a path only: no server, session, or model call.
         executable = (self.att["command"] or ["opencode2"])[0]
@@ -80,7 +69,6 @@ class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter
         if not path.is_absolute():
             raise ValueError("OpenCode v2 must use an absolute, on-disk diagnostic path")
         return path
-
     def _find_session(self) -> str | None:
         """Only a user row containing this activation's nonce can claim a session."""
         with self._reading() as db:
@@ -149,9 +137,24 @@ class PartylineAdapter(TurnUsage, Command, SessionStore, WakeSettlement, Adapter
                     continue
                 await self.note_turn_usage((ident, data))
                 content, spoke = data.get("content", []), False
+                has_text = isinstance(content, list) and any(
+                    isinstance(part, dict) and part.get("type") == "text"
+                    and isinstance(part.get("text"), str) and part.get("text", "").strip()
+                    for part in content
+                )
                 if isinstance(content, list):
                     for part in content:
-                        if not isinstance(part, dict) or part.get("type") != "text":
+                        if not isinstance(part, dict):
+                            continue
+                        if part.get("type") in ("tool", "reasoning") and not has_text:
+                            note = self.att.get("on_activity")
+                            if note:
+                                label = "thinking" if part.get("type") == "reasoning" else (
+                                    part.get("tool") or part.get("name", "")
+                                )
+                                await note(label)
+                            continue
+                        if part.get("type") != "text":
                             continue
                         text = part.get("text")
                         if isinstance(text, str) and text.strip():

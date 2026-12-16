@@ -620,3 +620,41 @@ class TurnIdleQueueTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ActivityPresenceTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.runtime = FakeRuntime()
+        self.presence = Presence(self.runtime)
+
+    async def test_activity_is_sanitized_throttled_snapshotted_and_reset_on_speech(self):
+        raw_adapter = RecordingAdapter()
+        raw_adapter.att = {"id": "att"}
+        adapter = self.presence.watch(raw_adapter, "line", "att")
+        await adapter.deliver([{"id": 1}])
+        note = raw_adapter.att["on_activity"]
+        await note("Bash /secret?token=abc")
+        await note("Bash /other-secret")
+        self.assertEqual(self.presence.snapshot("line")[0]["activity_steps"], 2)
+        self.assertEqual(self.presence.snapshot("line")[0]["activity_label"], "bash")
+        self.assertEqual(len(self.runtime.events), 2)
+
+        async def post(*_):
+            return None
+
+        await self.presence.posting("line", "att", post)("agent", "agent", "done")
+        self.assertEqual(self.runtime.events[-1][1]["activity_steps"], 0)
+        self.assertEqual(self.runtime.events[-1][1]["activity_label"], "")
+        self.assertEqual(len(self.runtime.events), 3)
+
+    async def test_activity_clears_when_turn_restarts_or_ends(self):
+        raw_adapter = RecordingAdapter()
+        raw_adapter.att = {"id": "att"}
+        adapter = self.presence.watch(raw_adapter, "line", "att")
+        await adapter.deliver([{"id": 1}])
+        await raw_adapter.att["on_activity"]("read")
+        await self.presence.began("line", "att")
+        self.assertEqual(self.runtime.events[-1][1]["activity_steps"], 0)
+        await raw_adapter.att["on_activity"]("edit")
+        await self.presence.ended("line", "att")
+        self.assertEqual(self.runtime.events[-1][1]["phase"], "idle")
+        self.assertEqual(self.runtime.events[-1][1]["activity_steps"], 0)

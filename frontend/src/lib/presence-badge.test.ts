@@ -11,6 +11,8 @@ function entry(overrides: Partial<PresenceEntry> = {}): PresenceEntry {
     revision: 1,
     legacy: false,
     held: 0,
+    activity_steps: 0,
+    activity_label: "",
     ...overrides,
   };
 }

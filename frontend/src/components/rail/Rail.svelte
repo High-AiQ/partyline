@@ -2,6 +2,7 @@
   /** The left rail: who you are, what lines exist, and how to open another. */
   import ConversationList from "./ConversationList.svelte";
   import ArchiveSection from "./ArchiveSection.svelte";
+  import BulkJobProgress from "./BulkJobProgress.svelte";
   import { ApiError } from "../../lib/api";
   import type { Conversation } from "../../lib/contracts";
   import { room } from "../../state/room.svelte";
@@ -91,6 +92,8 @@
     ondelete={deleteLine}
     onarchivemany={archiveMany}
   />
+
+  <BulkJobProgress />
 
   <form id="newconv" class="flex gap-2 border-t border-dashed border-line px-5 py-[14px]" onsubmit={openLine}>
     <input

@@ -168,6 +168,8 @@ export const PresenceStateSchema = z.object({
   turn: z.number().int().nonnegative(),
   revision: z.number().int().nonnegative(),
   held: z.number().int().nonnegative().default(0),
+  activity_steps: z.number().int().nonnegative().default(0),
+  activity_label: z.string().default(""),
 });
 export type PresenceState = z.infer<typeof PresenceStateSchema>;
 

@@ -21,6 +21,7 @@
   } from "../../lib/line-tree";
   import type { RailGroup, TreeRow } from "../../lib/line-tree";
   import { toggleSelection } from "../../lib/bulk-select";
+  import { bulkJobs } from "../../state/bulk-jobs.svelte";
   import { tooltip } from "../../lib/tooltip";
   import type { Conversation } from "../../lib/contracts";
   import { room } from "../../state/room.svelte";
@@ -134,7 +135,8 @@
       <button
         type="button"
         class="bulk-archive px-2 py-0.5 text-[11px]"
-        disabled={chosen.length === 0}
+        disabled={chosen.length === 0 || bulkJobs.active}
+        use:tooltip={{ label: bulkJobs.active ? "wait for the running bulk job to finish" : null }}
         onclick={() => {
           onarchivemany(chosen, stopSelecting);
         }}>archive {chosen.length || ""}</button
