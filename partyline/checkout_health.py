@@ -121,6 +121,8 @@ def inspect(path: str | None, *, fetch: bool = True) -> CheckoutHealth | None:
         return None
     if not health or not health.upstream:
         return health
+    if not fetch and health.behind is not None:
+        return health
     fetched = False
     if fetch:
         remote = health.upstream.split("/", 1)[0]
@@ -128,11 +130,9 @@ def inspect(path: str | None, *, fetch: bool = True) -> CheckoutHealth | None:
             fetched = _git(path, "fetch", "--quiet", remote, timeout=FETCH_TIMEOUT).returncode == 0
         except (OSError, subprocess.SubprocessError):
             pass
-    if not fetched and health.behind is not None:
-        return health
-    # Recompare only after a refresh or when status could not give us counts.
+    # A failed fetch can still advance our tracking ref before another ref fails.
     ahead, behind = _divergence(path)
-    if behind is None and health.stale:
+    if behind is None and (health.stale or (not fetched and health.behind is not None)):
         return health  # Only the pre-fetch comparison is reliable.
     return replace(health, fetched=fetched, ahead=ahead, behind=behind)
 

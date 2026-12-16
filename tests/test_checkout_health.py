@@ -121,6 +121,26 @@ class CheckoutHealthTest(unittest.TestCase):
             self.assertIn("unavailable", checkout_health.describe(checkout_health.inspect(self.other)))
             self.assertEqual(checkout_health.inspect(self.work).behind, 1)
 
+    def test_failed_fetch_and_comparison_keep_the_cached_counts(self):
+        _commit(self.work, "local only")
+        _commit(self.other, "upstream moved")
+        _git("push", "-q", cwd=self.other)
+        original = checkout_health._git
+
+        def timeout(repo, *args, **kwargs):
+            if args[0] in ("fetch", "rev-list"):
+                raise subprocess.TimeoutExpired(args[0], 5)
+            return original(repo, *args, **kwargs)
+
+        for behind in (0, 1):
+            if behind:
+                _git("fetch", "-q", cwd=self.work)
+            with patch.object(checkout_health, "_git", side_effect=timeout) as run:
+                health = checkout_health.inspect(self.work)
+            self.assertIn("rev-list", [call.args[1] for call in run.call_args_list])
+            self.assertFalse(health.fetched)
+            self.assertEqual((health.ahead, health.behind), (1, behind))
+
     def test_a_dirty_but_current_checkout_warns_without_blocking(self):
         with open(os.path.join(self.work, "notes.md"), "w") as fh:
             fh.write("uncommitted\n")

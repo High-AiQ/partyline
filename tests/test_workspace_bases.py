@@ -170,6 +170,20 @@ class WorkspaceBasesTest(UpstreamFixture, TaskFixture):
         self.assertEqual(row['conv_id'], failed['conv_id'])
         self.assertEqual(self.starts(row), {self.repo: moved})
 
+    def assert_stale_nested(self, response):
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn('group/part (main) 1 commit behind origin/main', response.json()['detail'])
+        self.assertEqual(self.line_names(), ['Root'])
+
+    def test_partial_fetch_still_refuses_a_newly_stale_nested_head(self):
+        nested = self.nested('group/part')
+        moved = self.behind(nested)
+        git(git(nested, 'remote', 'get-url', 'origin'), 'branch', 'other', moved)
+        Path(nested, '.git/refs/remotes/origin/other.lock').touch()
+        self.actor = self.captain
+        self.assert_stale_nested(self.submit())
+        self.assertEqual(git(nested, 'rev-parse', 'origin/main'), moved)
+
     def test_fetch_timeout_still_refuses_a_known_stale_nested_head(self):
         nested = self.nested('group/part')
         self.behind(nested)
@@ -186,10 +200,7 @@ class WorkspaceBasesTest(UpstreamFixture, TaskFixture):
             info = checkout_health.inspect(nested)
             self.assertFalse(info.fetched)
             self.assertEqual(info.behind, 1)
-            response = self.submit()
-        self.assertEqual(response.status_code, 409, response.text)
-        self.assertIn('group/part (main) 1 commit behind origin/main', response.json()['detail'])
-        self.assertEqual(self.line_names(), ['Root'])
+            self.assert_stale_nested(self.submit())
 
     def test_status_timeout_preserves_stale_counts_and_marks_dirtiness_unknown(self):
         nested = self.nested('group/part')
@@ -205,11 +216,9 @@ class WorkspaceBasesTest(UpstreamFixture, TaskFixture):
         with patch.object(checkout_health, '_git', side_effect=timeout):
             response = self.submit()
             info = checkout_health.inspect(nested, fetch=False)
-        self.assertEqual(response.status_code, 409, response.text)
-        self.assertIn('group/part (main) 1 commit behind origin/main', response.json()['detail'])
+        self.assert_stale_nested(response)
         self.assertEqual(info.behind, 1)
         self.assertIn('working tree status unavailable', checkout_health.describe(info))
-        self.assertEqual(self.line_names(), ['Root'])
 
     def test_recovered_placement_replays_original_checkout_notices_once(self):
         nested = self.nested('inner')
