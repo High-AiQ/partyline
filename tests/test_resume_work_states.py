@@ -68,6 +68,7 @@ class ImplementerResumeTest(ResumeBase):
                 self.assertIn(f'this task is {status}', detail)
                 self.assertNotIn('message_task', detail)
                 self.assertNotIn('reopen_task', detail)
+                self.assertNotIn('blocked(', detail)
                 self.assertEqual(self.row()['status'], status)
 
 
@@ -77,7 +78,7 @@ class CaptainResumeRefusalTest(ResumeBase):
         self.actor = self.captain
         expected = {'implementing': 'message_task(conv_id, text)', 'idle': 'message_task(conv_id, text)',
                     'in_review': 'message_task(conv_id, text)',
-                    'approved': 'reopen_task(conv_id, reason)', 'done': 'reopen_task(conv_id, reason)'}
+                    'approved': 'reopen_task(conv_id, goal)', 'done': 'reopen_task(conv_id, goal)'}
         for status, action in expected.items():
             with self.subTest(status=status):
                 self.set_status(status)

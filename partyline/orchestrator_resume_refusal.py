@@ -14,7 +14,7 @@ def captain_refusal(row):
     """Why the root captain (or a person) cannot resume this non-blocked task."""
     status = row['status']
     if status in ('approved', 'done'):
-        advice = 'to continue it with a new goal, call reopen_task(conv_id, reason)'
+        advice = 'to continue it with a new goal, call reopen_task(conv_id, goal)'
     elif status == 'in_review':
         advice = ('the reviewer holds it; to redirect the implementer, call '
                   'message_task(conv_id, text)')
@@ -30,11 +30,12 @@ def implementer_refusal(row):
     """Why the implementer cannot resume work from a state that is neither blocked nor active."""
     status = row['status']
     if status == 'in_review':
-        advice = ('it is waiting on the reviewer; keep working only if findings come back, '
-                  'or call blocked(reason) if you cannot proceed')
+        advice = ('wait for the reviewer\'s verdict; call nudge_reviewer if it stalls, '
+                  'request_review with a newer SHA to update the review, or @mention the root '
+                  'captain on this task line')
     elif status in ('approved', 'done'):
         advice = ('there is nothing left to resume; wait for the root captain to reopen it '
-                  'with a new goal')
+                  'with a new goal, or @mention the root captain on this task line')
     else:
-        advice = 'no resume applies; call blocked(reason) if you cannot proceed'
+        advice = 'no resume applies; @mention the root captain on this task line if you need help'
     return HTTPException(409, f'resume_work cannot apply: this task is {status}; {advice}')
