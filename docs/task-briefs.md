@@ -33,10 +33,10 @@ captain wrote, not a paraphrase of them.
 
 ## Choosing task start commits
 
-Use `base="default"` to fetch each repository's default branch from `origin`.
+Use `base='default'` to fetch each repository's default branch from `origin`.
 The server uses `origin/HEAD` when present and queries the remote otherwise.
 A missing or unfetchable default fails creation with HTTP 409. The older
-`base="upstream"` mode can use the current branch's upstream when
+`base='upstream'` mode can use the current branch's upstream when
 `origin/HEAD` is missing. Child lines support both modes too.
 
 For a mixed workspace, pass a map such as

@@ -35,7 +35,9 @@ class CheckoutHealthTest(unittest.TestCase):
         _git("clone", "-q", origin, self.other, cwd=self.directory.name)
 
     def test_a_current_clean_checkout_reads_as_such(self):
-        health = checkout_health.inspect(self.work)
+        with patch.object(checkout_health, "_git", wraps=checkout_health._git) as run:
+            health = checkout_health.inspect(self.work)
+        self.assertEqual([call.args[1] for call in run.call_args_list], ["status", "fetch", "rev-list"])
         self.assertEqual((health.ahead, health.behind, health.modified, health.untracked),
                          (0, 0, 0, 0))
         self.assertTrue(health.fetched)
@@ -69,13 +71,44 @@ class CheckoutHealthTest(unittest.TestCase):
         self.assertEqual(health.behind, 0)  # not visible until fetched
         self.assertIn("(upstream not refreshed)", checkout_health.describe(health))
 
+    def test_cached_divergence_and_file_counts_take_one_status_call(self):
+        _commit(self.other, "upstream moved")
+        _git("push", "-q", cwd=self.other)
+        _git("fetch", "-q", cwd=self.work)
+        with open(os.path.join(self.work, "notes"), "w") as fh:
+            fh.write("tracked\n")
+        _git("add", "notes", cwd=self.work)
+        _commit(self.work, "local only")
+        _git("mv", "notes", "new name", cwd=self.work)
+        with open(os.path.join(self.work, "new\nfile"), "w") as fh:
+            fh.write("untracked\n")
+        with patch.object(checkout_health, "_git", wraps=checkout_health._git) as run:
+            health = checkout_health.inspect(self.work, fetch=False)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[1], "status")
+        self.assertEqual((health.branch, health.upstream), ("main", "origin/main"))
+        self.assertEqual((health.ahead, health.behind), (1, 1))
+        self.assertEqual((health.modified, health.untracked), (1, 1))
+
+    def test_untracked_branch_and_detached_head_need_only_status(self):
+        _git("branch", "--unset-upstream", cwd=self.work)
+        sha = _git("rev-parse", "HEAD", cwd=self.work).stdout[:7]
+        for branch in ("main", "HEAD"):
+            if branch == "HEAD":
+                _git("checkout", "-q", "--detach", cwd=self.work)
+            with patch.object(checkout_health, "_git", wraps=checkout_health._git) as run:
+                health = checkout_health.inspect(self.work)
+            run.assert_called_once()
+            self.assertEqual((health.sha, health.branch, health.upstream), (sha, branch, None))
+            self.assertEqual((health.ahead, health.behind, health.fetched), (0, 0, False))
+
     def test_slow_ahead_count_does_not_hide_a_known_behind_count(self):
         _commit(self.other, "upstream moved")
         _git("push", "-q", cwd=self.other)
         original = checkout_health._git
 
         def slow_ahead(repo, *args, **kwargs):
-            if args[-1] == "@{upstream}..HEAD":
+            if args[-1] in ("HEAD...@{upstream}", "@{upstream}..HEAD"):
                 raise subprocess.TimeoutExpired("git rev-list", 5)
             return original(repo, *args, **kwargs)
 
@@ -84,8 +117,9 @@ class CheckoutHealthTest(unittest.TestCase):
         self.assertIsNone(health.ahead)
         self.assertEqual(health.behind, 1)
         self.assertIn("1 commit behind", checkout_health.describe(health))
-        with patch.object(checkout_health, "_count", return_value=None):
-            self.assertIn("unavailable", checkout_health.describe(checkout_health.inspect(self.work)))
+        with patch.object(checkout_health, "_divergence", return_value=(None, None)):
+            self.assertIn("unavailable", checkout_health.describe(checkout_health.inspect(self.other)))
+            self.assertEqual(checkout_health.inspect(self.work).behind, 1)
 
     def test_a_dirty_but_current_checkout_warns_without_blocking(self):
         with open(os.path.join(self.work, "notes.md"), "w") as fh:
@@ -103,6 +137,7 @@ class CheckoutHealthTest(unittest.TestCase):
         lone = os.path.join(self.directory.name, "lone")
         os.makedirs(lone)
         _git("init", "-q", "-b", "main", cwd=lone)
+        self.assertIsNone(checkout_health.inspect(lone))
         _commit(lone, "root")
         text = checkout_health.describe(checkout_health.inspect(lone))
         self.assertIn("tracking no upstream; working tree clean", text)
