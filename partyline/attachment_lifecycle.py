@@ -1,5 +1,7 @@
 """Stopped-roster persistence: fresh identities and irreversible record removal."""
 
+import asyncio
+from contextlib import asynccontextmanager
 import json
 import time
 import uuid
@@ -47,6 +49,23 @@ class ReplaceRequest(BaseModel):
 
 def require_stopped(db, att_id):
     return _require_stopped(db.get_attachment(att_id))
+
+
+@asynccontextmanager
+async def detach_lock(runtime, att_id: str, timeout: float, *, already_held: bool):
+    """Rotation owns the lifecycle lock across both detach and startup."""
+    if already_held:
+        yield
+        return
+    lock = runtime.resume_locks.setdefault(att_id, asyncio.Lock())
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=timeout)
+    except TimeoutError as exc:
+        raise HTTPException(409, "attachment lifecycle is busy; retry detach") from exc
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 async def expire_unowned_attachment(

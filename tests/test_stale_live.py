@@ -248,6 +248,58 @@ class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.get_attachment("emit")["status"], "exited")
         await resume_adapter("emit", None, **self.arguments())  # restartable, not "already live"
 
+    async def start_with_lost_claim(self, during_start):
+        self.db.set_attachment_status("emit", "starting", "old-owner")
+        att = self.db.get_attachment("emit")
+        adapter = FakeAdapter(att=att)
+
+        async def invalidate():
+            self.db._exec("UPDATE attachments SET runtime_owner=NULL, status='exited' WHERE id='emit'")
+
+        async def prepare(runtime, attachment):
+            self.assertTrue(runtime.resume_locks["emit"].locked())
+            if not during_start:
+                await invalidate()
+
+        adapter.start = AsyncMock(side_effect=invalidate)
+        with patch("partyline.screen_workflow_skills.prepare_attachment", prepare), \
+             self.assertRaises(HTTPException) as conflict:
+            await start_attachment(att, runtime=self.runtime, presence=Presence(),
+                                   make_adapter=lambda *args, **kwargs: adapter, hook_url=lambda *_: "hook")
+        self.assertEqual(conflict.exception.status_code, 409)
+        self.assertNotIn("emit", self.runtime.live)
+        self.assertNotIn("emit", self.runtime.first_hello_pending)
+        self.assertFalse(self.runtime.resume_locks["emit"].locked())
+        return adapter
+
+    async def test_lost_reservation_before_spawn_never_starts_a_process(self):
+        adapter = await self.start_with_lost_claim(during_start=False)
+        adapter.start.assert_not_awaited()
+
+    async def test_lost_reservation_inside_start_stops_the_process(self):
+        adapter = await self.start_with_lost_claim(during_start=True)
+        adapter.start.assert_awaited_once()
+        self.assertTrue(adapter.stopped)
+
+    async def test_adapter_displaced_during_start_is_stopped_without_losing_its_replacement(self):
+        self.db.set_attachment_status("emit", "starting", "old-owner")
+        att = self.db.get_attachment("emit")
+        adapter = FakeAdapter(att=att)
+        replacement = Leftover("new-owner")
+
+        async def replace():
+            self.runtime.live["emit"] = replacement
+            self.db._exec("UPDATE attachments SET runtime_owner='new-owner' WHERE id='emit'")
+
+        adapter.start = replace
+        with self.assertRaises(HTTPException) as conflict:
+            await start_attachment(att, runtime=self.runtime, presence=Presence(),
+                                   make_adapter=lambda *args, **kwargs: adapter, hook_url=lambda *_: "hook")
+        self.assertEqual(conflict.exception.status_code, 409)
+        self.assertTrue(adapter.stopped)
+        self.assertIs(self.runtime.live["emit"], replacement)
+        self.assertEqual(replacement.stopped, 0)
+
     async def test_a_process_that_exits_during_first_start_is_not_left_in_live(self):
         self.adapter_class = Exiting
         self.db.set_attachment_status("emit", "starting", "old-owner")

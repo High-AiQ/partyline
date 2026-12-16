@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Request
 from .adapters.process_shutdown import process_group_alive
 from .contracts import MessageEvent, MessageResponse
 from .auth_guard import request_principal
-from .attachment_lifecycle import expire_unowned_attachment
+from .attachment_lifecycle import detach_lock, expire_unowned_attachment
 from .docker_workloads import announce_survivors
 from .line_process_selection import live_attachments, mid_turn_blocker as mid_turn_blocker
 from .memory_requests import expire_memory_requests
@@ -19,9 +19,8 @@ from .resource_leases import release_attachment_leases
 from .attachment_tmp import reap_tmp_dir
 from .attachment_stop_audit import actor, direct_stop
 from .self_detach import asked_self_detach as asked_self_detach, own
-from .stale_live import adapter_for_detach
+from .stale_live import LIVE, adapter_for_detach
 
-LIVE = ("starting", "running")
 DETACH_STOP_TIMEOUT = 2.5
 DETACH_LOCK_TIMEOUT = 0.5
 DETACH_DB_TIMEOUT = 0.5
@@ -72,31 +71,36 @@ async def _stop_confirmed(adapter, stop_error) -> bool:
 async def detach_attachment(runtime, att_id: str, *, survivors: bool = True, hint: bool = False,
                             expire: bool = True, self_detach: bool = False,
                             source: str | None = None, caller: str | None = None,
-                            notice: str | None = None) -> dict:
+                            notice: str | None = None, _lock_held: bool = False) -> dict:
     """Run the one-jack detach transaction used by both REST commands."""
     if source is None:
         frame = sys._getframe(1)
         source = f"{frame.f_globals.get('__name__', '?')}.{frame.f_code.co_name}"
     logger.info("attachment detach requested attachment=%s source=%s caller=%s self_detach=%s",
                 att_id, source, actor(caller), self_detach)
-    lock = runtime.resume_locks.setdefault(att_id, asyncio.Lock())
-    try:
-        await asyncio.wait_for(lock.acquire(), timeout=DETACH_LOCK_TIMEOUT)
-    except TimeoutError as exc:
-        raise HTTPException(409, "attachment lifecycle is busy; retry detach") from exc
-    try:
+    async with detach_lock(runtime, att_id, DETACH_LOCK_TIMEOUT, already_held=_lock_held):
         att = runtime.db.get_attachment(att_id)
         if not att:
             raise HTTPException(404)
         adapter = await adapter_for_detach(runtime, att, source)
         if adapter is None and att["status"] in LIVE:
-            # A stop that popped its adapter may not have written the row yet.
+            initial_owner = att["runtime_owner"]
+
             def settled():
                 row = runtime.db.get_attachment(att_id)
-                return row is None or row["status"] not in LIVE
-            if await _await_confirmation(settled, runtime.db):
-                att = runtime.db.get_attachment(att_id) or att
-                adapter = runtime.live.get(att_id)
+                return (row is None or row["status"] not in LIVE
+                        or row["runtime_owner"] != initial_owner or runtime.live.get(att_id) is not None)
+
+            await _await_confirmation(settled, runtime.db)
+            att = runtime.db.get_attachment(att_id)
+            if att is None:
+                return {"ok": True}
+            adapter = await adapter_for_detach(runtime, att, source)
+            # A concurrent stop leaves this request to post the notice and release leases.
+            if adapter is None and att["runtime_owner"] != initial_owner:
+                if att["status"] not in LIVE:
+                    return {"ok": True}
+                raise HTTPException(409, "attachment ownership changed; refresh and retry")
         runtime_owner = adapter.att.get("runtime_owner") if adapter else att.get("runtime_owner")
         if adapter is None and att["status"] in LIVE:
             body = (
@@ -177,9 +181,7 @@ async def detach_attachment(runtime, att_id: str, *, survivors: bool = True, hin
             )
         logger.info("attachment detach committed attachment=%s source=%s caller=%s",
                     att_id, source, actor(caller))
-        await _bounded_broadcast(runtime.broadcast(
-            att["conv_id"], MessageEvent(message=MessageResponse.model_validate(message))
-        ))
+        await _broadcast_message(runtime, att["conv_id"], message)
         release_attachment_leases(runtime.db, att_id)
         await expire_memory_requests(runtime, att_id) if expire else None
         from .storage_cleanup import automatic
@@ -190,8 +192,6 @@ async def detach_attachment(runtime, att_id: str, *, survivors: bool = True, hin
         if survivors:
             await announce_survivors(runtime, att["conv_id"])
         return {"ok": True}
-    finally:
-        lock.release()
 
 
 async def close_attachment(runtime, att_id: str, *, self_detach: bool = False,
@@ -236,13 +236,7 @@ async def _report_stop_failure(
         await _bounded_broadcast(runtime.broadcast_attachment(att["conv_id"], att["id"]))
     elif runtime.live.get(att["id"]) is adapter:
         runtime.live.pop(att["id"], None)
-    await _post_detach_failure(
-        runtime, att,
-        f"@{att['name']} detach failed: {detail}",
-    )
-
-
-async def _post_detach_failure(runtime, att: dict, body: str) -> None:
+    body = f"@{att['name']} detach failed: {detail}"
     notice = runtime.db.add_message(att["conv_id"], "system", "system", body)
     await _broadcast_message(runtime, att["conv_id"], notice)
 
