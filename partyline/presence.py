@@ -60,23 +60,18 @@ class Presence:
     def register(self, att_id: str, completion: str) -> None:
         """Record how this attachment's harness reports the end of a turn."""
         self.completions[att_id] = completion
-
     def completion(self, att_id: str) -> str:
         return self.completions.get(att_id, NONE)
-
     def is_working(self, att_id: str) -> bool:
         return att_id in self.turns
-
     def phase(self, att_id: str) -> str:
         turn = self.turns.get(att_id)
         return turn.phase if turn else IDLE
-
     def working_ids(self, conv_id: str) -> list[str]:
         """Which attachments are mid-turn *on this line*."""
         return sorted(
             att_id for att_id, turn in self.turns.items() if turn.conv_id == conv_id
         )
-
     def snapshot(self, conv_id: str) -> list[dict]:
         """Every attachment's presence on this line, open turns and finished."""
         return [
@@ -94,7 +89,6 @@ class Presence:
             for att_id, line in sorted(self.lines.items())
             if line == conv_id
         ]
-
     async def _announce(self, conv_id: str, att_id: str, phase: str) -> None:
         revision = self.revisions.get(att_id, 0) + 1
         self.revisions[att_id] = revision
@@ -115,10 +109,8 @@ class Presence:
                 activity_label=self.activity.get(att_id, (0, ""))[1],
             ),
         )
-
     def _current(self, att_id: str, owner: str | None, turn: int | None) -> Turn | None:
         """The open turn a receipt may act on, if it may act at all.
-
         A receipt naming a turn or an owner must name *this* one, which closes
         the two ways a stale signal could clear a live badge: a hook fired by
         a previous server generation, and a completion for a superseded turn.
@@ -131,7 +123,6 @@ class Presence:
         if owner is not None and open_turn.owner is not None and owner != open_turn.owner:
             return None
         return open_turn
-
     async def started(self, conv_id: str, att_id: str, owner: str | None = None) -> None:
         """A wake reached the terminal: arm the badge (the CLI has not read it
         yet). A second wake mid-turn is not a new turn."""
@@ -147,7 +138,6 @@ class Presence:
             conv_id=conv_id, since=time.time(), turn=self.counts[att_id], phase=WORKING, owner=owner
         )
         await self._announce(conv_id, att_id, WORKING)
-
     async def began(
         self, conv_id: str, att_id: str, owner: str | None = None, turn: int | None = None
     ) -> None:
@@ -161,8 +151,12 @@ class Presence:
             return
         open_turn.open = 1
         open_turn.since = time.time()
-        if open_turn.phase != WORKING:
-            open_turn.phase = WORKING
+        had_activity = self.activity.get(att_id, (0, "")) != (0, "")
+        self.activity[att_id] = (0, "")
+        self.activity_throttle.forget(att_id)
+        changed = open_turn.phase != WORKING or had_activity
+        open_turn.phase = WORKING
+        if changed:
             await self._announce(conv_id, att_id, WORKING)
 
     async def ended(
@@ -275,13 +269,19 @@ class Presence:
             if sender_type == "agent" and db is not None and is_api_echo(db, att_id, conv_id, body):
                 return  # already posted through the API; the tail's twin is not a second event
             await post(sender, sender_type, body)
-            if sender_type == "agent" and body.strip() and self.activity.get(att_id, (0, "")) != (0, ""):
+            reset_activity = (
+                sender_type == "agent" and body.strip()
+                and self.activity.get(att_id, (0, "")) != (0, "")
+            )
+            if reset_activity:
                 self.activity[att_id] = (0, "")
-                if self.is_working(att_id):
-                    await self._announce(conv_id, att_id, self.phase(att_id))
+                self.activity_throttle.forget(att_id)
             if sender_type == "agent":
                 self.returns.note_spoke(att_id, body)
+                phase_before = self.phase(att_id)
                 await self.spoke(conv_id, att_id)
+                if reset_activity and self.is_working(att_id) and phase_before == SPEAKING:
+                    await self._announce(conv_id, att_id, SPEAKING)
 
         return posted
 

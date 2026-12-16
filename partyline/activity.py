@@ -6,7 +6,9 @@ import time
 
 def safe_activity_label(value: object) -> str:
     """Keep only a short action name; transcript arguments never reach the wire."""
-    text = str(value or "").lower()
+    if not isinstance(value, str):
+        return ""
+    text = value.lower().strip().split(maxsplit=1)[0] if value.strip() else ""
     return re.sub(r"[^a-z0-9_\- ]", "", text)[:32].strip()
 
 

@@ -9,7 +9,17 @@ import {
 } from "./presence-sync";
 
 function state(id: string, phase: PresenceState["phase"], revision: number): PresenceState {
-  return { id, phase, completion: "receipt", since: 1, turn: 1, revision, held: 0, activity_steps: 0, activity_label: "" };
+  return {
+    id,
+    phase,
+    completion: "receipt",
+    since: 1,
+    turn: 1,
+    revision,
+    held: 0,
+    activity_steps: 0,
+    activity_label: "",
+  };
 }
 
 function event(attachment_id: string, phase: WorkingEvent["phase"], revision: number): WorkingEvent {
@@ -52,6 +62,18 @@ describe("presence snapshot reconciliation", () => {
         [event("a", "working", 5), event("b", "speaking", 3)],
       ),
     ).toEqual([event("b", "speaking", 3)]);
+  });
+
+  it("hydrates activity from a presence snapshot into the wire event", () => {
+    const activity = { ...state("att", "working", 3), activity_steps: 14, activity_label: "bash" };
+    const calls: WorkingEvent[] = [];
+    const sink: PresenceSink = {
+      clear: () => undefined,
+      replaceLegacy: () => undefined,
+      apply: (value) => calls.push(value),
+    };
+    replacePresenceSnapshot(sink, [activity], []);
+    expect(calls[0]).toMatchObject({ activity_steps: 14, activity_label: "bash" });
   });
 
   it("applies a structured snapshot, including its idle tombstone", () => {

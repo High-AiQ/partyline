@@ -65,6 +65,49 @@ describe("JackCard working receipt", () => {
   });
 });
 
+describe("JackCard transcript activity", () => {
+  it("shows activity during work and clears it on reset or idle", async () => {
+    const card = mount(JackCard, {
+      target: document.body,
+      props: { attachment, resumable: false, overridesBundled: false, onmention: vi.fn() },
+    });
+    try {
+      presence.apply({
+        type: "working",
+        attachment_id: attachment.id,
+        working: true,
+        phase: "working",
+        activity_steps: 14,
+        activity_label: "bash",
+      });
+      await tick();
+      expect(document.body.textContent).toContain("14 steps · bash");
+      presence.apply({
+        type: "working",
+        attachment_id: attachment.id,
+        working: true,
+        phase: "speaking",
+        activity_steps: 0,
+        activity_label: "",
+      });
+      await tick();
+      expect(document.body.textContent).not.toContain("14 steps · bash");
+      presence.apply({
+        type: "working",
+        attachment_id: attachment.id,
+        working: false,
+        phase: "idle",
+        activity_steps: 0,
+        activity_label: "",
+      });
+      await tick();
+      expect(document.body.textContent).not.toContain("steps ·");
+    } finally {
+      await unmount(card);
+    }
+  });
+});
+
 describe("JackCard badge treatments", () => {
   function mountCard(overrides: Partial<Attachment> = {}) {
     return mount(JackCard, {

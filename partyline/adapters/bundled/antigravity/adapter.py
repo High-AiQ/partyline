@@ -281,13 +281,13 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
                     await receipt(self.att, ENDED)
                 elif status == "DONE":
                     calls = record.get("tool_calls") or []
+                    self.provider_failed = False
+                    if isinstance(content, str) and content.strip():
+                        await self.post(self.att["name"], "agent", content)
                     note = self.att.get("on_activity")
                     if calls and note:
                         call = calls[-1]
                         await note(call.get("name", "") if isinstance(call, dict) else "")
-                    self.provider_failed = False
-                    if isinstance(content, str) and content.strip():
-                        await self.post(self.att["name"], "agent", content)
                     if not record.get("tool_calls") and not self._background_tasks:
                         self._turn_open = False
                         self._schedule_settle()

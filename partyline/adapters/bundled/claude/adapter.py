@@ -264,6 +264,11 @@ class PartylineAdapter(TurnUsage, ClaudeWatch, ClaudeSession, BaseAdapter):
                 return
             if not self._fresh(obj.get("timestamp")):
                 return
+            uid = obj.get("uuid")
+            if uid and uid in seen:
+                return
+            if uid:
+                seen.add(uid)
             content = (obj.get("message") or {}).get("content") or []
             note = self.att.get("on_activity")
             if note:
@@ -272,11 +277,6 @@ class PartylineAdapter(TurnUsage, ClaudeWatch, ClaudeSession, BaseAdapter):
                         await note(block.get("name") if block.get("type") == "tool_use" else "thinking")
             if any(isinstance(block, dict) and block.get("type") == "tool_use" for block in content):
                 return
-            uid = obj.get("uuid")
-            if uid and uid in seen:
-                return
-            if uid:
-                seen.add(uid)
             texts = [block.get("text", "") for block in content
                      if isinstance(block, dict) and block.get("type") == "text"]
             body = "\n\n".join(text for text in texts if text.strip())
