@@ -50,7 +50,8 @@
       : entry.activity_label}
     <span
       class="ml-1 max-w-28 truncate text-[9px] font-normal tracking-normal text-cream-faint"
-      title={`${String(entry.activity_steps)} tool/thinking steps since last chat message`}>{activity}</span
+      use:tooltip={{ label: `${String(entry.activity_steps)} tool/thinking steps since last chat message` }}
+      >{activity}</span
     >
   {/if}
 {/if}
