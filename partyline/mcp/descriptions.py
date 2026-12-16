@@ -33,7 +33,7 @@ SHORT = {
     "blocked": "Tell the root captain you are blocked, with the reason.",
     "env_gap": "Report a review test environment gap to the root captain.",
     "waiting": "Tell the server a long command is running, so you are not called stalled.",
-    "resume_work": "Say you resumed work after being blocked, with a note.",
+    "resume_work": "Say you are working again: clears a block (with a note) or an idle or stalled state.",
     "deliver": "END express/suite: report what and where; suite names branch/SHA and per-suite results.",
 }
 

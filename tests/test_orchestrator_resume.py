@@ -3,8 +3,6 @@
 import time
 from unittest.mock import AsyncMock, Mock, patch
 
-from fastapi import HTTPException
-
 from partyline.auth_guard import Principal
 from partyline.hook_routes import handle_hook
 from partyline.mcp.tools_tasks import call, tool_list
@@ -45,9 +43,10 @@ class ResumeTest(TaskFixture):
         root = [m for m in self.db.message_page('root', limit=100)[0] if 'needs attention' in m['body']]
         self.assertEqual(len(root), 1)
         self.assertIn('unblocked: API is back', get(self.db, blocked_report)['body'])
-        with self.assertRaises(HTTPException) as caught:
-            await resume_work(self.runtime, self.worker, self.conv_id, ResumeIn(note='again'))
-        self.assertEqual(caught.exception.status_code, 409)
+        # A second call is an idempotent no-op: no duplicate `unblocked:` notice.
+        await resume_work(self.runtime, self.worker, self.conv_id, ResumeIn(note='again'))
+        self.assertNotIn('unblocked: again', get(self.db, blocked_report)['body'])
+        self.assertEqual(self.row()['status'], 'implementing')
         returns = self.runtime.returns = ReturnPath(self.runtime)
         returns.grace = 0
         with patch('partyline.return_path.wait_until_quiet', AsyncMock(return_value=True)):
@@ -61,11 +60,11 @@ class ResumeTest(TaskFixture):
         await resume_work(self.runtime, self.worker, self.conv_id, ResumeIn())
         self.assertEqual(len(self.db.message_page('root', limit=100)[0]), before)
 
-    async def test_http_resume_is_implementer_or_root_and_needs_blocked(self):
+    async def test_http_resume_is_implementer_or_root(self):
         await self.create()
         url = f'/api/conversations/{self.conv_id}/task/resume'
         self.actor = self.worker
-        self.assertEqual(self.client.post(url, json={}).status_code, 409)
+        self.assertEqual(self.client.post(url, json={}).status_code, 200)
         await blocked(self.runtime, self.worker, self.conv_id, BlockedIn(reason='dependency'))
         stranger = Principal(kind='machine', name='r', conv_id=self.conv_id, attachment_id='r')
         for actor in (stranger, Principal(kind='machine', name='other', conv_id='root', attachment_id='o')):
@@ -90,7 +89,7 @@ class ResumeTest(TaskFixture):
                 response = self.client.post(url, json={'note': 'report progress'})
                 self.assertEqual(response.status_code, 409)
                 self.assertIn('message_task(conv_id, text)', response.json()['detail'])
-                self.assertIn('idle or stalled', response.json()['detail'])
+                self.assertIn('this task is idle', response.json()['detail'])
         response = self.client.post(f'/api/conversations/{self.conv_id}/task/message',
                                     json={'text': 'report progress'})
         self.assertEqual(response.status_code, 200, response.text)

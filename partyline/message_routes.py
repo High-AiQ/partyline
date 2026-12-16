@@ -13,6 +13,7 @@ from .machine_scope import deny_unless, is_human, sibling_messaging
 from .message_contracts import AroundMessageResponse, MessagePageResponse
 from .message_queries import select_message_by_id
 from .message_routing import post_identified
+from .parent_post_refusal import deny_parent_post
 from .reaction_store import attach
 
 
@@ -121,6 +122,7 @@ def message_router(runtime, media) -> APIRouter:
         # stamp below marks it with its own line, so the transcript reads
         # "via «its line»" — attribution for free (5.11).
         if not sibling_messaging(runtime.db, principal, conv_id):
+            deny_parent_post(runtime.db, principal, conv_id)
             deny_unless(runtime.db, principal, conv_id, capability)
         if is_human(principal) and not any(
             attachment["status"] in ("starting", "running")
