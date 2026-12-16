@@ -20,7 +20,6 @@ import { ResourceSnapshotSchema } from "./resource-contracts";
 import { ScreenShareSchema } from "./screen-contracts";
 import { ChromeApprovalEventSchema } from "./chrome-approval-event";
 import { IndicatorSchema, ScreenDeviceSchema } from "./screen-device-contracts";
-
 export const HelloEventSchema = z.object({
   type: z.literal("hello"),
   conversation_id: z.string(),
@@ -38,7 +37,6 @@ export const HelloEventSchema = z.object({
   instance_name: z.string().nullable().default(null),
 });
 export type HelloEvent = z.infer<typeof HelloEventSchema>;
-
 /** A deliberately lax hello used only to decide whether an old tab reloads. */
 export const LegacyHelloSchema = z.object({
   type: z.literal("hello"),
@@ -105,6 +103,8 @@ export const WorkingEventSchema = z.object({
   turn: z.number().int().nonnegative().optional(),
   revision: z.number().int().nonnegative().optional(),
   held: z.number().int().nonnegative().optional(),
+  activity_steps: z.number().int().nonnegative().optional(),
+  activity_label: z.string().optional(),
 });
 export type WorkingEvent = z.infer<typeof WorkingEventSchema>;
 

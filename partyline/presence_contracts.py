@@ -37,6 +37,8 @@ class PresenceState(BaseModel):
     turn: int
     revision: int
     held: int = 0
+    activity_steps: int = 0
+    activity_label: str = ""
 
 
 class WorkingEvent(BaseModel):
@@ -59,3 +61,5 @@ class WorkingEvent(BaseModel):
     turn: int = 0
     revision: int = 0
     held: int = 0
+    activity_steps: int = 0
+    activity_label: str = ""

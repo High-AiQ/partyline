@@ -13,6 +13,8 @@ function event(overrides: Partial<WorkingEvent> = {}): WorkingEvent {
     turn: 1,
     revision: 1,
     held: 0,
+    activity_steps: 0,
+    activity_label: "",
     ...overrides,
   };
 }
@@ -26,6 +28,8 @@ function state(overrides: Partial<PresenceState> = {}): PresenceState {
     turn: 1,
     revision: 1,
     held: 0,
+    activity_steps: 0,
+    activity_label: "",
     ...overrides,
   };
 }

@@ -16,6 +16,8 @@ export interface PresenceEntry {
   legacy: boolean;
   /** Number of mention wakes queued mid-turn. */
   held: number;
+  activity_steps: number;
+  activity_label: string;
 }
 
 const LEGACY_ENTRY: Omit<PresenceEntry, "phase"> = {
@@ -25,6 +27,8 @@ const LEGACY_ENTRY: Omit<PresenceEntry, "phase"> = {
   revision: 0,
   legacy: true,
   held: 0,
+  activity_steps: 0,
+  activity_label: "",
 };
 
 function entryFromEvent(event: WorkingEvent): PresenceEntry {
@@ -42,6 +46,8 @@ function entryFromEvent(event: WorkingEvent): PresenceEntry {
     revision: event.revision ?? 0,
     legacy,
     held: event.held ?? 0,
+    activity_steps: event.activity_steps ?? 0,
+    activity_label: event.activity_label ?? "",
   };
 }
 

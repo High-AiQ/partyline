@@ -44,6 +44,15 @@
         : "h-[5px] w-[5px] rounded-full bg-current shadow-[0_0_7px_currentColor]"}
     ></span>{badge.label}</span
   >
+  {#if entry && entry.phase !== "idle" && (entry.activity_steps > 0 || entry.activity_label)}
+    {@const activity = entry.activity_steps
+      ? `${String(entry.activity_steps)} ${entry.activity_steps === 1 ? "step" : "steps"}${entry.activity_label ? ` · ${entry.activity_label}` : ""}`
+      : entry.activity_label}
+    <span
+      class="ml-1 max-w-28 truncate text-[9px] font-normal tracking-normal text-cream-faint"
+      title={`${String(entry.activity_steps)} tool/thinking steps since last chat message`}>{activity}</span
+    >
+  {/if}
 {/if}
 
 <style>
