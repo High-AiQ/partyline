@@ -99,8 +99,10 @@ class SessionStore:
         data = self._decode(raw)
         timing = data.get("time")
         content = data.get("content")
-        completed = isinstance(timing, dict) and timing.get("completed") is not None
-        if kind != "assistant" or not completed or not (content is None or isinstance(content, list)):
+        settled = isinstance(timing, dict) and (
+            timing.get("streamed") is not None or timing.get("completed") is not None
+        )
+        if kind != "assistant" or not settled or not (content is None or isinstance(content, list)):
             return row
         content = content or []
         parts = db.execute(
