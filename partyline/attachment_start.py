@@ -1,6 +1,7 @@
 """Start an already-reserved attachment through the regular PTY seam."""
 
 import asyncio
+from contextlib import nullcontext
 import logging
 
 from fastapi import HTTPException
@@ -11,6 +12,7 @@ from .attachment_view import attach_memory_usage, attachment_response
 from .fence import FenceUnavailable
 from .process_memory import MemoryScopeUnavailable
 from .resume_backlog import addressed_backlog
+from .stale_live import row_still_live
 
 logger = logging.getLogger(__name__)
 
@@ -22,7 +24,8 @@ def prepare_attachment(att, runtime, hook_url, checkpoint):
 async def rollback_start(runtime, att):
     """Never erase a reservation until its possible process has stopped."""
     ident = att["id"]
-    if adapter := runtime.live.get(ident):
+    adapter = runtime.live.get(ident)
+    if adapter is not None and adapter.att.get("runtime_owner") == att["runtime_owner"]:
         try:
             from .attachment_stop_audit import direct_stop
             direct_stop(ident, "attachment.start_rollback")
@@ -31,13 +34,14 @@ async def rollback_start(runtime, att):
             # Keep the card and adapter reachable for an explicit detach retry.
             await runtime.broadcast_attachment(att["conv_id"], ident)
             raise
-        runtime.live.pop(ident, None)
+        if runtime.live.get(ident) is adapter:
+            runtime.live.pop(ident, None)
     await runtime.db.set_attachment_status_async(ident, "exited", att["runtime_owner"])
 
 
 async def start_attachment(att, *, runtime, presence, make_adapter, hook_url,
                            checkpoint="", fresh=False, staffing_role=None, principal=None,
-                           staffing_preset=None, announce=True, rotation=False):
+                           staffing_preset=None, announce=True, rotation=False, _lock_held: bool = False):
     if staffing_role and not rotation and (principal is None or principal.kind != 'user'):
         from .preset_roles import require_attachment_role, require_named_role
         try:
@@ -48,7 +52,46 @@ async def start_attachment(att, *, runtime, presence, make_adapter, hook_url,
         except HTTPException:
             await rollback_start(runtime, att)
             raise
+    lock = runtime.resume_locks.setdefault(att["id"], asyncio.Lock())
+    async with nullcontext() if _lock_held else lock:
+        early_exit = await _start_locked(att, runtime, presence, make_adapter, hook_url, checkpoint)
+    if early_exit is not None or _lock_held:
+        # The caller holding the lock finishes startup after releasing it.
+        return early_exit
+    return await finish_start(runtime, att, fresh=fresh, announce=announce)
+
+
+async def finish_start(runtime, att, *, fresh, announce):
+    """A startup dialog can delay the first paste indefinitely. Keep detach available."""
+    ident = att["id"]
+    adapter = runtime.live.get(ident)
+    try:
+        if announce:
+            await announce_attachment(runtime, att, fresh=fresh)
+        if adapter is not None and runtime.live.get(ident) is adapter:
+            await deliver_since_attach(runtime, ident)
+        return attach_memory_usage(
+            await attachment_response(runtime.db.get_attachment(ident)),
+            runtime.memory_usage.get(ident),
+        )
+    except (Exception, asyncio.CancelledError) as exc:
+        async with runtime.resume_locks[ident]:
+            if adapter is not None and runtime.live.get(ident) is adapter:
+                await rollback_start(runtime, att)
+        if isinstance(exc, asyncio.CancelledError):
+            raise
+        logger.exception("finishing start of %s failed", ident)
+        raise HTTPException(500, f"failed to spawn: {exc}") from exc
+
+
+class _LostStart(Exception):
+    """The reservation expired or the adapter exited before startup finished."""
+
+
+async def _start_locked(att, runtime, presence, make_adapter, hook_url, checkpoint):
     ident, conv_id, owner = att["id"], att["conv_id"], att["runtime_owner"]
+    if not row_still_live(runtime, ident, owner):
+        raise HTTPException(409, "attachment ownership changed before startup")
     try:
         # This path always launches a new CLI session; resumed sessions use attachment_resume.
         from .context_epoch import start_fresh_context
@@ -56,36 +99,48 @@ async def start_attachment(att, *, runtime, presence, make_adapter, hook_url,
         await asyncio.to_thread(prepare_attachment, att, runtime, hook_url, checkpoint)
         from .screen_workflow_skills import prepare_attachment as prepare_skills
         await prepare_skills(runtime, att)
+        status = presence.statusing(
+            conv_id, ident, runtime.status_callback(ident, conv_id, owner), att["name"])
+
+        async def on_status(value):
+            # Cleanup after an early exit must not turn that exit into a detach.
+            if row_still_live(runtime, ident, owner):
+                await status(value)
+
         adapter = make_adapter(
             att["adapter"], att,
             presence.posting(conv_id, ident, runtime.post_callback(ident, conv_id, owner)),
-            presence.statusing(
-                conv_id, ident, runtime.status_callback(ident, conv_id, owner), att["name"]),
+            on_status,
             on_cli_session=lambda session: runtime.db.set_cli_session(ident, session, owner),
         )
+        # Check before publishing the adapter so a stale start cannot replace a newer one.
+        if not row_still_live(runtime, ident, owner):
+            raise _LostStart
         # Own cleanup even if start fails after creating a PTY but before returning.
         runtime.live[ident] = adapter
         from .first_hello import mark_pending
 
         mark_pending(runtime, ident)
         await adapter.start()
-        if runtime.live.get(ident) is not adapter:  # it exited while starting: do not re-register it
+        if runtime.live.get(ident) is not adapter or not row_still_live(runtime, ident, owner):
+            from .attachment_stop_audit import direct_stop
             runtime.first_hello_pending.discard(ident)
-            return attach_memory_usage(
-                await attachment_response(runtime.db.get_attachment(ident)), None)
+            direct_stop(ident, "attachment.start_lost")
+            await adapter.stop()
+            raise _LostStart
         runtime.live[ident] = presence.watch(
             adapter, conv_id, ident, adapter_completion(att["adapter"]),
             *runtime.held_wake_hooks(conv_id, ident, att["name"]),
         )
         from .memory_events import lifecycle_changed
         lifecycle_changed(runtime)
-        if announce:  # a rotation says it once, when it stops the old process
-            await announce_attachment(runtime, att, fresh=fresh)
-        await deliver_since_attach(runtime, ident)
-        return attach_memory_usage(
-            await attachment_response(runtime.db.get_attachment(ident)),
-            runtime.memory_usage.get(ident),
-        )
+    except _LostStart:
+        if runtime.live.get(ident) is adapter:
+            runtime.live.pop(ident, None)
+        row = runtime.db.get_attachment(ident)
+        if row is None or row["runtime_owner"] != owner:
+            raise HTTPException(409, "attachment ownership changed during startup") from None
+        return attach_memory_usage(await attachment_response(row), None)
     except FenceUnavailable as exc:
         # Fail closed, loudly: no unconfined fallback exists on purpose.
         await rollback_start(runtime, att)

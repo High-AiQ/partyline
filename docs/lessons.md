@@ -1,5 +1,21 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-16 — Startup can register a process while detach awaits confirmation
+
+An empty adapter slot at the start of a detach said nothing about who owned it
+at the deadline. Expiring a running replacement revoked its machine access and
+silenced its replies. Hold the attachment lock from the old detach through
+registration of the new adapter. Release it before announcing or delivering
+queued messages so a startup dialog cannot block detach. Recheck ownership
+around spawn and resolve the adapter again after every confirmation wait.
+See `tests/test_compaction_rotation.py`, `tests/test_stale_live.py`
+and `tests/test_line_process_routes.py`.
+
+OpenCode 2.5.1 also records interruptions as typed errors without a name.
+Match exact interruption labels before reporting failures. Completed tool and
+reasoning steps can show progress without producing speech. Both cases have
+transcript fixtures in `tests/test_opencode_v2_adapter.py`.
+
 ## 2026-12-15 — Formatting a wake twice consumes its stateful riders
 
 Wake receipt tracking assumed a second digest format would reproduce the first.

@@ -17,7 +17,7 @@ from partyline.db import Db
 from partyline.hierarchy import set_lead, set_parent
 from partyline.hierarchy_routes import hierarchy_router
 from partyline.machine_scope import deny_unless_attachment
-from partyline.line_process_routes import close_attachment, register_line_process_routes
+from partyline.line_process_routes import close_attachment, detach_attachment, register_line_process_routes
 from partyline.runtime import ChatRuntime
 from partyline.mcp.client import ApiError
 from partyline.mcp.server import MCPServer
@@ -107,6 +107,64 @@ class CloseLineProcessesTest(unittest.TestCase):
         with patch.dict(os.environ, {"PARTYLINE_TMP_BASE": self.directory.name}):
             provision_connection(self.db.path, attachment)
         return adapter
+
+    def test_detach_stops_an_adapter_registered_even_at_the_confirmation_deadline(self):
+        for confirmed in (False, True):
+            ident = f"worker-{int(confirmed)}"
+            adapter = self.add_live(ident, ident)
+            del self.runtime.live[ident]
+
+            async def register(probe, db, ident=ident, adapter=adapter, confirmed=confirmed):
+                self.assertFalse(probe())
+                self.runtime.live[ident] = adapter
+                self.assertTrue(probe())
+                return confirmed
+
+            with self.subTest(confirmed=confirmed), \
+                 patch("partyline.line_process_routes._await_confirmation", register), \
+                 patch("partyline.line_process_routes.expire_unowned_attachment") as expire:
+                result = asyncio.run(detach_attachment(self.runtime, ident, survivors=False))
+                self.assertEqual(result, {"ok": True})
+                expire.assert_not_awaited()
+                self.assertTrue(adapter.stopped)
+                self.assertNotIn(ident, self.runtime.live)
+                self.assertEqual(self.db.get_attachment(ident)["status"], "detached")
+
+    def test_detach_accepts_an_exit_during_confirmation_without_expiring_it(self):
+        self.add_live("one", "worker")
+        del self.runtime.live["one"]
+
+        async def exit_during_wait(probe, db):
+            db.set_attachment_status("one", "exited", "owner-one")
+            return False
+
+        with patch("partyline.line_process_routes._await_confirmation", exit_during_wait), \
+             patch("partyline.line_process_routes.expire_unowned_attachment") as expire, \
+             patch("partyline.line_process_routes.release_attachment_leases") as release, \
+             patch("partyline.line_process_routes.expire_memory_requests") as memory:
+            self.assertEqual(asyncio.run(detach_attachment(self.runtime, "one")), {"ok": True})
+        expire.assert_not_awaited()
+        release.assert_called_once_with(self.db, "one")
+        memory.assert_awaited_once_with(self.runtime, "one")
+        self.assertEqual(self.db.get_attachment("one")["status"], "detached")
+        self.assertEqual(self.db.list_messages("line")[-1]["body"], "@worker detached")
+
+    def test_detach_does_not_expire_a_new_owner_without_a_local_adapter(self):
+        from fastapi import HTTPException
+        self.add_live("one", "worker")
+        del self.runtime.live["one"]
+
+        async def replace(probe, db):
+            self.assertFalse(probe())
+            db._exec("UPDATE attachments SET runtime_owner='replacement' WHERE id='one'")
+            self.assertTrue(probe())
+            return True
+
+        with patch("partyline.line_process_routes._await_confirmation", replace), \
+             self.assertRaises(HTTPException) as conflict:
+            asyncio.run(detach_attachment(self.runtime, "one"))
+        self.assertEqual(conflict.exception.status_code, 409)
+        self.assertEqual(self.db.get_attachment("one")["runtime_owner"], "replacement")
 
     def test_close_logs_the_initiator_before_the_process_is_stopped(self):
         self.add_live("one", "alpha")

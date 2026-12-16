@@ -220,8 +220,32 @@ def preflight(runtime, att: dict) -> tuple[str, str | None] | None:
 
 async def swap(runtime, presence, att: dict, armed: Armed, plan: tuple[str, str | None], how: str) -> None:
     """Stop the process and start a new CLI session on the same attachment row."""
-    from . import server
     from .attachment_broadcast import broadcast_captain
+    from .attachment_start import finish_start
+    from .stale_live import row_still_live
+
+    att_id = att["id"]
+    async with runtime.resume_locks.setdefault(att_id, asyncio.Lock()):
+        # A concurrent detach or resume may have won the lock.
+        current = runtime.db.get_attachment(att_id)
+        if (not current or current["runtime_owner"] != armed.owner
+                or current["status"] != "running" or att_id not in runtime.live):
+            return
+        fresh = await _swap_locked(runtime, presence, current, armed, plan, how)
+
+    if not row_still_live(runtime, att_id, fresh["runtime_owner"]):
+        return
+    await finish_start(runtime, fresh, fresh=True, announce=False)
+    # Backlog covered held wakes. Flush persisted skips only for this activation.
+    if (att_id in runtime.live and row_still_live(runtime, att_id, fresh["runtime_owner"])
+            and presence.queue.held_count(att_id)):
+        await presence.queue.flush(att_id)
+    if fresh.get("is_lead"):
+        await broadcast_captain(runtime, att["conv_id"])
+
+
+async def _swap_locked(runtime, presence, att, armed, plan, how):
+    from . import server
     from .line_process_routes import detach_attachment
     from .rebrief import render_rebrief
     from .resource_budget import cap_bytes, claim_resume, settings
@@ -232,7 +256,7 @@ async def swap(runtime, presence, att: dict, armed: Armed, plan: tuple[str, str 
     line = f"↻ @{att['name']} rotated to a fresh instance — {armed.reason}; {how}"
     try:
         await detach_attachment(runtime, att_id, survivors=False, expire=False,
-                                source="compaction_rotation.swap", notice=line)
+                                source="compaction_rotation.swap", notice=line, _lock_held=True)
     except BaseException:
         presence.queue.hold(att_id, [{"id": i} for i in held])  # still the old process's wakes
         raise
@@ -250,13 +274,9 @@ async def swap(runtime, presence, att: dict, armed: Armed, plan: tuple[str, str 
                                 reason=f"rotated after {armed.reason}")
     role, preset = plan
     await server._start_attachment(fresh, checkpoint=checkpoint, fresh=True, staffing_role=role,
-                                   staffing_preset=preset, announce=False, rotation=True)
-    # The start delivered what is newer than the cursor, which covers what was held in
-    # memory; ids the old instance persisted as skipped are delivered by this flush.
-    if presence.queue.held_count(att_id) and att_id in runtime.live:
-        await presence.queue.flush(att_id)
-    if fresh.get("is_lead"):
-        await broadcast_captain(runtime, att["conv_id"])
+                                   staffing_preset=preset, announce=False, rotation=True,
+                                   _lock_held=True)
+    return fresh
 
 
 async def failed(runtime, att: dict, detail: str) -> None:

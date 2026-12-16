@@ -13,7 +13,7 @@ from partyline.adapters.bundled.opencode.provider_log import safe_cause
 
 # Known names of a person stopping the turn: exact, so ConnectionAbortedError still alerts.
 _USER_ABORTS = frozenset(("messageabortederror", "aborterror", "abortederror",
-                          "aborted", "interrupted"))
+                          "aborted", "interrupted", "step interrupted"))
 
 
 def _is_abort(token: object) -> bool:
@@ -25,15 +25,14 @@ def error_cause(data: dict) -> str | None:
     error = data.get("error")
     if isinstance(error, dict):
         inner = error.get("data") if isinstance(error.get("data"), dict) else {}
-        name = error.get("name")
-        message = inner.get("message") or error.get("message") or name
-    else:
-        name, message = None, error
-    if not isinstance(message, str) or not message.strip():
+        labels = (error.get("name"), error.get("type"), inner.get("name"), inner.get("type"))
+        if any(_is_abort(label) for label in labels):
+            return None
+        candidates = (inner.get("message"), error.get("message"), *labels)
+        error = next((s for s in candidates if isinstance(s, str) and s.strip()), None)
+    if not isinstance(error, str) or not error.strip() or _is_abort(error):
         return None
-    if _is_abort(name) or _is_abort(message):
-        return None
-    return safe_cause(message)
+    return safe_cause(error)
 
 
 async def announce(adapter, cause: str, fresh: bool, noun: str) -> None:

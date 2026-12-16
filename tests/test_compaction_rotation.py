@@ -5,6 +5,7 @@ with their own processes and compaction history sit in the database, and a lefto
 transcript from an earlier session of the same attachment sits on disk.
 """
 
+import asyncio
 import os
 import time
 from types import SimpleNamespace
@@ -534,6 +535,120 @@ class RealStartTest(RotationFixture):
                 if m["sender_type"] == "system" and not m.get("audience_attachment_id")
                 and "worker" in m["body"]]
 
+    async def test_detach_during_replacement_start_preserves_the_live_claim(self):
+        from fastapi import HTTPException
+        from partyline.auth_guard import resolve_principal
+        from partyline.line_process_routes import detach_attachment
+
+        preparing, proceed, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        factory = self.make_adapter
+
+        async def prepare(runtime, att):
+            preparing.set()
+            await proceed.wait()
+
+        def gated_adapter(*args, **kwargs):
+            adapter = factory(*args, **kwargs)
+            start = adapter.start
+
+            async def gated_start():
+                await start()
+                await finish.wait()
+
+            adapter.start = gated_start
+            return adapter
+
+        with patch("partyline.screen_workflow_skills.prepare_attachment", prepare), \
+             patch.object(self, "make_adapter", gated_adapter), \
+             patch("partyline.line_process_routes.DETACH_LOCK_TIMEOUT", 0.1):
+            rotating = asyncio.create_task(self.rotate_worker())
+            try:
+                await asyncio.wait_for(preparing.wait(), 5)
+                claimed = self.row_of("worker")
+                owner = claimed["runtime_owner"]
+                self.assertNotEqual(owner, "w1")
+                self.assertEqual(claimed["status"], "starting")
+                self.assertNotIn("worker", self.runtime.live)
+                proceed.set()  # registration runs as soon as detach yields for the lock
+                with self.assertRaises(HTTPException) as busy:
+                    await detach_attachment(self.runtime, "worker", survivors=False)
+                self.assertEqual(busy.exception.status_code, 409)
+                self.assertIn("lifecycle is busy", busy.exception.detail)
+            finally:
+                proceed.set()
+                finish.set()
+                await asyncio.wait_for(rotating, 5)
+
+        adapter = self.runtime.live["worker"]
+        adapter.stop.assert_not_awaited()
+        row = self.row_of("worker")
+        self.assertEqual((row["status"], row["runtime_owner"]), ("running", owner))
+        principal = resolve_principal(self.db, adapter.att["api_token"])
+        self.assertEqual((principal.kind, principal.attachment_id), ("machine", "worker"))
+        self.assertTrue(adapter.on_cli_session("fresh-session"))
+        self.assertEqual(self.row_of("worker")["cli_session"], "fresh-session")
+        await adapter.post("worker", "agent", "Completed the check.")
+        replies = [m["body"] for m in self.db.list_messages("root")
+                   if m["sender_type"] == "agent" and m["sender"] == "worker"]
+        self.assertEqual(replies, ["Completed the check."])
+
+    async def assert_detachable_at_dialog(self, ident, starting):
+        from partyline.line_process_routes import detach_attachment
+
+        waiting = asyncio.Event()
+        factory = self.make_adapter
+
+        def with_dialog(kind, att, *args, **kwargs):
+            att["adapter_metadata"] = {"startup_prompts": {"login": ["sign in"]}}
+            adapter = factory(kind, att, *args, **kwargs)
+            reserve = adapter.reserve_startup_delivery
+
+            def reserve_at_dialog():
+                waiting.set()
+                return reserve()
+
+            async def stop():
+                await Adapter.stop(adapter)
+
+            adapter.reserve_startup_delivery = reserve_at_dialog
+            adapter.stop = AsyncMock(side_effect=stop)
+            return adapter
+
+        with patch.object(self, "make_adapter", with_dialog):
+            task = asyncio.create_task(starting)
+            try:
+                await asyncio.wait_for(waiting.wait(), 5)
+                adapter = self.runtime.live[ident]
+                self.assertFalse(task.done())
+                result = await detach_attachment(self.runtime, ident, survivors=False)
+                self.assertEqual(result, {"ok": True})
+                adapter.stop.assert_awaited_once()
+                await asyncio.wait_for(task, 5)
+                adapter.raw_deliver.assert_not_awaited()
+            finally:
+                if not task.done() and self.adapters:
+                    self.adapters[-1].abort_startup_prompt()
+                    await asyncio.wait_for(task, 5)
+        self.assertNotIn(ident, self.runtime.live)
+        self.assertEqual(self.row_of(ident)["status"], "detached")
+
+    async def test_detach_during_fresh_start_backlog_blocked_by_dialog(self):
+        self.db.add_attachment("new", "root", "new", "fake", ["fake"], self.repo, "owner")
+        self.db.add_message("root", "sender", "human", "@new check this")
+        await self.assert_detachable_at_dialog("new", self.real_start(self.row_of("new")))
+
+    async def test_detach_during_rotation_backlog_blocked_by_dialog(self):
+        def mention():
+            self.db.add_message("root", "sender", "human", "@worker check this")
+
+        await self.assert_detachable_at_dialog("worker", self.rotate_worker(during=mention))
+
+    async def test_detach_during_rotation_queue_flush_blocked_by_dialog(self):
+        queued = self.db.add_message("root", "sender", "human", "@worker check this")
+        self.db.set_last_seen("worker", queued["id"], "w1")
+        await self.db.queue_delivery_ids("worker", [queued["id"]], "w1")
+        await self.assert_detachable_at_dialog("worker", self.rotate_worker())
+
     async def test_plain_process_without_captain_or_fast_trait_rotates(self):
         self.db._exec("UPDATE attachments SET is_lead=0 WHERE id='captain'")
         self.db._exec("DELETE FROM attachments WHERE id='captain'")
@@ -594,6 +709,7 @@ class RealStartTest(RotationFixture):
         real_claim = resource_budget.claim_resume
 
         async def claim_after_a_mention(db, att_id, owner, lease, **kwargs):
+            self.assertTrue(self.runtime.resume_locks[att_id].locked())
             message = self.db.add_message("root", "greg", "human", "@worker please also check X")
             self.runtime.route_mentions = AsyncMock()
             await route_message(self.runtime, "root", message)

@@ -131,6 +131,38 @@ class OpenCodeV2Tests(unittest.IsolatedAsyncioTestCase):
         await self.adapter._poll()
         self.assertEqual(self.post.call_args.args[-1], "finished")
 
+    async def test_tool_step_and_compaction_show_progress_before_the_only_spoken_step(self):
+        from tests.turn_usage_fixtures import opencode_row
+
+        self.db.execute("CREATE TABLE session_part(message_id TEXT, session_id TEXT, "
+                        "ordinal INTEGER, type TEXT, data TEXT)")
+        compact, usage = AsyncMock(), AsyncMock()
+        self.adapter.att.update(on_compaction=compact, on_turn_usage=usage)
+        self.claim()
+        await self.adapter._poll()
+        progress = self.adapter.last_transcript_progress
+        self.row("work", "assistant", dict(opencode_row(), content=[], finish="tool-calls"), seq=2)
+        parts = [{"type": "reasoning", "text": "private reasoning"},
+                 {"type": "tool", "name": "read", "state": {"status": "completed", "output": "private"}}]
+        for ordinal, part in enumerate(parts):
+            self.db.execute("INSERT INTO session_part VALUES(?,?,?,?,?)",
+                            ("work", "ours", ordinal, part["type"], json.dumps(part)))
+        self.row("summary", "compaction", dict(self.COMPACTION), seq=3)
+        await self.adapter._poll()
+        self.assertGreater(self.adapter.last_transcript_progress, progress)
+        compact.assert_awaited_once_with("auto")
+        usage.assert_awaited_once()
+        self.assertEqual(usage.await_args.args[0]["response_id"], "work")
+        self.post.assert_not_awaited()
+
+        self.row("reply", "assistant", {"time": {"completed": 2}, "content": []}, seq=4)
+        self.db.execute("INSERT INTO session_part VALUES(?,?,?,?,?)",
+                        ("reply", "ours", 0, "text", json.dumps({"type": "text", "text": "Done."})))
+        self.row("idle", "idle", {"outcome": "succeeded"}, seq=5)
+        await self.adapter._poll()
+        await self.adapter._poll()
+        self.post.assert_awaited_once_with("agent", "agent", "Done.")
+
     async def test_v241_assistant_parts_are_relayed_once_in_order(self):
         fixture = Path(__file__).parent / "fixtures/transcripts/opencode-v2/assistant-2.4.1.json"
         record = json.loads(fixture.read_text())
@@ -207,6 +239,40 @@ class OpenCodeV2Tests(unittest.IsolatedAsyncioTestCase):
         noted.assert_awaited_once_with("provider request failed [details redacted]", True)
         self.post.assert_not_awaited()
 
+    async def test_typed_interruption_ends_without_provider_or_captain_alerts(self):
+        noted = AsyncMock()
+        self.adapter.att["on_provider_error"] = noted
+        self.claim()
+        self.row("step", "assistant", {
+            "time": {"completed": 1}, "finish": "error", "content": [],
+            "error": {"type": "aborted", "message": "Step interrupted"},
+        }, seq=2)
+        self.row("idle", "idle", {"outcome": "interrupted"}, seq=3)
+        with patch("partyline.adapters.bundled.opencode.v2.receipt", new_callable=AsyncMock) as receipt:
+            await self.adapter._poll()
+            await self.adapter._poll()
+        self.assertEqual([c.args[1] for c in receipt.await_args_list], [BEGAN, ENDED])
+        self.assertFalse(self.adapter.provider_failed)
+        self.post.assert_not_awaited()
+        noted.assert_not_awaited()
+
+    async def test_typed_provider_failures_still_alert_once_per_turn(self):
+        self.claim()
+        errors = [{"type": "api_error", "message": "502 bad gateway"},
+                  {"type": "ConnectionAbortedError"},
+                  {"type": "provider_error", "message": "Connection aborted by peer"},
+                  {"type": "api_error"}]
+        for index, error in enumerate(errors):
+            with self.subTest(error=error):
+                seq = 3 * index + 2
+                self.row(f"user-{index}", "user", {"text": "continue"}, seq=seq)
+                self.error_row(f"step-{index}", error, seq + 1, [])
+                self.row(f"idle-{index}", "idle", {"outcome": "error"}, seq=seq + 2)
+                await self.adapter._poll()
+                self.post.assert_awaited_once_with(
+                    "system", "system", "⚠ @agent: model error — provider request failed [details redacted]")
+                self.post.reset_mock()
+
     async def test_user_aborts_and_speech_do_not_raise_a_model_error(self):
         self.claim()
         self.error_row("a", {"name": "MessageAbortedError", "data": {"message": "stopped"}}, 2)
@@ -214,7 +280,11 @@ class OpenCodeV2Tests(unittest.IsolatedAsyncioTestCase):
         self.error_row("c", "Interrupted.", 4)
         self.error_row("e", "MessageAbortedError", 5)
         self.error_row("f", {"name": "MessageAbortedError"}, 6)
-        self.error_row("d", {"name": "APIError", "message": "late"}, 7,
+        self.error_row("g", {"type": "aborted", "message": "stopped"}, 7)
+        self.error_row("h", {"data": {"type": "interrupted", "message": "stopped"}}, 8)
+        self.error_row("i", {"data": {"name": "AbortError", "message": "stopped"}}, 9)
+        self.error_row("j", "Step interrupted", 10)
+        self.error_row("d", {"name": "APIError", "message": "late"}, 11,
                        [{"type": "text", "text": "answer"}])
         await self.adapter._poll()
         self.post.assert_awaited_once_with("agent", "agent", "answer")
