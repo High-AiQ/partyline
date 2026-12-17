@@ -1499,6 +1499,72 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(usage[0]["context"], 150)
         self.assertIn(("agent", "agent", "Recovered reply."), self.messages)
 
+    async def test_provider_retry_classification_and_turn_flow(self):
+        from partyline.adapters.bundled.antigravity import errors
+
+        fallback = "provider request failed [details redacted]"
+        cases = [
+            ("error", "model output error: model output must contain either output text or tool calls", None),
+            ("content", "Error: MODEL OUTPUT ERROR: empty", None),
+            ("content", "Error: model output must contain either output text or tool calls", None),
+            ("error", "API error (attempt 1): transport error (Internal, HTTP 500): retry", None),
+            ("content", "API error (attempt 1): transport error (Unavailable, HTTP 503): retry", None),
+            ("error", "API error (attempt 2): transport error (Unavailable, HTTP 503): failed", fallback),
+            ("error", "transport error (Internal, HTTP 500): failed", fallback),
+            ("error", "API error (attempt 1): transport error RESOURCE_EXHAUSTED 429",
+             "quota or rate limit exceeded [details redacted]"),
+            ("error", "API error (attempt 1): transport error 401 authentication",
+             "authentication failed [details redacted]"),
+            ("error", "API error (attempt 1): transport error billing", "billing refused [details redacted]"),
+            ("error", "API error (attempt 1): transport error account suspended",
+             "account suspended [details redacted]"),
+            ("error", "API error (attempt 1): transport error unknown model",
+             "unknown model [details redacted]"),
+        ]
+        for field, message, expected in cases:
+            for callback in (False, True):
+                with self.subTest(message=message, callback=callback):
+                    self.messages.clear()
+                    notified = AsyncMock()
+                    adapter = self.make(**({"on_provider_error": notified} if callback else {}))
+                    adapter.proc = Process()
+                    adapter._remember_log_mark()
+                    self.write_log(adapter)
+                    self.write_transcript([])
+                    adapter._fresh = lambda _: True
+                    adapter._schedule_settle = Mock()
+                    events = []
+                    record = {"step_index": 1, "source": "SYSTEM", "type": "ERROR_MESSAGE", field: message}
+                    self.assertEqual(errors.provider_error(record), expected)
+
+                    async def tail(_path, handle, record=record, adapter=adapter, expected=expected,
+                                   events=events, notified=notified, callback=callback):
+                        await handle({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT"})
+                        await handle(record)
+                        self.assertEqual(adapter._turn_open, expected is None)
+                        self.assertEqual(adapter.provider_failed, expected is not None)
+                        self.assertEqual(events, [BEGAN] if expected is None else [BEGAN, ENDED])
+                        if expected is None:
+                            notified.assert_not_awaited()
+                            self.assertEqual(self.messages, [])
+                            await handle({"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE",
+                                          "status": "DONE", "content": "Recovered."})
+                            self.assertFalse(adapter._turn_open)
+                            self.assertEqual(events, [BEGAN, ENDED])
+                            self.assertIn(("agent", "agent", "Recovered."), self.messages)
+                        elif callback:
+                            notified.assert_awaited_once_with(expected, True)
+                        else:
+                            self.assertEqual(len(self.messages), 1)
+                            self.assertIn(expected, self.messages[0][2])
+
+                    async def note_receipt(_att, event, events=events):
+                        events.append(event)
+
+                    adapter._tail_jsonl = tail
+                    with patch("partyline.adapters.bundled.antigravity.adapter.receipt", new=note_receipt):
+                        await adapter._run()
+
     async def test_provider_error_posts_fallback_when_callback_absent(self):
         from partyline.adapters.bundled.antigravity import errors as provider_errors
 
