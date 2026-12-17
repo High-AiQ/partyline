@@ -266,6 +266,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter = self.make(hook_url="http://hook/x")
         adapter.proc = Process()
         adapter.spawned_at = time.time()
+        adapter._remember_log_mark()
         self.write_log(adapter)
         self.write_transcript([
             "not json\n",
@@ -592,6 +593,83 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adapter._jsonl_receipts, [])
         self.assertEqual(adapter._outstanding, [])
 
+    async def test_fresh_rotation_waits_for_its_own_conversation(self):
+        await self._check_rotation("Created", rewrite=False)
+
+    async def test_fresh_rotation_ignores_prior_resume_before_log_rewrite(self):
+        await self._check_rotation("Resuming", rewrite=True)
+
+    async def _check_rotation(self, verb, *, rewrite):
+        adapter = self.make(
+            resume=False, cli_session=None, on_compaction=AsyncMock(),
+            adapter_metadata={"capabilities": {"transcript": True}},
+        )
+        sessions = []
+        adapter.on_cli_session = sessions.append
+        path = Path(adapter.log_path())
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{verb} conversation {CONV_ID}\n", encoding="utf-8")
+        self.write_transcript([
+            step(0, "SYSTEM", "CHECKPOINT"),
+            step(1, "MODEL", "PLANNER_RESPONSE", "previous reply"),
+        ])
+        new_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+        async def spawn():
+            adapter.proc = Process()
+            adapter.spawned_at = time.time()
+            now = later(adapter.spawned_at)
+            self.write_transcript([
+                step(0, "USER_EXPLICIT", "USER_INPUT", adapter.briefing(), created=now),
+                step(1, "MODEL", "PLANNER_RESPONSE", "new reply", created=now),
+            ], new_id)
+            await adapter._run()
+
+        async def change(timeout=None):
+            if timeout is None:
+                adapter.proc.stop()
+                return
+            self.assertEqual(sessions, [])
+            self.assertEqual(path.read_text(encoding="utf-8"), f"{verb} conversation {CONV_ID}\n")
+            if rewrite:
+                self.write_log(adapter, new_id)
+            else:
+                self.append_created(adapter, new_id)
+
+        adapter.wait_for_change = change
+        adapter._tail_log = AsyncMock()
+        with (
+            patch.object(antigravity_module.Adapter, "start", new=AsyncMock(side_effect=spawn)),
+            patch.object(antigravity_module, "receipt", new=AsyncMock()) as receipts,
+        ):
+            await adapter.start()
+        self.assertEqual(sessions, [new_id])
+        adapter.att["on_compaction"].assert_not_awaited()
+        self.assertEqual(self.messages, [("agent", "agent", "new reply")])
+        self.assertEqual([call.args[1] for call in receipts.await_args_list], [BEGAN, ENDED])
+
+    async def test_fresh_start_skips_pre_spawn_checkpoint_in_claimed_transcript(self):
+        adapter = self.make(
+            on_compaction=AsyncMock(), adapter_metadata={"capabilities": {"transcript": True}},
+        )
+        # The CLI can write its Created line during spawn, before the watcher starts.
+        with patch.object(antigravity_module.Adapter, "start", new=AsyncMock()):
+            await adapter.start()
+        adapter.proc = Process()
+        adapter.spawned_at = time.time()
+        self.write_log(adapter)
+        now = later(adapter.spawned_at)
+        self.write_transcript([
+            step(0, "SYSTEM", "CHECKPOINT", created="2000-01-01T00:00:00Z"),
+            step(1, "USER_EXPLICIT", "USER_INPUT", adapter.briefing(), created=now),
+            step(2, "SYSTEM", "CHECKPOINT", created=now),
+            step(2, "SYSTEM", "CHECKPOINT", created=now),
+        ])
+        adapter.wait_for_change = AsyncMock(side_effect=adapter.proc.stop)
+        with patch.object(antigravity_module, "receipt", new=AsyncMock()):
+            await adapter._run()
+        adapter.att["on_compaction"].assert_awaited_once_with("auto")
+
     async def test_resume_tails_the_conversation_this_log_created_not_cli_session(self):
         """Report 22: agy opened a new conversation; the adapter tailed the old one.
 
@@ -679,6 +757,25 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.messages, [("agent", "agent", "spawned conversation speech")])
         self.assertEqual(sessions, [new_id])
 
+    async def test_unreadable_log_cannot_be_treated_as_empty(self):
+        adapter = self.make()
+        self.write_log(adapter)
+        with (
+            patch.object(Path, "open", side_effect=PermissionError),
+            patch.object(antigravity_module.Adapter, "start", new=AsyncMock()) as spawn,
+            self.assertRaises(PermissionError),
+        ):
+            await adapter.start()
+        spawn.assert_not_awaited()
+
+    def test_failed_mark_check_does_not_expose_the_old_conversation(self):
+        adapter = self.make()
+        self.write_log(adapter)
+        adapter._remember_log_mark()
+        with patch.object(conversation_log.os, "fstat", side_effect=OSError):
+            self.assertIsNone(adapter._conversation_from_log())
+        self.assertIsNone(adapter._conversation_from_log())
+
     def test_a_truncated_log_drops_the_old_byte_offset(self):
         path = Path(self.log_root) / "agent-id.log"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -692,7 +789,8 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         path.write_text(f"Created conversation {new_id}\n", encoding="utf-8")
         self.assertLess(path.stat().st_size, mark[0])
         self.assertIsNone(conversation_log.conversation_from_log(path, after=mark[0]))
-        after = conversation_log.suffix_offset(path, mark)
+        with path.open("rb") as file:
+            after = conversation_log.suffix_offset(file, mark)
         self.assertEqual(after, 0)
         self.assertEqual(conversation_log.conversation_from_log(path, after=after), new_id)
 
@@ -717,7 +815,8 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(
             conversation_log.conversation_from_log(path, after=mark[0])
         )
-        after = conversation_log.suffix_offset(path, mark)
+        with path.open("rb") as file:
+            after = conversation_log.suffix_offset(file, mark)
         self.assertEqual(after, 0)
         self.assertEqual(
             conversation_log.conversation_from_log(path, after=after), new_id
@@ -1356,6 +1455,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter.proc = Process()
         adapter.send_keys = AsyncMock()
         adapter.spawned_at = time.time() - 5
+        adapter._remember_log_mark()
         self.write_log(adapter)
         ts = lambda offset: time.strftime(  # noqa: E731
             "%Y-%m-%dT%H:%M:%SZ", time.gmtime(adapter.spawned_at + offset))
@@ -1487,6 +1587,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter = self.make()
         adapter.proc = Process()
         adapter.spawned_at = time.time()
+        adapter._remember_log_mark()
         self.write_log(adapter)
         self.write_transcript([
             step(0, "USER_EXPLICIT", "USER_INPUT", "<USER_REQUEST>\nhi\n</USER_REQUEST>"),

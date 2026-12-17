@@ -1,5 +1,14 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-17 — A fresh CLI session can inherit an attachment log
+
+Compaction rotation clears the session ID but keeps the attachment ID. Antigravity
+could read the old conversation before the new process truncated its log, replay
+old checkpoints and miss live replies. Mark the log before every spawn and read
+only this activation's writes. A transcript claim can appear after historical
+records, so also reject checkpoints dated before a fresh spawn. See
+`tests/test_antigravity_adapter.py` for append and rewrite cases.
+
 ## 2026-12-16 — Startup can register a process while detach awaits confirmation
 
 An empty adapter slot at the start of a detach said nothing about who owned it

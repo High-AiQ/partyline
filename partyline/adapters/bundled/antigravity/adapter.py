@@ -23,11 +23,7 @@ from partyline.adapters.compaction import is_compaction_record
 from partyline.adapters.turn_usage import TurnUsage
 from partyline.interrupts import InterruptStatus
 from partyline.turn_usage_parse import AntigravityTurns
-from partyline.adapters.bundled.antigravity.conversation_log import (
-    conversation_from_log,
-    log_mark,
-    suffix_offset,
-)
+from partyline.adapters.bundled.antigravity.conversation_log import conversation_from_log, log_mark
 from partyline.adapters.bundled.antigravity.wakes import Wake, WakeSettlement
 from partyline.adapters.receipts import BEGAN, ENDED, receipt
 
@@ -81,7 +77,7 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
 
     def _remember_log_mark(self) -> None:
         if self._log_mark is None:
-            self._log_mark = log_mark(Path(self.log_path())) if self.resume else (0, 0, b"")
+            self._log_mark = log_mark(Path(self.log_path()))
 
     async def on_output(self, data: bytes):
         self._output_event.set()
@@ -197,7 +193,7 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
         return True
 
     def _conversation_from_log(self, after: int = 0) -> str | None:
-        return conversation_from_log(Path(self.log_path()), after=after)
+        return conversation_from_log(Path(self.log_path()), after=after, mark=self._log_mark)
 
     @watch_files(lambda self: [self.log_path(),
         BRAIN_ROOT / "*" / ".system_generated" / "logs" / "transcript.jsonl"])
@@ -211,8 +207,7 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
         started = self.event_time()
         waited = 0.0
         while not conversation and self.alive():
-            after = await asyncio.to_thread(suffix_offset, Path(self.log_path()), self._log_mark)
-            conversation = await asyncio.to_thread(self._conversation_from_log, after=after) or ""
+            conversation = await asyncio.to_thread(self._conversation_from_log) or ""
             if conversation:
                 break
             await self.wait_for_change(max(0, 45.0 - waited))
@@ -245,11 +240,15 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
             if not self._fresh(record.get("created_at")):
                 return
             # step_index alone repeats across chunks; created_at pins the write.
-            key = f"{record.get('step_index')}:{record.get('created_at')}"
+            key = interrupts.record_key(record)
             if key in seen:
                 return
             seen.add(key)
             if is_compaction_record("antigravity", record):
+                # The tail can prove a claim later in the file before replaying its history.
+                created = interrupts.record_time(record.get("created_at"))
+                if not self.resume and created is not None and created < self.spawned_at:
+                    return
                 if noted := self.att.get("on_compaction"):
                     await noted("auto")
                 return
@@ -260,7 +259,7 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
                 if started := TASK_STARTED.search(text):
                     self._background_tasks.add(started.group(1))
             elif interrupts.is_interrupt_record(record, self.interrupt_since, self.interrupt_records_used):
-                self.interrupt_records_used.add(interrupts.record_key(record))
+                self.interrupt_records_used.add(key)
                 self.interrupt_confirmed.set()
             elif cause := provider_errors.provider_error(record):
                 if await provider_errors.handle_provider_error(self, cause):
