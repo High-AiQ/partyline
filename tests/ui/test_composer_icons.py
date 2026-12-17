@@ -9,6 +9,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scripts.uishot import seed_room, ui_session  # noqa: E402
 
+
+def wait_for_room_open(page):
+    is_detail = lambda response: "/api/conversations/" in response.url and response.request.method == "GET"  # noqa: E731
+    with page.expect_response(is_detail):
+        page.locator(".conv-row .conv").first.click()
+    page.locator("#input").wait_for(state="visible")
+    page.evaluate("() => new Promise(requestAnimationFrame)")
+
 PRESETS = {"default": "asr", "presets": [{
     "name": "asr", "kind": "command", "source": "config", "editable": False,
     "overrides_config": False, "is_default": True, "can_be_default": True,
@@ -27,8 +35,7 @@ class ComposerIconsTest(unittest.TestCase):
         with ui_session(["Phone line"], viewport={"width": 375, "height": 812}) as ui:
             page = ui.page
             page.add_style_tag(content="#fenceUnavailable { display: none !important; }")
-            page.get_by_text("Phone line").first.click()
-            page.locator("#input").wait_for(state="visible")
+            wait_for_room_open(page)
             seed_room(page)
             page.evaluate(
                 """settings => window.partyline.wire.socket.onmessage(

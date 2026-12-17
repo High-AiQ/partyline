@@ -9,14 +9,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.uishot import seed_room, ui_session  # noqa: E402
 
 
+def wait_for_room_open(page):
+    is_detail = lambda response: "/api/conversations/" in response.url and response.request.method == "GET"  # noqa: E731
+    with page.expect_response(is_detail):
+        page.locator(".conv-row .conv").first.click()
+    page.locator("#input").wait_for(state="visible")
+    page.evaluate("() => new Promise(requestAnimationFrame)")
+
+
 class ReliableSendTest(unittest.TestCase):
     def test_a_swallowed_socket_send_still_lands_the_message(self):
         with ui_session(["alpha line"]) as ui:
             page = ui.page
-            page.locator(".conv-row .conv").first.click()
-            page.locator("#input").wait_for(state="visible")
+            wait_for_room_open(page)
             seed_room(page)
-            page.wait_for_timeout(500)
 
             page.evaluate(
                 """() => {
@@ -42,10 +48,8 @@ class ReliableSendTest(unittest.TestCase):
     def test_a_failed_rest_post_keeps_the_draft_and_shows_a_notice(self):
         with ui_session(["alpha line"]) as ui:
             page = ui.page
-            page.locator(".conv-row .conv").first.click()
-            page.locator("#input").wait_for(state="visible")
+            wait_for_room_open(page)
             seed_room(page)
-            page.wait_for_timeout(500)
 
             def fail_post(route):
                 if route.request.method == "POST":
