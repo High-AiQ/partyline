@@ -31,13 +31,16 @@ _CAUSES = (
 )
 
 
+_FALLBACK = "provider request failed [details redacted]"
+
+
 def safe_cause(cause: str) -> str:
     """Map raw provider error text to a fixed redacted failure class."""
     first = cause.splitlines()[0].lower() if cause else ""
     for words, label in _CAUSES:
         if any(word in first for word in words):
             return label
-    return "provider request failed [details redacted]"
+    return _FALLBACK
 
 
 def provider_error(record: object) -> str | None:
@@ -51,7 +54,17 @@ def provider_error(record: object) -> str | None:
     raw = record.get("error") or record.get("content") or ""
     if not isinstance(raw, str) or not raw.strip():
         return None
-    return safe_cause(raw)
+    normalized = raw.strip().lower()
+    if normalized.startswith("error:"):
+        normalized = normalized[len("error:"):].lstrip()
+    if normalized.startswith(("model output error:",
+                              "model output must contain either output text or tool calls")):
+        return None
+    cause = safe_cause(raw)
+    if (cause == _FALLBACK and normalized.startswith("api error (attempt 1):")
+            and "transport error" in normalized):
+        return None
+    return cause
 
 
 async def handle_provider_error(adapter, cause: str) -> bool:
