@@ -13,14 +13,16 @@ run that created the conversation and failed on every restart after it, leaving
 a live process nobody was listening to.
 
 Discovery never scans the brain directory. It reads only this attachment's
-log, and on resume only bytes written after the activation marked the file,
-so a prior ``Created conversation`` line cannot pin the old transcript.
+log from the mark taken before every spawn. A fresh rotation reuses the
+attachment path and can see the previous log until the CLI opens it.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
+from typing import BinaryIO
 
 # The CLI announces which conversation it is on with two different verbs, and
 # which one it uses is decided by us: `build_command` passes `--conversation`
@@ -46,49 +48,34 @@ LogMark = tuple[int, int, bytes]
 def log_mark(path: Path) -> LogMark:
     """Size, inode, and end bytes before this activation may write."""
     try:
-        info = path.stat()
-    except OSError:
-        return (0, 0, b"")
-    length = min(TAIL, info.st_size)
-    try:
         with path.open("rb") as file:
-            if info.st_size > length:
-                file.seek(info.st_size - length)
-            tail = file.read(length)
-    except OSError:
+            info = os.fstat(file.fileno())
+            length = min(TAIL, info.st_size)
+            file.seek(info.st_size - length)
+            return (info.st_size, info.st_ino, file.read(length))
+    except FileNotFoundError:
         return (0, 0, b"")
-    return (info.st_size, info.st_ino, tail)
 
 
-def suffix_offset(path: Path, mark: LogMark) -> int:
+def suffix_offset(file: BinaryIO, mark: LogMark) -> int:
     """Byte offset of this activation's writes, or 0 if the log was rewritten.
 
     Shorter size or a new inode is the obvious replacement. The CLI can also
-    truncate the same inode and write past the old size before we poll: inode
+    truncate the same inode and write past the old size before we read: inode
     and size both look fine, but the remembered tail at that boundary will
     not match, so the offset resets rather than hiding a new Created line.
     """
     size, inode, tail = mark
-    try:
-        info = path.stat()
-    except OSError:
+    if not size:
         return 0
+    info = os.fstat(file.fileno())
     if info.st_ino != inode or info.st_size < size:
         return 0
-    if size == 0:
-        return 0
-    try:
-        with path.open("rb") as file:
-            file.seek(size - len(tail))
-            current = file.read(len(tail))
-    except OSError:
-        return 0
-    if current != tail:
-        return 0
-    return size
+    file.seek(size - len(tail))
+    return size if file.read(len(tail)) == tail else 0
 
 
-def conversation_from_log(path: Path, *, after: int = 0) -> str | None:
+def conversation_from_log(path: Path, *, after: int = 0, mark: LogMark | None = None) -> str | None:
     """The conversation this activation says it is on, optionally after `after`.
 
     Last-wins so a resume that appends a new id is not stuck on the first.
@@ -98,8 +85,10 @@ def conversation_from_log(path: Path, *, after: int = 0) -> str | None:
     """
     try:
         with path.open("rb") as file:
-            if after:
-                file.seek(after)
+            # Validate and read the same file. A failed check must never expose the old prefix.
+            if mark is not None:
+                after = max(after, suffix_offset(file, mark))
+            file.seek(after)
             text = file.read().decode("utf-8", errors="replace")
     except OSError:
         return None
