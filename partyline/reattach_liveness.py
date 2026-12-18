@@ -1,6 +1,7 @@
 """Resolve attachments another resume path brought back first."""
 
 from .activation_diagnostics import activation_context, line_name
+from .reattach_queue import clear_reattaching
 
 
 def is_live(runtime, attachment_id: str) -> bool:
@@ -21,7 +22,7 @@ async def report_live(runtime, attachment_id: str, line: str, name: str) -> bool
     if not is_live(runtime, attachment_id):
         return False
     attachment = runtime.db.get_attachment(attachment_id)
-    runtime.reattaching.discard(attachment_id)
+    clear_reattaching(runtime, attachment_id)
     await runtime.post_message(
         line,
         "system",
@@ -46,7 +47,7 @@ async def report_reattach_failure(runtime, exc, attachment_id: str, line: str, n
     if await report_live_refusal(runtime, exc, attachment_id, line, name):
         return "ready"
     await abandon(runtime, attachment_id)
-    runtime.reattaching.discard(attachment_id)  # its turn is over: no longer queued
+    clear_reattaching(runtime, attachment_id)  # its turn is over: no longer queued
     await runtime.post_message(line, "system", "system", f"⚠ @{name} could not reattach safely: {exc}")
     return "failed"
 
@@ -90,7 +91,7 @@ async def mark_unlive_exited(
             await runtime.db.set_attachment_status_async(
                 attachment_id, "exited", attachment["runtime_owner"]
             )
-        runtime.reattaching.discard(attachment_id)
+        clear_reattaching(runtime, attachment_id)
     from .bridge_service import reconcile_after_restart
 
     await reconcile_after_restart(runtime)

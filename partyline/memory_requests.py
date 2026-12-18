@@ -17,6 +17,7 @@ from .memory_contracts import MemoryRequestEvent
 from .resume_continuation import resume_with_backlog
 from .mention_relay import post_private
 from .process_memory import parse_size
+from .reattach_queue import clear_reattaching
 from .restart_capabilities import adapter_can_resume
 from .request_outcomes import not_pending_text, record as record_outcome
 from .resource_budget import cap_bytes, memory_ceiling, settings
@@ -77,6 +78,7 @@ async def _restart_with_cap(runtime, resume, att, current, announce) -> bool:
     with db.lock, db.conn:
         db.conn.execute("UPDATE attachments SET memory_limit=? WHERE id=?",
                         (current["requested_limit"], att["id"]))
+    clear_reattaching(runtime, att["id"])
     runtime.reattaching.add(att["id"])
     try:
         await _queue_memory_continuation(runtime, att, current["requested_limit"])
@@ -92,7 +94,7 @@ async def _restart_with_cap(runtime, resume, att, current, announce) -> bool:
             logging.getLogger(__name__).exception("could not announce memory resume failure")
         return False
     finally:
-        runtime.reattaching.discard(att["id"])
+        clear_reattaching(runtime, att["id"])
     return True
 
 

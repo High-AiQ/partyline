@@ -12,6 +12,7 @@ from .attachment_tmp import attachment_tmp_dir
 from .agent_connection import remove_connection
 from .line_process_routes import detach_attachment
 from .message_queries import as_message
+from .reattach_queue import clear_reattaching
 
 CONFIRM_TIMEOUT_SECONDS = 30 * 60
 MAINTENANCE_INTERVAL_SECONDS = 30
@@ -163,7 +164,7 @@ async def finish_detach(runtime, row):
         getattr(runtime, "handover_job_cache", {}).pop(att_id, None)
         getattr(runtime, "uncredited", {}).pop(att_id, None)
         getattr(runtime, "unclaimed_noticed", set()).discard(att_id)
-        getattr(runtime, "reattaching", set()).discard(att_id)
+        clear_reattaching(runtime, att_id)
         try:
             await runtime.broadcast(current["conv_id"], AttachmentRemovedEvent(
                 attachment_id=att_id, conversation_id=current["conv_id"]))

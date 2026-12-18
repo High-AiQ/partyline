@@ -10,6 +10,28 @@ from __future__ import annotations
 FINISHED = "sequential reattachment finished"
 
 
+def clear_reattaching(runtime, *attachment_ids: str) -> None:
+    """Remove the reattachment block and its unconfirmed marker together."""
+    if (reattaching := getattr(runtime, "reattaching", None)) is not None:
+        reattaching.difference_update(attachment_ids)
+    if (unconfirmed := getattr(runtime, "unconfirmed_reattaching", None)) is not None:
+        unconfirmed.difference_update(attachment_ids)
+
+
+def clear_unconfirmed_reattaching(
+    runtime, att_id: str, owner: str | None, *, adapter=None
+) -> None:
+    """Release a timed-out restart block using proof from the current activation."""
+    if att_id not in getattr(runtime, "unconfirmed_reattaching", ()):
+        return
+    live = runtime.live.get(att_id)
+    if live is None or (adapter is not None and live is not adapter):
+        return
+    att = runtime.db.get_attachment(att_id)
+    if att is not None and live.att.get("runtime_owner") == att.get("runtime_owner") == owner:
+        clear_reattaching(runtime, att_id)
+
+
 def queued_ids(runtime) -> set[str]:
     """Attachments of an in-progress restart plan that are not live yet."""
     planned = getattr(runtime, "restart_plan_order", None)

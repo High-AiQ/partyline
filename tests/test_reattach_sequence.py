@@ -4,8 +4,10 @@ import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from partyline.compaction_rotation import blocker
+from partyline import compaction_rotation as rotation
+from partyline import memory_requests
 from partyline.db import Db
+from partyline.presence import Presence
 from partyline.reattach import (
     ContinuationDeliveryPending,
     ReattachCoordinator,
@@ -31,12 +33,15 @@ class RestartRotationTest(unittest.IsolatedAsyncioTestCase):
         self.plan = self.db.save_restart_plan("line", self.ids, "Continue work.", "automatic")
 
     def blocked_by(self, ident):
-        return blocker(self.runtime, self.db.get_attachment(ident))
+        return rotation.blocker(self.runtime, self.db.get_attachment(ident))
 
     async def resume(self, ident, pending):
         adapter = ReadyAdapter([], ident)
         self.runtime.live[ident] = adapter
         if ident == "one":
+            self.assertTrue(self.db.claim_attachment(ident, "current"))
+            self.assertTrue(self.db.set_attachment_status(ident, "running", "current"))
+            adapter.att["runtime_owner"] = "current"
             adapter.wait_startup_delivery_received = AsyncMock(side_effect=TimeoutError)
         return ResumedAttachment(adapter, True)
 
@@ -52,10 +57,58 @@ class RestartRotationTest(unittest.IsolatedAsyncioTestCase):
             **self.plan, "attempt_count": 1, "attachment_ids": ["one"],
         })
         self.assertEqual(self.runtime.reattaching, {"one"})
+        self.assertEqual(self.runtime.unconfirmed_reattaching, {"one"})
         self.assertIn("2 ready", self.db.list_messages("line")[-1]["body"])
         self.assertEqual(self.blocked_by("three"), "")
         self.assertEqual(self.blocked_by("two"), "")
         self.assertEqual(self.blocked_by("one"), "it is being restored")
+
+        self.assertEqual(self.runtime.restart_plan_order, [])
+        presence = Presence(self.runtime)
+        for owner, plan_order in (("old", []), ("current", ["two"])):
+            self.runtime.restart_plan_order = plan_order
+            await presence.began("line", "one", owner=owner)
+            await presence.ended("line", "one", owner=owner)
+            self.assertIn("one", self.runtime.reattaching)
+            self.assertIn("one", self.runtime.unconfirmed_reattaching)
+
+        self.runtime.restart_plan_order = []
+        rotation.armed_table(self.runtime)["one"] = rotation.Armed(
+            "current", "limit reached", 2, 2, asked_id=0
+        )
+        with patch.object(rotation, "rotate", new_callable=AsyncMock) as rotate:
+            await presence.began("line", "one", owner="current")
+            await presence.ended("line", "one", owner="current")
+            await rotation.drain()
+            rotate.assert_awaited_once_with(self.runtime, presence, "one", "current")
+        self.assertEqual(self.blocked_by("one"), "")
+        self.assertEqual(self.runtime.unconfirmed_reattaching, set())
+
+    async def test_memory_cap_resume_keeps_its_block_through_turn_end(self):
+        presence = Presence(self.runtime)
+        self.runtime.reattaching.add("one")
+        self.runtime.unconfirmed_reattaching.add("one")
+
+        async def resume_with_turn(runtime, ident, _resume):
+            self.assertTrue(self.db.claim_attachment(ident, "replacement"))
+            adapter = ReadyAdapter([], ident)
+            adapter.att["runtime_owner"] = "replacement"
+            runtime.live[ident] = adapter
+            await presence.began("line", ident, owner="replacement")
+            await presence.ended("line", ident, owner="replacement")
+            self.assertIn(ident, runtime.reattaching)
+            self.assertNotIn(ident, runtime.unconfirmed_reattaching)
+
+        with (
+            patch.object(memory_requests, "_queue_memory_continuation", new_callable=AsyncMock),
+            patch.object(memory_requests, "resume_with_backlog", new=resume_with_turn),
+        ):
+            self.assertTrue(await memory_requests._restart_with_cap(
+                self.runtime, AsyncMock(), self.db.get_attachment("one"),
+                {"conv_id": "line", "requested_limit": "1G"}, AsyncMock(),
+            ))
+        self.assertFalse(self.runtime.reattaching)
+        self.assertFalse(self.runtime.unconfirmed_reattaching)
 
     async def test_retry_preserves_order_and_omits_failed_and_slow_attachments(self):
         self.db.save_restart_plan("line", [*self.ids, "missing"], "Continue work.", "automatic")
