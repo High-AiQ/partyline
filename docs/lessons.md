@@ -2266,21 +2266,24 @@ enforce it. A prose warning that has no executable guard is not a completed less
   What remains undetectable without a clock — an eaten paste followed by
   total silence — is a wedged process, not a skipped one, and hang detection
   is exactly what the no-timer rule refuses. Silence asserts nothing.
-- **Two begins are not two live turns.** An opencode jack showed `working…`
-  while the CLI sat idle: a turn aborted with Esc writes an assistant row that
+- **An aborted turn could leave presence busy.** An OpenCode attachment showed `working…`
+  while the CLI sat idle. A turn aborted with Esc writes an assistant row that
   never completes, the `ENDED` receipt (which required `completed IS NOT NULL`)
   never fired, and presence's open-turn count — incremented per `BEGAN` — never
   returned to zero, wedging every clean turn after the aborted one. The false
-  assumption was that stacked begins mean stacked live turns; no harness
-  interleaves two, because a prompt cannot be submitted while a turn runs. A
-  `BEGAN` arriving while a turn is open *proves* the open turn was aborted, so
-  presence now replaces rather than stacks it — one invariant covering every
-  receipt source, hook-based (claude, grok) and transcript-based (codex,
-  opencode, antigravity) alike. Transcript adapters additionally end an
-  unterminated record when a later one supersedes it, clearing the badge
-  without waiting for the next wake. The control: `began, began, ended` must
-  end idle (it used to stay working), and an un-completed opencode row
+  assumption was that each `BEGAN` receipt represented a separate span of
+  work. Presence tracks a single busy span per attachment. Adapters can end
+  an unterminated turn when the source signals it was superseded, clearing
+  the badge without waiting for the next wake. The sequence `began, began, ended`
+  must end idle, and an unfinished OpenCode row
   followed by any later row must emit exactly one supersession `ENDED`.
+- **A new SQLite turn can start while an earlier turn is still running.** Codex
+  steering turns can overlap the outer turn. Treating a new row as proof that
+  the outer turn ended cleared the working badge early and dropped the later
+  receipt needed for compaction rotation. Keep each observed status and report
+  `ENDED` when the last active turn finishes. Read compaction items and turn
+  statuses in one snapshot and deliver compaction callbacks before turn-end receipts.
+  See `tests/test_codex_thread_history.py`.
 - **“Follow every message” did not mean “start a turn for every speaker.”** On a busy LAN line,
   short process acknowledgements repeatedly found the follower idle, so each `standing by` or
   one-line finding opened a fresh model turn. Mid-turn coalescing was correct and never had a
