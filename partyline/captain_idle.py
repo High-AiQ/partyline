@@ -6,6 +6,7 @@ import logging
 
 from . import features
 from .approval_bubble import pending_approval_rows
+from .captain_cleanup import MAX_LISTED, cleanup_items, listing as cleanup_listing
 from .hierarchy import ancestors, descendants, lead_attachment
 from .lease_lifecycle import holds_any_lease
 from .mention_relay import LIVE, post_private
@@ -15,8 +16,7 @@ from .orchestrator_wait import live as wait_live
 logger = logging.getLogger(__name__)
 
 
-# A long board is counted, not recited: the alert is read by a person on a phone.
-MAX_LISTED = 5
+CLEANUP_KEY = 'cleanup:'
 
 
 def _items(runtime, captain, lines):
@@ -95,6 +95,20 @@ def _busy(runtime, presence, captain, lines):
     return False
 
 
+async def _remind_cleanup(runtime, captain, cleanup):
+    """A quiet private reminder: finished processes are housekeeping, not an alarm."""
+    parts = []
+    if workers := cleanup_listing(cleanup, 'detach:'):
+        parts.append(f'finished workers still attached: {workers}. Detach them with '
+                     'captain(op="detach_worker", args={conv_id, attachment_id})')
+    if lines := cleanup_listing(cleanup, 'retire:'):
+        parts.append(f'finished lines still open: {lines}. Retire them with '
+                     'captain(op="retire_child", args={conv_id}) after retirement_preview')
+    await post_private(runtime, captain['conv_id'], 'system', 'system',
+                       f'↩ @{captain["name"]} Cleanup: {"; ".join(parts)}.',
+                       audience=captain['id'], private=True)
+
+
 async def check(runtime, presence, captain):
     """Check once at the receipt, without scheduling another check."""
     if not captain or not captain.get('is_lead') or presence is None:
@@ -110,7 +124,6 @@ async def check(runtime, presence, captain):
     # Retired lines hold no open work and no live process; a long-lived root has hundreds.
     lines = [captain['conv_id'], *descendants(db, captain['conv_id'], include_archived=False)]
     items = _items(runtime, captain, lines)
-    key = json.dumps([key for key, _ in items], ensure_ascii=False)
     row = db._exec('SELECT items FROM captain_idle_verdicts WHERE attachment_id=?',
                    (captain['id'],)).fetchone()
     previous = row['items'] if row else None
@@ -118,12 +131,27 @@ async def check(runtime, presence, captain):
     # resetting the verdict, or every answer would make the same alert fire again.
     own = bool(presence.is_working(captain['id']) or presence.queue.held_count(captain['id']))
     others = _busy(runtime, presence, captain, lines)
+    # With no open work and nothing running, finished processes and lines are the only thing
+    # left to say; the verdict key is distinct, so the two never suppress each other.
+    cleanup = [] if items or others else cleanup_items(db, captain['conv_id'], runtime=runtime,
+                                                       presence=presence)
+    if items:
+        key = json.dumps([key for key, _ in items], ensure_ascii=False)
+    else:
+        key = CLEANUP_KEY + json.dumps([key for key, _ in cleanup], ensure_ascii=False)
     if previous != key or others:
         db._exec('DELETE FROM captain_idle_verdicts WHERE attachment_id=?', (captain['id'],))
-    if not items or own or others or previous == key:
+    if not (items or cleanup) or own or others or previous == key:
         return
     db._exec('INSERT OR REPLACE INTO captain_idle_verdicts(attachment_id,items) VALUES(?,?)',
              (captain['id'], key))
+    if not items:
+        try:
+            await _remind_cleanup(runtime, captain, cleanup)
+        except Exception:
+            db._exec('DELETE FROM captain_idle_verdicts WHERE attachment_id=?', (captain['id'],))
+            raise
+        return
     summary = f'Open work: {_listing(items)}. Nothing is running or scheduled to wake anyone.'
     try:
         await runtime.post_message(captain['conv_id'], 'system', 'system', f'⚠ {summary}')

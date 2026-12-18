@@ -46,21 +46,17 @@ def handle_error(handle: str) -> str | None:
 class ChatRuntime(DeliveryCreditMixin):
     """Own process-local chat state and the behavior that operates on it."""
 
-    def __init__(self, db: Db):
+    def __init__(self, db: Db, media=None):
         self.db = db
+        self.media = media
         self.capability_versions = CapabilityVersions(db)
         self.sockets: dict[str, set] = {}
         self.human_handles: dict[str, dict[WebSocket, tuple[str, str]]] = {}
         self.live: dict[str, Adapter] = {}
-        # Manual and restart-plan resumes must never start the same attachment
-        # concurrently. Locks are process-local and keyed by durable id.
         self.resume_locks: dict[str, asyncio.Lock] = {}
         self.reattaching: set[str] = set()  # queued behind the durable cursor
         # Ids of the restart plan being worked, in order; see reattach_queue.
         self.restart_plan_order: list[str] = []
-        # Pasted-but-unproved message ids, keyed per activation. Transcript
-        # identity releases these for retry; only a paste-specific receipt
-        # may advance the durable cursor.
         self.uncredited: dict[str, dict] = {}
         self.unclaimed_noticed: set[str] = set()
         self.memory_usage: dict[str, dict] = {}
@@ -211,6 +207,9 @@ class ChatRuntime(DeliveryCreditMixin):
             )
             if msg is None:
                 return
+            if sender_type == "agent" and self.media is not None:
+                from .media_inline import convert_safely
+                await convert_safely(self, att_id, conv_id, runtime_owner, msg)
             msg = stamp_outbound(self.db, conv_id, msg)
             await self.broadcast(
                 conv_id, MessageEvent(message=MessageResponse.model_validate(msg))
