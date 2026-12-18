@@ -147,6 +147,7 @@ logger = logging.getLogger(__name__)
 load_dotenv()
 runtime = ChatRuntime(Db(os.environ.get("PARTYLINE_DB", os.path.expanduser("~/.partyline.db"))))
 media = MediaStore(runtime.db, media_root(os.environ, runtime.db.path))
+runtime.media = media
 presence = Presence(runtime)
 
 
