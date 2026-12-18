@@ -86,7 +86,12 @@ def blocker(runtime, att: dict) -> str:
     if getattr(runtime, "restart_plan_order", None):
         return "a sequential reattachment plan is active"
     plan = runtime.db.get_restart_plan()
-    if plan is not None and att["id"] in plan["attachment_ids"]:
+    # Older preserved retries can still list processes that are already ready.
+    if plan is not None and att["id"] in plan["attachment_ids"] and (
+        plan["mode"] == "offer"
+        or plan["attempt_count"] == 0
+        or (plan["claim_owner"] and (plan["claim_until"] or 0) > time.time())
+    ):
         return "this attachment is pending in a restart plan"
     if att["id"] in runtime.reattaching:
         return "it is being restored"

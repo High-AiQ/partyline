@@ -1314,24 +1314,20 @@ class CodexThreadHistoryTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(self.receipts, [(self.adapter.att, BEGAN), (self.adapter.att, ENDED)])
 
-    async def test_a_superseded_open_turn_ends_before_the_new_one_begins(self):
-        from partyline.adapters.receipts import BEGAN, ENDED
+    async def test_two_active_turns_on_first_read_emit_one_begin(self):
+        from partyline.adapters.receipts import BEGAN
 
         started = int(self.spawned_at)
         self.write_store(
-            items=[],
             turns=[
-                ("thread-1", "aborted", "inProgress", started, None),
-                ("thread-1", "next", "inProgress", started + 2, None),
+                ("thread-1", "outer", "inProgress", started, None),
+                ("thread-1", "inner", "inProgress", started + 2, None),
             ],
         )
 
         await self.run_tail()
 
-        self.assertEqual(
-            self.receipts,
-            [(self.adapter.att, BEGAN), (self.adapter.att, ENDED), (self.adapter.att, BEGAN)],
-        )
+        self.assertEqual(self.receipts, [(self.adapter.att, BEGAN)])
 
     async def test_startup_digest_in_a_user_message_marks_the_receipt(self):
         prompt = "Continuation debrief: nonce-123 [partyline-claim: att-1/nonce22222222]"
@@ -1472,10 +1468,10 @@ class CodexThreadHistoryTest(unittest.IsolatedAsyncioTestCase):
         from partyline.adapters.receipts import BEGAN
 
         seen = {"t1": "completed"}
-        open_turn = await self.th._emit_turn(
-            self.adapter, "t1", "inProgress", seen, None
-        )
-        self.assertEqual(open_turn, "t1")
+        active_turns: set[str] = set()
+        await self.th._emit_turn(self.adapter, "t1", "inProgress", seen, active_turns)
+        self.assertEqual(active_turns, {"t1"})
+        self.assertEqual(seen, {"t1": "inProgress"})
         self.assertEqual(self.receipts, [(self.adapter.att, BEGAN)])
 
     async def test_poll_errors_do_not_kill_the_tail(self):

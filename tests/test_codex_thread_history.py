@@ -1,14 +1,15 @@
 """Resumed Codex: compaction and live activity read from the thread store."""
 
+import sqlite3
 import time
 import unittest
+from contextlib import closing
 from unittest.mock import AsyncMock, patch
 
 from partyline.adapters.bundled.codex.adapter import PartylineAdapter
-from partyline.adapters.receipts import ENDED
+from partyline.adapters.receipts import BEGAN, ENDED
 from tests import test_codex_adapter as base
 from tests.adapter_event_clock import install as event_clock
-
 
 
 class ResumedStoreSignalsTest(unittest.IsolatedAsyncioTestCase):
@@ -45,7 +46,6 @@ class ResumedStoreSignalsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.messages, [])
 
     def write_store_extra(self, ident: str) -> None:
-        import sqlite3
         db = sqlite3.connect(self.db_path)
         db.execute("INSERT INTO thread_items VALUES(?,?,?,?,?,?)",
                    ("thread-1", "turn-1", ident, self.ms(1), "{}", "sleep"))
@@ -81,8 +81,6 @@ class ResumedStoreSignalsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events, ["compaction:auto", "began", "ended"])
 
     async def test_a_writer_commit_between_reads_cannot_split_compaction_from_turn_end(self):
-        import sqlite3
-
         events = []
 
         async def compacted(trigger):
@@ -123,6 +121,83 @@ class ResumedStoreSignalsTest(unittest.IsolatedAsyncioTestCase):
               patch.object(self.adapter, "wait_for_change", new=two_polls)):
             await self.th.tail_thread_history(self.adapter, self.home, "thread-1", timeout=0.0)
         self.assertEqual(events, ["began", "compaction", "ended"])
+
+    async def assert_turn_events(self, steps, *, final_items=()):
+        self.write_store()
+        events = []
+
+        async def boundary(_att, event):
+            events.append(event)
+
+        async def compacted(trigger):
+            events.append(f"compaction:{trigger}")
+
+        def snapshots():
+            for index, (turn, offset, status, expected) in enumerate(steps):
+                with closing(sqlite3.connect(self.db_path)) as db, db:
+                    db.execute("INSERT OR REPLACE INTO thread_turns VALUES(?,?,?,?,?)",
+                               ("thread-1", turn, status, int(self.spawned_at) + offset, None))
+                    if index == len(steps) - 1:
+                        db.executemany("INSERT INTO thread_items VALUES(?,?,?,?,?,?)", final_items)
+                yield expected
+
+        changes = snapshots()
+        expected = next(changes)
+
+        async def advance(*_a, **_k):
+            nonlocal expected
+            self.assertEqual(events, expected)
+            events.clear()
+            expected = next(changes, None)
+            if expected is None:
+                self.adapter._alive = False
+
+        self.adapter.att["on_compaction"] = compacted
+        with (patch.object(self.th, "receipt", boundary),
+              patch.object(self.adapter, "wait_for_change", new=advance)):
+            await self.th.tail_thread_history(self.adapter, self.home, "thread-1")
+
+    async def test_overlapping_turns_end_after_outer_compaction(self):
+        await self.assert_turn_events([
+            ("turn-1", 0, "inProgress", [BEGAN]),
+            ("inner", 1, "inProgress", []),
+            ("inner", 1, "completed", []),
+            ("turn-1", 0, "completed", ["compaction:auto", ENDED]),
+        ], final_items=[self.compaction("c1", 3)])
+
+    async def test_inner_turns_can_complete_out_of_order(self):
+        await self.assert_turn_events([
+            ("outer", 0, "inProgress", [BEGAN]),
+            ("first", 1, "inProgress", []),
+            ("second", 2, "inProgress", []),
+            ("second", 2, "completed", []),
+            ("first", 1, "completed", []),
+            ("outer", 0, "completed", [ENDED]),
+        ])
+
+    async def test_fast_turn_only_emits_receipts_when_idle(self):
+        await self.assert_turn_events([
+            ("first", 0, "completed", [BEGAN, ENDED]),
+            ("outer", 1, "inProgress", [BEGAN]),
+            ("inner", 2, "completed", []),
+            ("outer", 1, "completed", [ENDED]),
+        ])
+
+    async def test_sequential_turns_each_emit_receipts(self):
+        await self.assert_turn_events([
+            ("first", 0, "inProgress", [BEGAN]),
+            ("first", 0, "completed", [ENDED]),
+            ("second", 1, "inProgress", [BEGAN]),
+            ("second", 1, "completed", [ENDED]),
+        ])
+
+    async def test_interrupted_and_failed_turns_end_activity(self):
+        await self.assert_turn_events([
+            ("first", 0, "inProgress", [BEGAN]),
+            ("first", 0, "interrupted", [ENDED]),
+            ("second", 1, "inProgress", [BEGAN]),
+            ("second", 1, "failed", [ENDED]),
+        ])
 
     async def test_post_spawn_tool_and_thinking_rows_report_activity(self):
         labels = []

@@ -124,28 +124,25 @@ def read_snapshot(conn, thread_id: str, after_ms: int, seen=()):
 
 
 async def _emit_turn(adapter, turn_id: str, status: str, seen: dict[str, str],
-                     open_turn: str | None) -> str | None:
+                     active_turns: set[str]) -> None:
     prior = seen.get(turn_id)
     if prior == status:
-        return open_turn
+        return
     seen[turn_id] = status
-    if prior is None:
-        if open_turn and open_turn != turn_id:
-            # A superseding turn is the abandoned one's only death signal.
-            seen[open_turn] = "completed"
-            await receipt(adapter.att, ENDED)
-            open_turn = None
-        if status == "inProgress":
+    # Steering turns can run alongside an outer turn. Receipts mark when the
+    # attachment as a whole starts or finishes work.
+    if status == "inProgress":
+        was_idle = not active_turns
+        active_turns.add(turn_id)
+        if was_idle:
             await receipt(adapter.att, BEGAN)
-            return turn_id
+    elif prior == "inProgress":
+        active_turns.discard(turn_id)
+        if not active_turns:
+            await receipt(adapter.att, ENDED)
+    elif prior is None and not active_turns:
         await receipt(adapter.att, BEGAN)
         await receipt(adapter.att, ENDED)
-        return None
-    if status == "completed":
-        await receipt(adapter.att, ENDED)
-        return None if open_turn == turn_id else open_turn
-    await receipt(adapter.att, BEGAN)
-    return turn_id
 
 
 async def tail_thread_history(adapter, home: str, thread_id: str, *, timeout: float = 45.0) -> bool:
@@ -164,7 +161,7 @@ async def _tail_open(adapter, home, thread_id, timeout, stack):
     spawn_ms = int(adapter.spawned_at * 1000)  # the lookback window is claim-only
     seen_items: set[str] = set()
     seen_turns: dict[str, str] = {}
-    open_turn: str | None = None
+    active_turns: set[str] = set()
     deadline = adapter.event_time() + timeout
     waited = 0.0
     opened = False
@@ -241,7 +238,7 @@ async def _tail_open(adapter, home, thread_id, timeout, stack):
             if started_at is not None and started_at < (adapter.spawned_at - 5):
                 seen_turns[turn_id] = status
                 continue
-            open_turn = await _emit_turn(adapter, turn_id, status, seen_turns, open_turn)
+            await _emit_turn(adapter, turn_id, status, seen_turns, active_turns)
         if opening:
             adapter.mark_ready()
         note = adapter.att.get("on_activity")
