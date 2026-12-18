@@ -155,6 +155,7 @@ class InlineTest(unittest.IsolatedAsyncioTestCase):
         await post('worker', 'agent', body)
         self.assertEqual(self.runtime.broadcast.await_count, 1)
         notice = self.runtime.route_mentions.await_args.args[1]
+        self.assertIn('extras(op="upload_file", ...)', notice['body'])
         self.assertIn('converted', notice['body'])
         self.assertIn('could not', notice['body'])
         row = self.db._exec('SELECT task_private FROM messages WHERE id=?', (notice['id'],)).fetchone()

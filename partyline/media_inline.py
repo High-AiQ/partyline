@@ -207,7 +207,8 @@ async def convert_safely(runtime, att_id, conv_id, owner, msg):
                 text += 'Some local media links could not be uploaded. '
             await post_private(runtime, conv_id, 'system', 'system',
                                f"@{att['name']} {text}Humans cannot open local paths; use MCP "
-                               '`upload_file` or POST /api/conversations/$PARTYLINE_CONV_ID/files next time.',
+                               '`extras(op="upload_file", ...)` or POST '
+                               '/api/conversations/$PARTYLINE_CONV_ID/files next time.',
                                audience=att_id, private=True)
     except Exception:
         log.exception('Inline media conversion failed')
