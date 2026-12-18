@@ -404,3 +404,78 @@ class CaptainIdleTest(TaskFixture):
         self.assertEqual(self.notices(), [])
         self.presence.returns.pending.pop('captain')
         pending.cancel()
+
+    def cleanups(self):
+        return [row for row in self.db.messages_after('root', 0) if 'Cleanup:' in row['body']]
+
+    async def test_cleanup_is_one_quiet_private_reminder_once(self):
+        await self.setup_tree()
+        self.db._exec("UPDATE task_reviews SET status='done' WHERE conv_id=?", (self.conv_id,))
+        await self.end()
+        (nudge,) = self.cleanups()
+        self.assertEqual(nudge['audience_attachment_id'], 'captain')
+        self.assertIn('detach_worker', nudge['body'])
+        self.assertIn('retire_child', nudge['body'])
+        self.assertIn('«slice»', nudge['body'])
+        self.assertEqual([row for row in self.db.messages_after('root', 0) if '⚠' in row['body']], [])
+        self.presence = Presence(self.runtime)  # a restart keeps the verdict
+        await self.end()
+        self.assertEqual(len(self.cleanups()), 1)
+
+    async def test_cleanup_reminds_again_only_when_the_set_changes(self):
+        await self.setup_tree()
+        self.db._exec("UPDATE task_reviews SET status='done' WHERE conv_id=?", (self.conv_id,))
+        await self.end()
+        self.db.create_conversation('accepted', 'Accepted')
+        self.db._exec("UPDATE conversations SET parent_id='root',accepted_sha='abc' WHERE id='accepted'")
+        await self.end()
+        self.assertEqual(len(self.cleanups()), 2)
+        self.assertIn('«Accepted»', self.cleanups()[1]['body'])
+        await self.end()
+        self.assertEqual(len(self.cleanups()), 2)
+
+    async def test_cleanup_clears_when_cleaned_up_and_when_activity_resumes(self):
+        await self.setup_tree()
+        self.db._exec("UPDATE task_reviews SET status='done' WHERE conv_id=?", (self.conv_id,))
+        await self.end()
+        row = self.db._exec('SELECT items FROM captain_idle_verdicts').fetchone()
+        self.assertTrue(row['items'].startswith('cleanup:'))
+        worker = self.worker.attachment_id
+        await self.presence.started(self.conv_id, worker)
+        self.assertIsNone(self.db._exec('SELECT items FROM captain_idle_verdicts').fetchone())
+        await self.presence.finished(self.conv_id, worker)
+        await self.end()
+        self.assertEqual(len(self.cleanups()), 2)
+        self.db.archive_conversation(self.conv_id)
+        await self.end()
+        self.assertEqual(len(self.cleanups()), 2)
+        self.assertEqual(self.db._exec('SELECT items FROM captain_idle_verdicts').fetchall(), [])
+
+    async def test_cleanup_waits_while_anything_is_running(self):
+        await self.setup_tree()
+        self.db._exec("UPDATE task_reviews SET status='done' WHERE conv_id=?", (self.conv_id,))
+        self.db.create_conversation('other', 'Other')
+        self.db._exec("UPDATE conversations SET parent_id='root',accepted_sha='abc' WHERE id='other'")
+        self.db.add_attachment('busy', 'other', 'busy', 'fake', ['fake'], self.repo, 'owner')
+        self.db.set_attachment_status('busy', 'running', 'owner')
+        await self.presence.started('other', 'busy')
+        await self.end()
+        self.assertEqual(self.cleanups(), [])
+        await self.presence.finished('other', 'busy')
+        self.presence.queue.hold('captain', [{'id': 3}])
+        await self.end()  # the captain's own turn suppresses without resetting
+        self.assertEqual(self.cleanups(), [])
+        self.presence.queue.release('captain', [{'id': 3}])
+        await self.end()
+        self.assertEqual(len(self.cleanups()), 1)
+
+    async def test_open_work_is_alerted_before_cleanup(self):
+        await self.setup_tree()
+        self.db.create_conversation('accepted', 'Accepted')
+        self.db._exec("UPDATE conversations SET parent_id='root',accepted_sha='abc' WHERE id='accepted'")
+        self.db._exec("UPDATE task_reviews SET status='blocked' WHERE conv_id=?", (self.conv_id,))
+        await self.end()
+        self.assertEqual((len(self.notices()), self.cleanups()), (2, []))
+        self.db._exec("UPDATE task_reviews SET status='done' WHERE conv_id=?", (self.conv_id,))
+        await self.end()  # the open work ended; the cleanup verdict never collides with its key
+        self.assertEqual((len(self.notices()), len(self.cleanups())), (2, 1))

@@ -8,6 +8,7 @@ from .goal import goal_rider, task_goal_rider
 from .notice_policy import digest_candidates
 from .accept_sha import handoff_rider
 from .bridge_pack import pack_for
+from .captain_cleanup import cleanup_rider
 from .captain_docs import reminder_line
 from .compaction_events import compaction_count, current_turns
 from .digest_suffix import SuffixGate
@@ -140,13 +141,14 @@ def bind_role_delivery(db, att: dict, runtime=None) -> None:
     # attachments.  A resume therefore starts at the current role just like a
     # fresh attachment; a later role change still produces a new pack.
     previous = initial
-    last_goal = last_staffing = last_handoff = None
+    last_goal = last_staffing = last_handoff = last_cleanup = None
     last_docs_id = None
     last_resource_at = 0.0
     worker_reminder_sent = False
 
     def rider() -> str:
-        nonlocal previous, last_goal, last_staffing, last_handoff, worker_reminder_sent
+        nonlocal previous, last_goal, last_staffing, last_handoff, last_cleanup
+        nonlocal worker_reminder_sent
         nonlocal last_docs_id, last_resource_at
         current = current_role(db, att["id"])
         update = ""
@@ -158,7 +160,7 @@ def bind_role_delivery(db, att: dict, runtime=None) -> None:
         worker_now = current.captained and current.role not in non_worker_roles
         worker_was = previous is not None and previous.captained and previous.role not in non_worker_roles
         if current.role != "lead":
-            last_staffing = last_handoff = None
+            last_staffing = last_handoff = last_cleanup = None
         if current != previous:
             demoted = previous is not None and previous.role == "lead" and current.role != "lead"
             previous = current
@@ -170,7 +172,7 @@ def bind_role_delivery(db, att: dict, runtime=None) -> None:
             elif not update and (demoted or (worker_was and not worker_now)):
                 update = ("Your current role is ordinary participant, not captain. "
                           "Use only your own line's tools.")
-        goal = staffing = handoff = worker = pointer = resource = ""
+        goal = staffing = handoff = cleanup = worker = pointer = resource = ""
         docs, last_docs_id = reminder_line(db, current.conv_id, last_docs_id, current.role)
         if current.role == "lead":
             current_goal = goal_rider(db, current.conv_id)
@@ -179,8 +181,11 @@ def bind_role_delivery(db, att: dict, runtime=None) -> None:
             goal = _delta(current_goal, last_goal, "goal")
             staffing = _delta(current_staffing, last_staffing, "staffing")
             handoff = _delta(current_handoff, last_handoff, "hand-offs")
-            last_goal, last_staffing, last_handoff = (
-                current_goal, current_staffing, current_handoff)
+            current_cleanup = cleanup_rider(db, current.conv_id, runtime=runtime,
+                                            presence=getattr(runtime, "presence", None))
+            cleanup = _delta(current_cleanup, last_cleanup, "cleanup")
+            last_goal, last_staffing, last_handoff, last_cleanup = (
+                current_goal, current_staffing, current_handoff, current_cleanup)
             if time.time() - last_resource_at >= RESOURCE_RIDER_INTERVAL:
                 last_resource_at = time.time()
                 from .attachment_tmp import tmp_resource_line
@@ -209,8 +214,7 @@ def bind_role_delivery(db, att: dict, runtime=None) -> None:
             worker_reminder_sent = False
         return "\n".join(
             part for part in (original_rider(), state_text(db, att["id"], runtime), goal, staffing, handoff,
-                              update, worker,
-                              pointer, docs, resource)
+                              cleanup, update, worker, pointer, docs, resource)
             if part)
 
     att["digest_rider"] = rider
