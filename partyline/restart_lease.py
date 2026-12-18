@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import uuid
+import json
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TypeVar
@@ -29,6 +30,18 @@ DEFAULT_LEASE_TIMING = LeaseTiming()
 
 class RestartPlanLeaseLost(RuntimeError):
     """Another server generation now owns the automatic restart plan."""
+
+
+def narrow_restart_plan(db: Db, plan: RestartPlan, unconfirmed_ids: tuple[str, ...]) -> None:
+    """Preserve only pending continuations under the original, still-live claim."""
+    updated = db._exec(
+        "UPDATE restart_plan SET attachment_ids=?"
+        " WHERE singleton=1 AND mode='automatic' AND token=?"
+        " AND claim_owner=? AND claim_until > ?",
+        (json.dumps(unconfirmed_ids), plan["token"], plan["claim_owner"], time.time()),
+    )
+    if updated.rowcount != 1:
+        raise RestartPlanLeaseLost("automatic reattachment lost its durable lease before saving retries")
 
 
 async def _claim(db: Db, owner: str, timing: LeaseTiming) -> RestartPlan | None:
