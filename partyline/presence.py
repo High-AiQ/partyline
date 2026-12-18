@@ -1,8 +1,5 @@
 """Who is working right now, told by the server rather than by the process.
-A mentioned process is working from the moment it is woken, but nothing it
-writes reaches the line until its turn ends. For an evening's worst
-failures — a lead reassigning work mid-build, two agents writing the same
-files — the room could not tell thinking from dead.
+
 A process cannot post its own liveness: that would be forgeable (`docs/lessons.md`).
 Speech never ends a turn; only the harness or process exit does.
 Those receipts come in pairs: ``began`` when the CLI starts a turn, ``ended`` when it finishes.
@@ -23,6 +20,7 @@ from .solo_line import addressed
 from .presence_contracts import WorkingEvent
 from .presence_queue import DeliveryQueue
 from .presence_delivery import credit_at_turn_end
+from .reattach_queue import clear_unconfirmed_reattaching
 from .speech_echo import is_api_echo
 from .turn_return import ReturnPath
 from .compaction_rotation import turn_ended
@@ -173,6 +171,8 @@ class Presence:
             await self.finished(conv_id, att_id)
             await self.runtime.broadcast_attachment(conv_id, att_id)
             await self.returns.turn_ended(att_id)
+            if open_turn.owner is not None and not getattr(self.runtime, "restart_plan_order", None):
+                clear_unconfirmed_reattaching(self.runtime, att_id, open_turn.owner)
             if await turn_ended(self.runtime, self, att_id, open_turn.owner):
                 return  # being replaced: its held wakes go to the fresh instance
             await self.queue.flush(att_id, turn_ended=True)

@@ -441,6 +441,21 @@ class GuardsTest(RotationFixture):
         await rotation.drain()
         self.assertEqual(len(self.starts), 1)
 
+    async def test_turn_end_keeps_an_active_rotation_swap_blocked(self):
+        await self.reach_the_ask()
+        during_swap = []
+
+        async def end_during_swap(runtime, presence, att, *_args):
+            owner = att["runtime_owner"]
+            await presence.began("root", att["id"], owner=owner)
+            await presence.ended("root", att["id"], owner=owner)
+            during_swap.append((set(runtime.reattaching), set(runtime.unconfirmed_reattaching)))
+
+        with patch.object(rotation, "swap", side_effect=end_during_swap):
+            await self.turn("worker")
+        self.assertEqual(during_swap, [({"worker"}, set())])
+        self.assertNotIn("worker", self.runtime.reattaching)
+
     async def test_a_process_that_cannot_be_restarted_is_left_running(self):
         await self.reach_the_ask()
         self.db._exec("UPDATE attachments SET cwd=? WHERE id='worker'", (os.path.join(self.repo, "missing"),))

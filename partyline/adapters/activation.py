@@ -155,6 +155,14 @@ class Activation:
             return False
         return timestamp >= self.spawned_at - 5
 
+    def startup_prompt_matches(self, text: str) -> bool:
+        """Compare the staged digest with structured input across line endings."""
+        prompt = getattr(self, "_startup_prompt", "")
+        if not prompt:
+            return False
+        normalized_prompt = prompt.replace("\r\n", "\n").replace("\r", "\n")
+        return normalized_prompt in text.replace("\r\n", "\n").replace("\r", "\n")
+
     def mark_startup_delivery_received(self) -> None:
         """A staged startup digest appeared as structured process input."""
         if self._startup_delivery_result is None and not self._stopping:

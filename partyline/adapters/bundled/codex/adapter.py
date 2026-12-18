@@ -292,7 +292,7 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
                     user_text = _item_text(item)
                 elif item.get("type") == "AgentMessage":
                     agent_text = _item_text(item)
-            if user_text is not None and getattr(self, "_startup_prompt", "") in user_text:
+            if user_text is not None and self.startup_prompt_matches(user_text):
                 self.mark_startup_delivery_received()
             if agent_text and agent_text.strip():
                 await self.post(self.att["name"], "agent", agent_text)

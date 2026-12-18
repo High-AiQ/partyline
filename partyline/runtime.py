@@ -55,6 +55,7 @@ class ChatRuntime(DeliveryCreditMixin):
         self.live: dict[str, Adapter] = {}
         self.resume_locks: dict[str, asyncio.Lock] = {}
         self.reattaching: set[str] = set()  # queued behind the durable cursor
+        self.unconfirmed_reattaching: set[str] = set()  # continuation timed out
         # Ids of the restart plan being worked, in order; see reattach_queue.
         self.restart_plan_order: list[str] = []
         self.uncredited: dict[str, dict] = {}

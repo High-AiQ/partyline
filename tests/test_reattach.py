@@ -552,6 +552,8 @@ class ReattachCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             {**self.plan, "attachment_ids": ["one"]}, "greg"
         )
         self.assertEqual(result.unconfirmed, ("sol",))
+        self.assertIn("one", self.runtime.reattaching)
+        self.assertIn("one", self.runtime.unconfirmed_reattaching)
         waiters = set(_CONTINUATIONS) - started
         self.assertEqual(len(waiters), 1)
         new = self.db.add_message("line", "greg", "human", "@sol newer")
@@ -561,6 +563,8 @@ class ReattachCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(asyncio.gather(*waiters), .5)
         self.assertEqual(self.db.get_attachment("one")["last_seen"], new["id"])
         self.assertNotIn("one", self.runtime.uncredited)
+        self.assertNotIn("one", self.runtime.reattaching)
+        self.assertNotIn("one", self.runtime.unconfirmed_reattaching)
 
     async def test_reattach_continues_unstaged_delivery_after_ready_timeout(self):
         from partyline.continuation_delivery import _CONTINUATIONS
@@ -578,6 +582,8 @@ class ReattachCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             {**self.plan, "attachment_ids": ["one"]}, "greg"
         )
         self.assertEqual(result.unconfirmed, ("sol",))
+        self.assertIn("one", self.runtime.reattaching)
+        self.assertIn("one", self.runtime.unconfirmed_reattaching)
         waiters = set(_CONTINUATIONS) - started
         self.assertEqual(len(waiters), 1)
         self.assertEqual(adapter.deliveries, [])
@@ -585,6 +591,44 @@ class ReattachCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(asyncio.gather(*waiters), .5)
         self.assertIn(message["id"], [m["id"] for m in adapter.deliveries[0]])
         self.assertGreaterEqual(self.db.get_attachment("one")["last_seen"], message["id"])
+        self.assertNotIn("one", self.runtime.reattaching)
+        self.assertNotIn("one", self.runtime.unconfirmed_reattaching)
+
+    async def test_late_confirmation_cannot_unblock_a_replacement_activation(self):
+        from partyline import continuation_delivery
+
+        for staged, ident in ((True, "one"), (False, "two")):
+            with self.subTest(staged=staged):
+                att = self.db.get_attachment(ident)
+                message = self.db.add_message("line", "greg", "human", f"@{att['name']} continue")
+                old = ReadyAdapter(self.order, att["name"])
+                old.att["runtime_owner"] = "old"
+                self.runtime.live[ident] = old
+                self.assertTrue(self.db.claim_attachment(ident, "old"))
+                self.runtime.reattaching.add(ident)
+                self.runtime.unconfirmed_reattaching.add(ident)
+
+                async def confirm_and_replace(*_args, ident=ident, mid=message["id"], name=att["name"]):
+                    # Ownership changed after delivery credit, before block cleanup.
+                    self.assertTrue(self.db.set_last_seen(ident, mid, "old"))
+                    self.assertTrue(self.db.set_attachment_status(ident, "exited", "old"))
+                    self.assertTrue(self.db.claim_attachment(ident, "new"))
+                    self.runtime.live[ident] = ReadyAdapter(self.order, name)
+                    self.runtime.live[ident].att["runtime_owner"] = "new"
+                    return True
+
+                if staged:
+                    with patch.object(self.runtime, "confirm_delivery_ids", new=confirm_and_replace):
+                        self.assertTrue(await continuation_delivery.staged_receipt(
+                            self.runtime, old, ident, [message]
+                        ))
+                else:
+                    with patch.object(continuation_delivery, "deliver_continuation", new=confirm_and_replace):
+                        self.assertTrue(await continuation_delivery.continuation_after_ready(
+                            self.runtime, old, ident, [message], 90
+                        ))
+                self.assertIn(ident, self.runtime.reattaching)
+                self.assertIn(ident, self.runtime.unconfirmed_reattaching)
 
     async def test_staged_process_exiting_before_receipt_keeps_cursor(self):
         plan = {**self.plan, "attachment_ids": ["one"]}

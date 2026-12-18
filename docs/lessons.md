@@ -1,5 +1,13 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-18 — A continuation can arrive after its restart deadline
+
+A staged digest can reach the CLI even when its transcript uses different line
+endings. Normalize line endings on both sides before matching. A restart
+deadline leaves an unconfirmed activation blocked, but a late receipt or a
+completed turn from the current owner can release that block. Track the reason
+so a turn completion during a process swap leaves the swap's block in place.
+
 ## 2026-12-17 — A fresh CLI session can inherit an attachment log
 
 Compaction rotation clears the session ID but keeps the attachment ID. Antigravity

@@ -37,6 +37,7 @@ from fastapi import HTTPException
 
 from .line_notes import read_notes
 from .mention_relay import live_manager, post_private
+from .reattach_queue import clear_reattaching
 
 logger = logging.getLogger(__name__)
 GRACE_SECONDS = 3.0
@@ -193,7 +194,7 @@ async def attempt(runtime, presence, att_id: str, owner: str) -> bool:
             raise
         return not alive
     finally:
-        runtime.reattaching.discard(att_id)
+        clear_reattaching(runtime, att_id)
     armed_table(runtime).pop(att_id, None)
     return True
 

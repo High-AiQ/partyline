@@ -78,6 +78,7 @@ from .line_process_routes import asked_self_detach, close_attachment, register_l
 from .message_routes import message_router
 from .message_forward import forward_router
 from .reaction_routes import reaction_router
+from .reattach_queue import clear_reattaching
 from .pin_routes import pin_router
 from .bridge_routes import bridge_router
 from .bridge_service import reconcile_after_restart
@@ -469,13 +470,8 @@ async def resume_attachment(request: Request, att_id: str):
     from .preset_roles import require_resume
     require_resume(runtime.db, att_id, principal=request_principal(request))
     await resume_with_backlog(runtime, att_id, _resume_adapter)
-    # An explicit resume is the operator saying "this one is back". Automatic
-    # recovery leaves an unconfirmed attachment in `reattaching`, which routing
-    # consults *only when no live adapter exists*: it never blocks delivery to
-    # a running process, but once that process exits it swallows the "not
-    # attached" warning and the room hears nothing. Nothing else cleared it, so
-    # the flag outlived the recovery it belonged to.
-    runtime.reattaching.discard(att_id)
+    # An explicit resume supersedes any queued restart recovery for this attachment.
+    clear_reattaching(runtime, att_id)
     return attach_memory_usage(
         await attachment_response(runtime.db.get_attachment(att_id)), runtime.memory_usage.get(att_id)
     )

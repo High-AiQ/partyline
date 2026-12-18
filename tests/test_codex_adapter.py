@@ -107,11 +107,12 @@ class CodexCommandTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adapter.build_command(), command)
 
     async def test_only_a_structured_startup_prompt_receives_the_staged_digest(self):
-        messages = [{"sender": "system", "body": "Continuation debrief: nonce-123"}]
+        messages = [{"sender": "system", "body": "Continue work.\r\nFirst step.\rSecond step."}]
 
-        async def run_with(record: dict) -> PartylineAdapter:
+        async def run_with(record: dict, *, staged: bool = True) -> PartylineAdapter:
             adapter = self.make_resumed_adapter()
-            self.assertTrue(adapter.stage_startup_delivery(messages))
+            if staged:
+                self.assertTrue(adapter.stage_startup_delivery(messages))
             adapter.alive = lambda: True
             adapter._fresh = lambda timestamp: True
             adapter._find_rollout = lambda: "rollout.jsonl"
@@ -128,22 +129,18 @@ class CodexCommandTest(unittest.IsolatedAsyncioTestCase):
             return event_clock(adapter)
 
         prompt = self.make_resumed_adapter().format_digest(messages)
-        received = await run_with(
-            {
-                "type": "event_msg",
-                "timestamp": "2026-08-05T00:00:00Z",
-                "payload": {"type": "user_message", "message": prompt},
-            }
-        )
-        ignored = await run_with(
-            {
-                "type": "event_msg",
-                "timestamp": "2026-08-05T00:00:00Z",
-                "payload": {"type": "agent_message", "message": prompt},
-            }
-        )
+        prompt = prompt.replace("\r\n", "\n").replace("\r", "\n")
+        record = {
+            "type": "event_msg",
+            "timestamp": "2026-08-05T00:00:00Z",
+            "payload": {"type": "user_message", "message": prompt},
+        }
+        received = await run_with(record)
+        unstaged = await run_with(record, staged=False)
+        ignored = await run_with({**record, "payload": {"type": "agent_message", "message": prompt}})
 
-        self.assertTrue(await received.wait_startup_delivery_received())
+        self.assertTrue(received._startup_delivery_result)
+        self.assertIsNone(unstaged._startup_delivery_result)
         self.assertIsNone(ignored._startup_delivery_result)
 
     async def test_timeout_notice_names_codex_without_addressing_it(self):
@@ -1330,8 +1327,8 @@ class CodexThreadHistoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.receipts, [(self.adapter.att, BEGAN)])
 
     async def test_startup_digest_in_a_user_message_marks_the_receipt(self):
-        prompt = "Continuation debrief: nonce-123 [partyline-claim: att-1/nonce22222222]"
-        self.adapter._startup_prompt = prompt
+        prompt = f"Continue work.\nNext step.\n{self.adapter._claim_token}"
+        self.adapter._startup_prompt = prompt.replace("\n", "\r\n")
         self.write_store(
             items=[
                 self.item("u1", "userMessage",
@@ -1343,6 +1340,16 @@ class CodexThreadHistoryTest(unittest.IsolatedAsyncioTestCase):
         await self.run_tail()
 
         self.assertEqual(self.startup_marks, 1)
+
+    async def test_user_message_without_a_staged_digest_leaves_receipt_pending(self):
+        self.write_store(items=[
+            self.item("u1", "userMessage",
+                      {"type": "userMessage", "content": [{"type": "text", "text": "Continue."}]}),
+        ])
+
+        await self.run_tail()
+
+        self.assertEqual(self.startup_marks, 0)
 
     async def test_agent_message_is_not_a_startup_receipt(self):
         prompt = "Continuation debrief: nonce-123 [partyline-claim: att-1/nonce22222222]"

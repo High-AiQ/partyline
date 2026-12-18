@@ -25,6 +25,7 @@ from .attachment_tmp import reap_tmp_dir
 from .system_notice import post_system_notice
 from .mention_relay import post_private
 from .preset_traits import is_emitter
+from .reattach_queue import clear_reattaching
 
 
 def register_attachment_lifecycle_routes(app, runtime, *, start, validate):
@@ -159,7 +160,7 @@ def register_attachment_lifecycle_routes(app, runtime, *, start, validate):
         remove_connection(runtime.db.path, att["id"])
         runtime.uncredited.pop(att["id"], None)
         runtime.unclaimed_noticed.discard(att["id"])
-        runtime.reattaching.discard(att["id"])
+        clear_reattaching(runtime, att["id"])
         await runtime.broadcast(att["conv_id"], AttachmentRemovedEvent(
             attachment_id=att["id"], conversation_id=att["conv_id"],
         ))

@@ -7,6 +7,7 @@ import logging
 
 from .delivery_reservation import reserve_delivery
 from .delivery_credit_accounting import confirm_reserved
+from .reattach_queue import clear_unconfirmed_reattaching
 
 
 async def deliver_continuation(runtime, adapter, att_id: str, messages: list[dict], timeout: float):
@@ -43,11 +44,13 @@ _CONTINUATIONS: set[asyncio.Task] = set()
 
 async def staged_receipt(runtime, adapter, att_id: str, messages: list[dict]) -> bool:
     """Credit staged mail when its transcript receipt arrives, even after a timeout."""
+    owner = adapter.att.get("runtime_owner")
     if not await adapter.wait_startup_delivery_received():
         return False
-    return await runtime.confirm_delivery_ids(
-        att_id, [message["id"] for message in messages], adapter.att.get("runtime_owner")
-    )
+    confirmed = await runtime.confirm_delivery_ids(att_id, [message["id"] for message in messages], owner)
+    if confirmed:
+        clear_unconfirmed_reattaching(runtime, att_id, owner, adapter=adapter)
+    return confirmed
 
 
 def _track(coro) -> asyncio.Task:
@@ -70,9 +73,11 @@ def track_staged_receipt(runtime, adapter, att_id: str, messages: list[dict]) ->
 
 async def continuation_after_ready(runtime, adapter, att_id: str, messages: list[dict], timeout: float):
     """Wait as long as necessary for readiness, then deliver the reserved batch."""
+    owner = adapter.att.get("runtime_owner")
     if not await adapter.wait_ready():
         return False
     await deliver_continuation(runtime, adapter, att_id, messages, timeout)
+    clear_unconfirmed_reattaching(runtime, att_id, owner, adapter=adapter)
     return True
 
 

@@ -14,7 +14,7 @@ from .continuation_delivery import track_continuation, track_staged_receipt
 from .db import Db, RestartPlan
 from .reattach_liveness import (mark_unlive_exited, report_live, report_reattach_failure,
                                 report_timeout_exit)
-from .reattach_queue import post_finish_notices, post_start_notices
+from .reattach_queue import clear_reattaching, post_finish_notices, post_start_notices
 from .resource_budget import clear_stale_restart_rows
 from .restart_capabilities import adapter_listens
 from .restart_scope import covered_conversation_ids, skip_reason
@@ -30,6 +30,7 @@ class ReattachRuntime(Protocol):
     db: Db
     live: dict[str, Adapter]
     reattaching: set[str]
+    unconfirmed_reattaching: set[str]
     restart_plan_order: list[str]
 
     async def post_message(
@@ -79,6 +80,7 @@ async def run_sequence(
     attachment_ids = plan["attachment_ids"]
     if ensure_owned is not None:
         ensure_owned()
+    clear_reattaching(runtime, *attachment_ids)
     runtime.reattaching.update(attachment_ids)
     runtime.restart_plan_order = list(attachment_ids)
     # A line whose processes are recovering hears about it on that line,
@@ -90,7 +92,7 @@ async def run_sequence(
             f"☏ {start} after the dogfood restart\n\nContinuation debrief: {debrief}",
         )
     except BaseException:
-        runtime.reattaching.difference_update(attachment_ids)
+        clear_reattaching(runtime, *attachment_ids)
         runtime.restart_plan_order = []
         raise
     ready: list[str] = []
@@ -109,18 +111,19 @@ async def run_sequence(
             if attachment is None:
                 failed.append(attachment_id)
                 failure_details.append(f"{attachment_id}: attachment missing")
-                runtime.reattaching.discard(attachment_id)
+                clear_reattaching(runtime, attachment_id)
                 continue
             reason = skip_reason(runtime.db, attachment, plan["created_at"])
             if reason:
                 skipped.append(reason)
-                runtime.reattaching.discard(attachment_id)
+                clear_reattaching(runtime, attachment_id)
                 continue
             expected_owners[attachment_id] = attachment["runtime_owner"]
             line, name = attachment["conv_id"], attachment["name"]
             if await report_live(runtime, attachment_id, line, name):
                 ready.append(name)
                 continue
+            adapter = None
             continuation_confirmed = False
             try:
                 cut = turn_marker.was_interrupted(runtime.db, attachment_id)
@@ -139,25 +142,29 @@ async def run_sequence(
                 adapter = resumed.adapter
                 expected_owners[attachment_id] = adapter.att.get("runtime_owner")
                 continuation_confirmed = not pending
-                if pending and resumed.startup_delivery_staged:
-                    receipt = track_staged_receipt(runtime, adapter, attachment_id, pending)
-                    delivered = await asyncio.wait_for(
-                        asyncio.shield(receipt), timeout=ready_timeout,
-                    )
-                    if not delivered:
-                        raise RuntimeError("the continuation was not credited to this activation")
-                    continuation_confirmed = True
-                if pending and not resumed.startup_delivery_staged:
-                    delivery = track_continuation(
-                        runtime, adapter, attachment_id, pending, ready_timeout
-                    )
-                    if not await asyncio.wait_for(asyncio.shield(delivery), ready_timeout):
+                if pending:
+                    if resumed.startup_delivery_staged:
+                        delivery = track_staged_receipt(runtime, adapter, attachment_id, pending)
+                    else:
+                        delivery = track_continuation(
+                            runtime, adapter, attachment_id, pending, ready_timeout
+                        )
+                    # Leave the delivery running. Check the task itself so a
+                    # receipt coinciding with the deadline can still settle.
+                    await asyncio.wait({delivery}, timeout=ready_timeout)
+                    if not delivery.done():
+                        raise TimeoutError
+                    if not delivery.result():
+                        if resumed.startup_delivery_staged:
+                            raise RuntimeError("the continuation was not credited to this activation")
                         raise RuntimeError("the process exited before claiming its session")
                     continuation_confirmed = True
-                elif adapter_listens(ADAPTER_METADATA.get(attachment["adapter"], {})):
+                if (not pending or resumed.startup_delivery_staged) and adapter_listens(
+                    ADAPTER_METADATA.get(attachment["adapter"], {})
+                ):
                     if not await asyncio.wait_for(adapter.wait_ready(), timeout=ready_timeout):
                         raise RuntimeError("the process exited before claiming its session")
-                runtime.reattaching.discard(attachment_id)
+                clear_reattaching(runtime, attachment_id)
             except TimeoutError:
                 if detail := await report_timeout_exit(runtime, adapter, attachment_id, line, name):
                     failed.append(name)
@@ -170,6 +177,9 @@ async def run_sequence(
                     detail = "still settling"
                 else:
                     unconfirmed[attachment_id] = name
+                    if (adapter is not None and runtime.live.get(attachment_id) is adapter
+                            and attachment_id in runtime.reattaching):
+                        runtime.unconfirmed_reattaching.add(attachment_id)
                     detail = "running but its continuation is still unconfirmed"
                 await runtime.post_message(
                     line,
@@ -201,11 +211,7 @@ async def run_sequence(
     finally:
         # Keep unconfirmed processes queued to avoid routing to an unready
         # pty; automatic plans remain durable and retry on restart.
-        runtime.reattaching.difference_update(
-            attachment_id
-            for attachment_id in attachment_ids
-            if attachment_id not in unconfirmed
-        )
+        clear_reattaching(runtime, *(ident for ident in attachment_ids if ident not in unconfirmed))
 
     await mark_unlive_exited(runtime, list(expected_owners), expected_owners)
 

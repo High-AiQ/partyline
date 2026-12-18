@@ -10,6 +10,7 @@ from .contracts import (
     RestartPlanRequest, RestartPlanResponse,
 )
 from .db import RestartPlan
+from .reattach_queue import clear_reattaching
 from .reattach_sequence import (
     ReattachResult, ReattachRuntime, ResumeAttachment,
     ResumedAttachment as ResumedAttachment, run_sequence,
@@ -168,7 +169,7 @@ class ReattachCoordinator:
                     f"left active; plan-owned attachments without one were marked exited. "
                     f"Debrief: {first_line}",
                 )
-                self.runtime.reattaching.difference_update(plan["attachment_ids"])
+                clear_reattaching(self.runtime, *plan["attachment_ids"])
             return result
         return await run_automatic_restart_plan(self.runtime.db, operation)
 

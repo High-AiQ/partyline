@@ -209,9 +209,9 @@ async def _tail_open(adapter, home, thread_id, timeout, stack):
             if item_type == "userMessage":
                 adapter.observe_claim(raw)
                 item = parse_item(item_type, raw) or {}
-                await adapter.observe_paste_text(user_text(item))
-                prompt = getattr(adapter, "_startup_prompt", "")
-                if prompt and prompt in user_text(item):
+                text = user_text(item)
+                await adapter.observe_paste_text(text)
+                if adapter.startup_prompt_matches(text):
                     adapter.mark_startup_delivery_received()
                 continue
             if item_type == "contextCompaction":
