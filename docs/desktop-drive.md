@@ -54,6 +54,11 @@ little-endian signed PCM16 take. Set `final` on the last chunk.
 | press, hold, release | key (press accepts a plus-separated chord) |
 | wait | ms |
 
+One planner `type` action accepts up to 4,096 characters. The server sends at
+most 250 characters per `drive_cmd`, each with a distinct `cmd_id` and an
+eight-second acknowledgement deadline. It waits for a successful acknowledgement
+and rechecks control before sending the next chunk.
+
 Use zero-based JPEG pixels for commands and human input. The helper maps them to
 the captured monitor. Missing x and y for instant click, double and scroll mean
 the current pointer. Acknowledge each command with its `cmd_id` after execution.

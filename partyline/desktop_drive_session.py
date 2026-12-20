@@ -16,6 +16,7 @@ from .op_timing import pushed
 from .transcriber import DEFAULT_MAX_BYTES
 
 SOCKET_ERRORS = (OSError, RuntimeError, WebSocketDisconnect, TimeoutError)
+MAX_TYPE_CHUNK = 250  # At 15 ms per character, allow 3.75 s of the 8 s ACK window for typing.
 
 
 class DriveSession:
@@ -193,6 +194,14 @@ class DriveSession:
             future.set_result(message.ok)
 
     async def command(self, verb, args):
+        if verb == "type" and len(args["text"]) > MAX_TYPE_CHUNK:
+            text = args["text"]
+            for start in range(0, len(text), MAX_TYPE_CHUNK):
+                await self._checked_dispatch(verb, {"text": text[start:start + MAX_TYPE_CHUNK]})
+        else:
+            await self._checked_dispatch(verb, args)
+
+    async def _checked_dispatch(self, verb, args):
         if not self.hub.connected(self.device) or not self.owner.valid(self.db):
             self.hub.drop(self)
             raise asyncio.CancelledError

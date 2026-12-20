@@ -99,6 +99,47 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.session.run(text="click")).status, "error")
             plan.assert_not_called()
 
+    async def test_long_type_waits_for_each_chunk_ack(self):
+        text = "a" * 249 + "🌱" + ' β\n" ' * 90
+        self.ack = None
+        task, result = self.session.submit(text="type " + json.dumps(text))
+        self.addCleanup(task.cancel)
+        chunks = []
+        ids = set()
+        for length in (250, 250, 200):
+            await asyncio.wait_for(self.command.wait(), 1)
+            self.command.clear()
+            cmd = self.sent[-1]
+            self.assertEqual(cmd["verb"], "type")
+            self.assertEqual(set(self.session.pending), {cmd["cmd_id"]})
+            self.assertNotIn(cmd["cmd_id"], ids)
+            ids.add(cmd["cmd_id"])
+            chunks.append(cmd["args"]["text"])
+            self.assertEqual(len(chunks[-1]), length)
+            self.session.ack(Ack(**cmd, ok=True))
+        await asyncio.wait_for(task, 1)
+        self.assertEqual("".join(chunks), text)
+        self.assertEqual(result.actions, [{"verb": "type", "args": {"text": text}}])
+
+    async def test_takeover_during_typing_stops_remaining_chunks(self):
+        self.ack = None
+        run = asyncio.create_task(self.session.run(text='type "' + "x" * 700 + '"'))
+        await asyncio.wait_for(self.command.wait(), 1)
+        first = self.sent[-1]
+        await self.session.user_input(UserInput(kind="key", session_id=self.session.id))
+        self.session.ack(Ack(**first, ok=True))
+        result = await asyncio.wait_for(run, 1)
+        self.assertTrue(result.paused_by_user)
+        self.assertFalse(self.session.pending)
+        self.assertEqual([m["args"]["text"] for m in self.sent if m.get("verb") == "type"], ["x" * 250])
+
+    async def test_type_rechecks_connection_after_ack(self):
+        self.hub.connected.side_effect = [True, False]
+        result = await self.session.run(text='type "' + "x" * 700 + '"')
+        self.assertEqual(result.status, "aborted")
+        self.hub.drop.assert_called_once_with(self.session)
+        self.assertEqual([m["args"]["text"] for m in self.sent if m.get("verb") == "type"], ["x" * 250])
+
     async def test_immediate_order_and_turn_refresh(self):
         seen = []
 
