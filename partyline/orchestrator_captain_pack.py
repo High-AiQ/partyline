@@ -8,18 +8,23 @@ DEFAULT_POLICY = {
     'min_verification_scope': 'affected_checks', 'require_new_tests': False,
 }
 
-_BASE_GUIDANCE = (
-    'Use captain(op="review_env") for reviewer environment gaps; reuse commands the '
-    'implementer already reported in its gates. '
-    'Do not promise future work without a wake source. Act on idle alerts. '
-    'create_task delivers the goal; tasks() lists status and staffing. '
-    'Goal decisions: new work → create_task; active task → set_task_goal; approved/done task → reopen_task. '
-    'Never just message an approved/done task with new work. '
-    'For a sub-captain, use create_child then captain(op="set_goal"). Child captains report by @mention. '
-    'get_media opens linked root media; root messages are private. '
+_DEPTH_RULE = 'Captains can create only direct children at depth 1 from a root at depth 0. '
+
+_ROOT_GUIDANCE = (
+    'Delegate directly via create_task. '
+    'Use mode="express" for review-free prototypes. "full" (default) applies the active policy. '
     'Choose from free implementers or list_presets. Spread models, do not default to your own, '
     'and say which preset took which task. On full tasks honor the configured default_review: '
     'omit review in create_task unless a person asks for a different reviewer. '
+)
+
+_BASE_GUIDANCE = (
+    'Use captain(op="review_env") for reviewer environment gaps. Reuse commands the '
+    'implementer already reported in its gates. '
+    'Do not promise future work without a wake source. Act on idle alerts. '
+    'tasks() lists status and staffing. Active task → set_task_goal. Approved/done → reopen_task. '
+    'Never just message an approved/done task with new work. '
+    'get_media opens linked root media. Root messages are private. '
     'Attach Emitter presets with staffing_role=emitter; resume via captain(op="resume_worker"). '
     'For review=captain, review the reported SHA in managed review worktrees and call '
     'review_verdict(approve|changes, findings). Staffed verdicts are reviewer-only; override=true '
@@ -31,8 +36,8 @@ _BASE_GUIDANCE = (
     'none. Use one batch input form. The initial pass runs each repository suite and one combined e2e run. '
     'Limit fixes to reported failures: reopen responsible tasks or fix in place if allowed. Give the '
     'follow-up suite the failed test IDs and fix SHAs. Rerun only previously failing tests and tests '
-    'affected by the fixes; '
-    'rerun the full suite for broad/high-risk fixes or when a person requests it. Suite workers deliver '
+    'affected by the fixes. '
+    'Rerun the full suite for broad/high-risk fixes or when a person requests it. Suite workers deliver '
     'branch/SHA, results, attribution. You integrate and open the PR after a pass. Include '
     'batch version numbers in goals. '
     'For impl-<tag>/review-<tag>, use message_task(conv_id, text, to=implementer|reviewer) for active work. '
@@ -61,6 +66,11 @@ def build_orchestrator_pack(policy):
     editing = ('You may edit directly on this line and delegate independent tasks via create_task. '
                'Keep the write fence, file ownership, and merge guards.' if can_edit else
                'Create tasks, read their structured results, merge and push. Do not implement.')
+    delegation = f'{editing} {modes[guidance_scope]} {_ROOT_GUIDANCE}'
+    if values.get('parent_id'):
+        delegation = ('You cannot create tasks or child lines. Manage existing children or assign '
+                      'workers on this line. Ask the root captain for new tasks. '
+                      + ('You may edit directly. ' if can_edit else 'Do not implement. '))
     tests = ('Require new tests where applicable.' if values['require_new_tests'] else
              'There is no automatic requirement to author new tests; focus on relevant evidence.')
     return (
@@ -74,9 +84,8 @@ def build_orchestrator_pack(policy):
         f"default_verification={scope} min_verification={values['min_verification_scope']} "
         f"require_new_tests={str(bool(values['require_new_tests'])).lower()}.\n"
         'Review floor: none allows any policy, captain requires review, preset requires a separate reviewer. '
-        f'{editing} {modes[guidance_scope]} {tests} '
+        f'{_DEPTH_RULE}{delegation}{tests} '
         'Waits: before any wait longer than about 10 minutes, post a one-line status to your line. '
-        'Use mode="express" for review-free prototypes. "full" (default) applies the active policy. '
         f'{_BASE_GUIDANCE}'
         'Use captain(op="promote_task", args={conv_id, sha?, review?, verification_scope?, evidence?}) '
         'to promote an express prototype at its committed SHA, keeping its worktree, branch '

@@ -17,26 +17,18 @@ choose the parent line. Appointment is deterministic and never inferred from
 chat: a person, the line's captain, or an ancestor captain appoints through
 `POST /lead`, and anyone else gets 403 — a line with no captain waits for a
 person. Granting a captain delegates control of work beneath that line. Ordinary
-participants keep access to their own line; a manager can create child lines,
-attach participants, assign work, and inspect descendant progress. Unrelated
-lines remain outside that machine credential's scope. Removing the manager role
-changes authorization on the next request.
+participants keep access to their own line. Managers can attach participants,
+assign work, and inspect descendant progress. Only a root captain can create
+child lines. Unrelated lines remain outside that machine credential's scope.
+Removing the manager role changes authorization on the next request.
 
-The manager receives the **manager pack** when the role applies
-(`partyline/role_briefing.py`). Its first rule: a manager manages and does not
-implement — no code, renders, or paid calls of its own, no file-by-file
-ownership lists; it spins up a sub-line with a captain, briefs it at a high
-level with the context it needs, reviews, decides, and reports. That rule also
-rides every manager wake next to the goal, because it is the one a manager
-drifts from mid-project. Then the loop it runs — record the goal, split only
-independent slices and staff them from the person's presets, one addressee per
-assignment with the acceptance criterion, wait for the return, verify the whole,
-tell the person once — plus the ask-first list and one worked example. The
-example is deliberate: in fleet trials, weak models copied the shape they were
-shown far more reliably than they followed rules. Ordinary implementers do not
-receive it. A role change is reflected in the next wake's instructions; hiding
-instructions is a context optimization, while the server's authorization checks
-enforce the boundary.
+The manager receives the **captain pack** when the role applies
+(`partyline/role_briefing.py`). By default the root captain delegates independent
+slices directly with `create_task`, reviews the results, decides what to accept,
+and reports back. Each assignment names one implementer and gives a goal with
+the context and acceptance criteria the worker needs. A person can enable
+direct implementation in the root's captain policy. A role change is reflected
+in the next wake's instructions. The server checks permissions on each request.
 
 Two more rules ride the pack. Before accepting handed-up work — a child line's
 branch and report, or a same-line worker's commit — the captain ensures an
@@ -82,14 +74,17 @@ pack splits independent slices and the person overrides in a clause.
 
 ## Depth, worktrees, and where work goes
 
-Depth is a line's ancestor count; a root line is depth 0. A machine may create
-child lines only above `MAX_CAPTAIN_DEPTH` (2): a line at the cap is a **leaf**,
-and its captain receives a pack that says so — staff this line from the
-presets, assign, review, report up — instead of the "spin up a sub-line"
-procedure that had every captain spawning another. The pack is gated on being
-captain, not on the create-child permission, so a leaf captain is never
-mistaken for an ordinary participant. `GET /api/capabilities` reports `depth`
-and `max_depth`. People are never boxed by the cap.
+Depth counts ancestors. A root line has depth 0. Its captain can use
+`create_task` or `create_child` to create direct children at depth 1
+(`MAX_CAPTAIN_DEPTH`). At depth 1 or deeper, both operations return HTTP 403
+for captains. `GET /api/capabilities` reports `depth` and `max_depth` and
+omits both creation actions for these captains.
+
+Existing trees stay in place. Captains at any depth can manage their existing
+tasks, including listing, messaging, reopening, accepting and retiring them.
+A captain without active children can staff its own line. People can create
+lines and tasks at any depth. The separate rule that task lines cannot host
+children still applies to everyone.
 
 A child line is placed when it is born. If the parent line works inside a git
 repository, the child gets `<repo>/.partyline-worktrees/<slug>` on branch
@@ -416,13 +411,10 @@ Code reads it from `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, codex from a
 `-c model_auto_compact_token_limit` override — and 0 leaves the CLI's own
 tuned default alone.
 
-The rule is symmetric. A line that already carries live workers — attached by
-its parent captain or by a person — cannot be split by its captain: `POST
-…/children` is refused with the workers' names, `create_child` leaves its
-capabilities, and its pack and every goal rider say "the workers on this line
-are yours: assign them". Before this, a captain handed a worker read "spin up a
-sub-line" in its pack and did exactly that, staffing a second copy of the same
-preset on the grandchild while the first sat idle.
+When a non-root line already carries live workers, its captain assigns
+them on that line. `POST …/children` names the workers in the refusal.
+The depth cap still applies after they leave. A live process on the root
+does not prevent its captain from creating tasks or direct children.
 
 ## The checkout a line works in
 
@@ -472,8 +464,7 @@ A child line is born briefed. `POST /api/conversations/<parent>/children` takes
 manager's every wake; the topic is the standing context every process on that
 line reads — where things are, the budget, the gates, the acceptance criterion.
 Both are announced on the child line so the hand-off is on the record. A
-captain cannot read its parent's line, so what is not in the brief it does not
-know; the manager pack asks for both fields every time a slice is split off.
+captain cannot read its parent's line, so include the context it needs in the brief.
 The appointed manager is rung the moment it is appointed, with a private
 notice that carries the manager pack in its digest, so a process that appoints
 itself mid-turn reads the pack before it acts further — the first live root
@@ -870,10 +861,10 @@ flag nothing is detached, and `retire_child` (or `DELETE /api/attachments/<id>`)
 
 | Need | Operation |
 | --- | --- |
-| New orchestrator task | `create_task(name, goal, implementer, review)` |
+| Delegate a new task from the root | `create_task(name, goal, implementer, review)` |
 | Change an active task's goal | `set_task_goal(conv_id, goal)` |
 | Continue an approved or done task with a new goal | `reopen_task(conv_id, goal)` |
-| New sub-captain line | `create_child(conv_id, name, goal)`; edit later with `set_goal(child_conv_id, goal)` |
+| Direct child of the root outside the task workflow | `create_child(conv_id, name, goal)`, then `set_goal(child_conv_id, goal)` for later changes |
 
 `create_task` and `create_child` store the goal on the new child line. For task
 operations, `conv_id` is the task line's ID, not the root captain's ID. For
@@ -1330,7 +1321,7 @@ full contract is `docs/contracts/line-bridge.md`; the code is
 
 All captains use the orchestrator pack. Existing lines are migrated to
 `captain_mode: "orchestrator"`; the API accepts that value and rejects the retired
-`manager_tree` value. Hierarchies and sub-captains remain available. A person can
+`manager_tree` value. Child captains can manage existing work. A person can
 set a root's `default_review_policy` using `PUT /api/conversations/<root>/captain-style`;
 it defaults to `captain` and may also be `none` or an exact reviewer preset name.
 A person also sets `captain_can_implement`, `min_review_policy`, `default_verification_scope`,
@@ -1344,15 +1335,15 @@ worktree, branch and implementer; it is then accepted directly or reviewed at th
 Preset role traits govern agent staffing. Implementers need **Fast implementer**. Captains,
 successors and reviewers need **Can manage a line**. A preset can combine either or both
 with **Reads images**. A person can directly attach, resume, replace or appoint ordinary
-processes. Agents check the current preset for subsequent staffing. When attaching a
-sub-captain, select the captain role to appoint it on a line without a captain. A named
+processes. Agents check the current preset for subsequent staffing. To appoint a captain
+on a line without one, select the captain role when attaching a process. A named
 default review policy must satisfy the reviewer requirement. The built-in `captain` policy
 uses the orchestrator itself. The minimum review floor applies to full tasks and express
 promotions. `none` allows any review policy, `captain` requires captain review or a separate
 reviewer preset, and `preset` requires a separate reviewer preset. A preset name saved as a
 floor by an older release is read as `preset`.
 
-An orchestrator creates tasks through `create_task(name, goal, implementer, review)`.
+A root captain creates tasks through `create_task(name, goal, implementer, review)`.
 The task goal is capped at 20,000 characters; longer briefs live in a committed file
 that the goal names: see `docs/task-briefs.md`.
 The server creates each task line in a managed worktree, attaches exactly one
@@ -1452,6 +1443,16 @@ root captain calls `POST …/task/implementer` (the `restart_implementer` tool) 
 implementing, idle or blocked task. It resumes the implementer's own session where the
 adapter supports it, tells it `resumed by <actor>; continue the task: …`, and hands the
 return path from the root to it; `409` if it is still running.
+
+If placement or staffing failed before the first attachment, the task's parent
+captain or a person can also use `restart_implementer` to finish setup. This works
+at any depth. The server uses the saved task ID, implementer ID, goal and pinned
+workspace commits. For tasks saved before workspace pinning, restart reuses
+the registered managed worktree only after verifying its repository, branch
+and recorded base commit. The server refuses to guess a missing base from
+the parent branch. Restart applies no new write grants and uses the default memory
+budget when no attachment exists. A failed repair leaves the reservation available
+for another attempt.
 
 After a server restart the restart plan reattaches previously attached task workers one at a
 time, so a worker can be neither live nor detached for a while. Until the plan reaches it, the

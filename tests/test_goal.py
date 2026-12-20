@@ -96,8 +96,8 @@ class GoalRiderTest(unittest.TestCase):
         self.db._exec("UPDATE conversations SET goal=? WHERE id=?", ("finish  the\nbook", "line"))
         self.assertEqual(
             goal_rider(self.db, "line"),
-            "(goal you are seeing through: finish the book; you are the captain — delegate to a "
-            "sub-captain, review, decide; you do not implement)",
+            "(goal you are seeing through: finish the book; you are the captain — delegate via "
+            "create_task, review, decide. Do not implement)",
         )
 
     def test_the_manager_carries_the_goal_and_the_implementer_does_not(self):

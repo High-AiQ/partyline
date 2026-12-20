@@ -125,7 +125,7 @@ async def restart_implementer(runtime, actor, conv_id):
         require_named_role(db, row['implementer_preset'], 'implementer')
         att = db.get_attachment(row['implementer_id']) if row['implementer_id'] else None
         if att is None:
-            raise HTTPException(409, 'this task has no implementer attachment to restart')
+            return await _recover_reservation(runtime, actor, row)
         if is_queued(runtime, att['id']):
             raise HTTPException(409, queued_detail('implementer'))
         if att['status'] in LIVE_STATUSES:
@@ -150,6 +150,27 @@ async def restart_implementer(runtime, actor, conv_id):
     if actor.attachment_id:
         handed_to(runtime, actor.attachment_id, att['id'])
     return task(db, conv_id)
+
+
+async def _recover_reservation(runtime, actor, row):
+    """Finish initial placement or staffing for this exact reservation, even below the depth cap."""
+    from .orchestrator_service import finish_creation
+
+    db, conv_id = runtime.db, row['conv_id']
+    async with task_lock(runtime, f"create:{row['root_id']}"):
+        # A concurrent create_task retry may have finished while we waited.
+        row = task(db, conv_id)
+        conv = db.get_conversation(conv_id)
+        if (not row or not conv or conv['archived_at'] or row['status'] not in ('implementing', 'idle')
+                or not row['implementer_id'] or db.get_attachment(row['implementer_id'])):
+            raise HTTPException(409, 'no pending implementer reservation to recover')
+        require_root(db, actor, row['root_id'])
+        result = await finish_creation(runtime, actor, row, retry=True)
+        if result['creation_error']:
+            raise HTTPException(409, result['creation_error'])
+        if actor.attachment_id:
+            handed_to(runtime, actor.attachment_id, row['implementer_id'])
+        return result
 
 
 async def reviewer_exited(runtime, att_id):

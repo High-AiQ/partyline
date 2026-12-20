@@ -10,10 +10,11 @@ from .line_worktree import WORKTREES_DIR, _git, line_cwd, repo_root, rev
 from .suite_workspaces import workspace_for
 from .system_notice import post_system_notice
 from .task_workspaces import (
-    WorkspaceUnavailable, _add, describe, place_task, prepare_task, register_workspaces, workspaces)
+    WorkspaceUnavailable, _add, describe, place_task, prepare_task, register_workspaces,
+    repositories_under, workspaces)
 from .workspace_bases import InvalidSelector, UpstreamUnavailable
 from .worktree_paths import branch_name
-from .worktree_recovery import add_worktree, remove_registration
+from .worktree_recovery import add_worktree, registrations, remove_registration
 
 
 async def run_placement(function, *args):
@@ -51,6 +52,71 @@ async def replay_notices(runtime, actor, row, goal):
         if not db._exec("SELECT 1 FROM messages WHERE conv_id=? AND sender_type='system' AND body=?",
                         (conv_id, notice)).fetchone():
             await post_system_notice(runtime, conv_id, notice, actor=actor)
+
+
+async def finish_placement(runtime, actor, row, goal, retry):
+    """Restore a reservation before deriving the brief from its final workspace paths."""
+    from .goal import set_goal
+    from .orchestrator_store import task
+    from .orchestrator_suite import suite_goal
+
+    db, conv_id = runtime.db, row['conv_id']
+    suite = row['suite_repositories']
+    if goal is None and 'starts' not in row['workspace_plan']:
+        # A legacy restart has no pins for rebuilding an absent workspace.
+        await run_placement(verify_legacy_workspace, db, row)
+        repaired = False
+    else:
+        repaired = await run_placement(ensure_creation, db, row, suite)
+    updated = task(db, conv_id) if suite else row
+    if goal is None:
+        goal = row['goal']
+        if suite:
+            # A saved goal may predate a lost registration or have been set while it was missing.
+            for snapshot in (updated, row):
+                suffix = suite_goal('', snapshot)
+                if goal.endswith(suffix):
+                    goal = goal.removesuffix(suffix)
+                    break
+    if retry and not db.get_attachment(row['implementer_id']):
+        await replay_notices(runtime, actor, row, goal.strip())
+    if suite:
+        set_goal(db, conv_id, suite_goal(goal, updated))
+    return repaired, goal
+
+
+def verify_legacy_workspace(db, row):
+    """Reuse only a registered, managed checkout at its original base. Never guess from parent HEAD."""
+    spaces = workspaces(db, row['conv_id'])
+    folder = line_cwd(db, row['root_id'])
+    cwd = (db.get_conversation(row['conv_id']) or {}).get('cwd')
+    if not folder or not cwd or not spaces:
+        raise WorkspaceUnavailable('legacy task has no registered workspace')
+    folder = os.path.realpath(repo_root(folder) or folder)
+    cwd = os.path.realpath(cwd)
+    if os.path.dirname(cwd) != os.path.join(folder, WORKTREES_DIR):
+        raise WorkspaceUnavailable('legacy task has no managed working directory')
+    if len(repositories_under(cwd)) != len(spaces):
+        raise WorkspaceUnavailable('incomplete legacy task workspace registrations')
+    for item in row['suite_repositories']:
+        if not workspace_for(spaces, item['repository']):
+            raise WorkspaceUnavailable(f"missing legacy suite workspace for {item['repository']}")
+    for space in spaces:
+        repo, path = (os.path.realpath(space[key]) for key in ('repository', 'path'))
+        if repo != folder and not repo.startswith(folder + os.sep):
+            raise WorkspaceUnavailable(f'legacy task repository outside the parent workspace: {repo}')
+        expected = os.path.normpath(os.path.join(cwd, os.path.relpath(repo, folder)))
+        if (path != expected or not os.path.isfile(os.path.join(path, '.git'))
+                or repo_root(path) != repo or space['branch'] != branch_name(cwd)):
+            raise WorkspaceUnavailable(f'invalid legacy task workspace for {repo}')
+        try:
+            registered = any(os.path.realpath(entry['worktree']) == path
+                             and entry.get('branch') == f"refs/heads/{space['branch']}"
+                             and entry.get('HEAD') == space['base_sha'] for entry in registrations(repo))
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise WorkspaceUnavailable(str(exc)) from exc
+        if not registered or rev(path, 'rev-parse', '--verify', 'HEAD^{commit}') != space['base_sha']:
+            raise WorkspaceUnavailable(f'legacy task workspace does not match its recorded base for {repo}')
 
 
 def ensure_creation(db, row, selected=None):

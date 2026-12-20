@@ -181,7 +181,7 @@ async def worker_lost(runtime, att_id, value):
 
 async def spawn_refused(runtime, row, detail, *, implementer=False):
     role = 'implementer' if implementer else 'reviewer'
-    retry = 'create_task with the same assignment' if implementer else 'request_review'
+    retry = 'restart_implementer' if implementer else 'request_review'
     text = f"{role} admission/spawn refused: {detail}. Retry {retry} after capacity is available."
     await tell(runtime, row['implementer_id'], text)
     from .hierarchy import lead_attachment

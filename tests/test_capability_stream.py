@@ -440,50 +440,59 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         await self.open_stream(attachment_id, line, stream_key)
         return self.initial_payloads[stream_key or attachment_id]
 
-    async def test_starting_worker_pushes_only_to_capabilities_that_change(self):
-        first = {ident: await self.open_stream(ident, line) for ident, line in (
-            ("captain", "alpha"), ("observer", "alpha"), ("unrelated", "beta"))}
-        reads = {ident: asyncio.create_task(anext(stream))
-                 for ident, stream in self.streams.items()}
+    async def assert_streams_quiet(self, *idents):
+        # Drain real invalidations, stopping each stream just as it would block.
+        # A stream that ended early (e.g. a detached worker) never reaches idle.
+        idle = set()
+        wait = self.versions.wait_for_change
+
+        async def drain(attachment_id, since):
+            if since == self.versions.generation(attachment_id):
+                idle.add(attachment_id)
+                return None
+            return await wait(attachment_id, since)
+
+        with patch.object(self.versions, "wait_for_change", drain):
+            for ident in idents:
+                self.assertIsNone(await anext(self.streams[ident], None), ident)
+        self.assertEqual(idle, set(idents))
+
+    async def test_starting_worker_keeps_depth_one_capabilities_unchanged(self):
+        await self.open_stream("captain", "alpha")
+        await self.open_stream("observer", "alpha")
+        await self.open_stream("unrelated", "beta")
+        before = self.versions.generation("captain")
 
         self.db.add_attachment("worker", "alpha", "worker", "fake", ["fake"],
                                self.directory.name, "owner")
 
-        captain_line = json.loads(await reads["captain"])
-        self.assertNotEqual(captain_line["version"], first["captain"])
-        await asyncio.sleep(0)  # let no-op streams consume the bump and re-arm
-        self.assertFalse(reads["observer"].done())
-        self.assertFalse(reads["unrelated"].done())
-        reads["observer"].cancel()
-        reads["unrelated"].cancel()
-        await asyncio.gather(reads["observer"], reads["unrelated"], return_exceptions=True)
+        # The captain already cannot split at depth one.
+        self.assertNotEqual(self.versions.generation("captain"), before)
+        await self.assert_streams_quiet("captain", "observer", "unrelated")
 
-    async def test_detach_reaches_the_affected_captain_but_not_unrelated_lines(self):
+    async def test_only_the_detached_worker_loses_its_stream_at_depth_one(self):
         self.db.add_attachment("worker", "alpha", "worker", "fake", ["fake"],
                                self.directory.name, "owner")
         await self.open_stream("captain", "alpha")
         await self.open_stream("worker", "alpha")
         await self.open_stream("unrelated", "beta")
-        captain_next = asyncio.create_task(anext(self.streams["captain"]))
-        worker_next = asyncio.create_task(anext(self.streams["worker"]))
-        unrelated_next = asyncio.create_task(anext(self.streams["unrelated"]))
+        before = self.versions.generation("captain")
 
         self.db.set_attachment_status("worker", "detached", "owner")
-        captain = json.loads(await captain_next)
-        self.assertEqual(captain["version"], self.versions.current("captain"))
-        await asyncio.sleep(0)
-        with self.assertRaises(StopAsyncIteration):
-            await worker_next
-        self.assertFalse(unrelated_next.done())
-        unrelated_next.cancel()
-        await asyncio.gather(unrelated_next, return_exceptions=True)
 
-    async def test_captain_role_change_reaches_that_attachment(self):
-        before = await self.open_stream("unrelated", "beta")
-        waiting = asyncio.create_task(anext(self.streams["unrelated"]))
-        self.db._exec("UPDATE attachments SET is_lead=1 WHERE id='unrelated'")
-        pushed = json.loads(await waiting)
+        with self.assertRaises(StopAsyncIteration):
+            await asyncio.wait_for(anext(self.streams["worker"]), 5)
+        self.assertNotEqual(self.versions.generation("captain"), before)
+        await self.assert_streams_quiet("captain", "unrelated")
+
+    async def test_captain_role_change_reaches_only_that_attachment(self):
+        before = await self.open_stream("captain", "alpha")
+        await self.open_stream("observer", "alpha")
+        await self.open_stream("unrelated", "beta")
+        self.db._exec("UPDATE attachments SET is_lead=0 WHERE id='captain'")
+        pushed = json.loads(await asyncio.wait_for(anext(self.streams["captain"]), 5))
         self.assertNotEqual(pushed["version"], before)
+        await self.assert_streams_quiet("observer", "unrelated")
 
     async def test_task_review_status_change_reaches_the_implementer(self):
         self.db.add_attachment("implementer", "alpha", "implementer", "fake", ["fake"],
@@ -508,13 +517,9 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_write_grant_noop_is_filtered_from_capability_stream(self):
         await self.open_stream("unrelated", "beta")
-        waiting = asyncio.create_task(anext(self.streams["unrelated"]))
         self.db._exec("INSERT INTO conversation_write_grants(conv_id,path,granted_by,granted_at) "
                       "VALUES('beta','/tmp','owner',0)")
-        await asyncio.sleep(0)
-        self.assertFalse(waiting.done())  # the endpoint response does not include filesystem grants
-        waiting.cancel()
-        await asyncio.gather(waiting, return_exceptions=True)
+        await self.assert_streams_quiet("unrelated")
 
     async def test_target_line_permission_change_reaches_home_stream(self):
         from partyline.auth_guard import Principal
@@ -616,10 +621,8 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         from partyline.orchestrator_handles import capabilities_for
         from partyline.screen_capabilities import for_request
         first = await self.open_stream("captain", "alpha")
-        waiting = asyncio.create_task(anext(self.streams["captain"]))
-        self.db.add_attachment("worker", "alpha", "worker", "fake", ["fake"],
-                               self.directory.name, "owner")
-        pushed = json.loads(await waiting)["version"]
+        self.db._exec("UPDATE conversations SET parent_id=NULL WHERE id='alpha'")
+        pushed = json.loads(await asyncio.wait_for(anext(self.streams["captain"]), 5))["version"]
         self.assertNotEqual(pushed, first)
 
         self.versions.bump_all()  # a second SQL invalidation with no capability change
@@ -629,6 +632,7 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         fetched = await asyncio.to_thread(
             for_request, self.runtime, self.db, request, None, capabilities_for)
         self.assertEqual(fetched["capability_version"], pushed)
+        self.assertTrue({"create_child", "create_task"} <= set(fetched["actions"]))
         target_state = await asyncio.to_thread(
             for_request, self.runtime, self.db, request, "beta", capabilities_for)
         requests = []

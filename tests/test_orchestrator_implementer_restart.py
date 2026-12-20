@@ -15,7 +15,9 @@ from partyline.orchestrator_handles import message_task
 from partyline.orchestrator_revive import IMPLEMENTER_STALL_SECONDS
 from partyline.orchestrator_contracts import MessageTaskIn
 from partyline.orchestrator_store import refuse_task_attach
-from tests.orchestrator_fixture import TaskFixture
+from partyline.hierarchy import set_parent
+from partyline.task_workspaces import WorkspaceUnavailable, workspaces
+from tests.orchestrator_fixture import TaskFixture, git
 
 
 class ImplementerRestartTest(TaskFixture):
@@ -27,6 +29,122 @@ class ImplementerRestartTest(TaskFixture):
 
     def url(self):
         return f'/api/conversations/{self.conv_id}/task/implementer'
+
+    async def test_nested_captain_can_recover_a_reservation_without_creating_a_line(self):
+        self.actor = self.captain
+        body = {'name': 'saved', 'goal': 'Recover this assignment', 'implementer': 'builder'}
+        path = '/api/conversations/root/tasks'
+        start = git(self.repo, 'rev-parse', 'HEAD')
+        with (patch('partyline.child_create.place_task', side_effect=WorkspaceUnavailable('unavailable')),
+              self.assertLogs('partyline.orchestrator_service', level='ERROR')):
+            failed = self.client.post(path, json=body)
+        self.assertEqual(failed.status_code, 201, failed.text)
+        row = failed.json()
+        self.assertIn('unavailable', row['creation_error'])
+        self.conv_id = row['conv_id']
+        ident = row['implementer_id']
+        self.assertIsNone(self.db.get_attachment(ident))
+        git(self.repo, 'commit', '--allow-empty', '-q', '-m', 'advance parent')
+        self.db.create_conversation('above', 'Above')
+        set_parent(self.db, 'root', 'above')
+        for name in ('saved', 'new'):
+            self.assertEqual(self.client.post(path, json={**body, 'name': name}).status_code, 403)
+
+        with patch('partyline.task_placement.place_task', side_effect=WorkspaceUnavailable('still down')):
+            retry = self.client.post(self.url())
+        self.assertEqual(retry.status_code, 409, retry.text)
+        self.assertIn('still down', retry.text)
+        self.assertIsNone(self.db.get_attachment(ident))
+        recovered = self.client.post(self.url())
+        self.assertEqual(recovered.status_code, 200, recovered.text)
+        self.assertIsNone(recovered.json()['creation_error'])
+        self.assertEqual(recovered.json()['conv_id'], self.conv_id)
+        self.assertEqual(recovered.json()['implementer_id'], ident)
+        att = self.db.get_attachment(ident)
+        self.assertEqual(att['status'], 'running')
+        self.assertEqual(att['name'], f"impl-{row['tag']}")
+        self.assertNotEqual(att['cwd'], self.repo)
+        self.assertEqual(git(att['cwd'], 'rev-parse', 'HEAD'), start)
+        self.assertTrue(any(body['goal'] in message['body'] and message['audience_attachment_id'] == ident
+                            for message in self.db.list_messages(self.conv_id)))
+        self.assertEqual(self.client.post(self.url()).status_code, 409)
+        self.assertEqual(len(self.client.get(path).json()), 1)
+        self.assertEqual(len(self.db.list_attachments(self.conv_id)), 1)
+
+    async def test_legacy_reservation_reuses_only_its_registered_worktree_and_base(self):
+        body = {'name': 'legacy', 'goal': 'Finish existing work', 'implementer': 'builder'}
+        path = '/api/conversations/root/tasks'
+        with patch('partyline.orchestrator_service.spawn', side_effect=HTTPException(409, 'capacity')):
+            failed = self.client.post(path, json=body)
+        self.assertEqual(failed.status_code, 201, failed.text)
+        row = failed.json()
+        self.conv_id = row['conv_id']
+        ident = row['implementer_id']
+        space, = workspaces(self.db, self.conv_id)
+        self.db._exec("UPDATE task_reviews SET workspace_plan='{}' WHERE conv_id=?", (self.conv_id,))
+        git(self.repo, 'commit', '--allow-empty', '-q', '-m', 'advance parent')
+        self.db.create_conversation('above', 'Above')
+        set_parent(self.db, 'root', 'above')
+        self.actor = self.captain
+        self.assertEqual(self.client.post(path, json=body).status_code, 403)
+        parent_tip = git(self.repo, 'rev-parse', 'HEAD')
+        for cwd, base in ((self.repo, space['base_sha']), (space['path'], parent_tip)):
+            with self.subTest(cwd=cwd, base=base):
+                self.db._exec('UPDATE conversations SET cwd=? WHERE id=?', (cwd, self.conv_id))
+                self.db._exec('UPDATE task_workspaces SET base_sha=? WHERE conv_id=?', (base, self.conv_id))
+                refused = self.client.post(self.url())
+                self.assertEqual(refused.status_code, 409, refused.text)
+                self.assertIsNone(self.db.get_attachment(ident))
+        self.db._exec('UPDATE task_workspaces SET base_sha=? WHERE conv_id=?',
+                      (space['base_sha'], self.conv_id))
+        recovered = self.client.post(self.url())
+        self.assertEqual(recovered.status_code, 200, recovered.text)
+        self.assertEqual(recovered.json()['conv_id'], self.conv_id)
+        self.assertEqual(recovered.json()['implementer_id'], ident)
+        self.assertEqual(workspaces(self.db, self.conv_id), [space])
+        self.assertEqual(self.db.get_attachment(ident)['cwd'], space['path'])
+        self.assertEqual(git(space['path'], 'rev-parse', 'HEAD'), space['base_sha'])
+
+    async def test_legacy_restart_without_a_registered_base_cannot_follow_parent_head(self):
+        body = {'name': 'unplaced', 'goal': 'Existing work', 'implementer': 'builder'}
+        with (patch('partyline.child_create.place_task', side_effect=WorkspaceUnavailable('failed')),
+              self.assertLogs('partyline.orchestrator_service', level='ERROR')):
+            failed = self.client.post('/api/conversations/root/tasks', json=body)
+        self.assertEqual(failed.status_code, 201, failed.text)
+        self.conv_id = failed.json()['conv_id']
+        self.db._exec("UPDATE task_reviews SET workspace_plan='{}' WHERE conv_id=?", (self.conv_id,))
+        self.actor = self.captain
+        refused = self.client.post(self.url())
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertIn('no registered workspace', refused.text)
+        self.assertEqual(workspaces(self.db, self.conv_id), [])
+        self.assertEqual(self.db.list_attachments(self.conv_id), [])
+        self.assertIsNone(self.db.get_conversation(self.conv_id)['cwd'])
+
+    async def test_recovering_a_suite_after_admission_failure_preserves_its_brief(self):
+        body = {'name': 'batch', 'goal': 'Check changes', 'implementer': 'builder', 'mode': 'suite',
+                'repository': self.repo, 'batch': [git(self.repo, 'rev-parse', 'HEAD')]}
+        with patch('partyline.orchestrator_service.spawn', side_effect=HTTPException(409, 'capacity')):
+            failed = self.client.post('/api/conversations/root/tasks', json=body)
+        self.assertEqual(failed.status_code, 201, failed.text)
+        self.assertEqual(failed.json()['creation_error'], 'capacity')
+        self.conv_id = failed.json()['conv_id']
+        saved = self.row()
+        self.assertIsNone(self.db.get_attachment(saved['implementer_id']))
+        # The worktree and generated goal survived, but its registration did not.
+        self.db._exec('DELETE FROM task_workspaces WHERE conv_id=?', (self.conv_id,))
+        self.assertIsNone(self.row()['suite_repositories'][0]['path'])
+        self.db.create_conversation('parent', 'Parent')
+        self.db.create_conversation('above', 'Above')
+        set_parent(self.db, 'root', 'parent')
+        set_parent(self.db, 'parent', 'above')
+        self.actor = self.captain
+        resumed = self.client.post(self.url())
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        self.assertEqual(self.row()['goal'], saved['goal'])
+        self.assertEqual(self.row()['suite_repositories'], saved['suite_repositories'])
+        self.assertTrue(any('Ordered batch:' in message['body']
+                            for message in self.db.list_messages(self.conv_id)))
 
     async def test_a_non_root_machine_is_refused(self):
         await self.create()

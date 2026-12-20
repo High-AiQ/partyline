@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 
+from .global_prose_delivery import drop_superseded_global_prose, is_global_prose_notice
 from .orchestrator_store import task
 from .resolved_notices import drop_acknowledged_reports, drop_resolved
 
@@ -41,6 +42,8 @@ def is_stale(row: dict, att_id: str, message: dict) -> bool:
     """
     if message.get('sender_type') != 'system' or att_id not in _workers(row):
         return False
+    if is_global_prose_notice(message):
+        return False
     audience = message.get('audience_attachment_id')
     body = str(message.get('body') or '')
     again = CONTINUATION.match(body)
@@ -64,7 +67,9 @@ def drop_settled(db, att: dict, messages: list[dict], runtime=None, *, keep=froz
     row = task(db, att['conv_id'])
     if row is not None and (row['status'] in SETTLED or row.get('consumed_through')):
         messages = [m for m in messages if m['id'] in keep or not is_stale(row, att['id'], m)]
-    return drop_resolved(runtime, att, messages, keep=keep) if runtime is not None else messages
+    if runtime is not None:
+        return drop_resolved(runtime, att, messages, keep=keep)
+    return drop_superseded_global_prose(db, messages)
 
 
 def settled_worker(db, att: dict) -> bool:

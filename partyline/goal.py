@@ -37,11 +37,11 @@ def set_goal(db, conv_id: str, goal: str) -> dict:
 
 # Rides every manager wake next to the goal, because the pack scrolls away and
 # the one rule a manager drifts from mid-project is this one.
-MANAGER_REMINDER = "you are the captain — delegate to a sub-captain, review, decide; you do not implement"
-LEAF_REMINDER = ("you are the leaf captain — staff workers on this line, review, decide; "
-                 "no sub-captains; you do not implement")
-STAFFED_REMINDER = ("you are the captain — the workers on this line are yours: assign them, "
-                    "review, decide; no sub-captains while they are here; you do not implement")
+MANAGER_REMINDER = "you are the captain — delegate via create_task, review, decide. Do not implement"
+LEAF_REMINDER = ("you are the leaf captain — manage existing children or staff this line, review, "
+                 "decide. Do not create lines or implement")
+STAFFED_REMINDER = ("you are the captain — assign the workers on this line, review, decide. "
+                    "Do not create lines or implement")
 
 
 def captain_rule(db, conv_id: str) -> str:

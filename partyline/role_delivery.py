@@ -217,6 +217,17 @@ def bind_role_delivery(db, att: dict, runtime=None) -> None:
                               cleanup, update, worker, pointer, docs, resource)
             if part)
 
+    def reset() -> None:
+        nonlocal last_goal, last_staffing, last_handoff, last_cleanup
+        nonlocal worker_reminder_sent, last_docs_id, last_resource_at
+        last_goal = last_staffing = last_handoff = last_cleanup = None
+        last_docs_id = None
+        last_resource_at = 0.0
+        worker_reminder_sent = False
+        if callable(reset_original := getattr(original_rider, "reset_one_shot", None)):
+            reset_original()
+
+    rider.reset_one_shot = reset  # type: ignore[attr-defined]
     att["digest_rider"] = rider
 
 

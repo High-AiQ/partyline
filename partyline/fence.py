@@ -237,6 +237,8 @@ def command_argv(att: dict, command: list[str]) -> list[str]:
 
 def launch_argv(adapter) -> list[str]:
     """Build a fenced spawn argv; adapters may replace incompatible CLI sandboxes."""
+    if callable(revalidate := getattr(adapter, "_revalidate_before_launch", None)):
+        revalidate()
     command = adapter.build_command()
     from . import fence_probe
 

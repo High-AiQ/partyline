@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from .auth_guard import request_principal
 from .compaction_limit import SETTING as MAX_COMPACTIONS, global_limit
+from .global_prose_delivery import push_global_prose
 from .settings_contracts import GlobalProseIn, GlobalProseResponse, MaxCompactionsIn
 from .orchestrator_contracts import AutoCleanIn
 from .review_environments import Environments
@@ -21,9 +22,13 @@ def settings_router(runtime) -> APIRouter:
         return {"value": runtime.db.get_setting("global_prose")}
 
     @router.put("/api/settings/global_prose", response_model=GlobalProseResponse)
-    def put_global_prose(request: Request, body: GlobalProseIn):
+    async def put_global_prose(request: Request, body: GlobalProseIn):
         _require_human(request)
-        return {"value": runtime.db.set_setting("global_prose", body.value)}
+        previous = runtime.db.get_setting("global_prose")
+        updated = runtime.db.set_setting("global_prose", body.value)
+        if updated != previous:
+            await push_global_prose(runtime, previous, updated)
+        return {"value": updated}
 
     @router.get("/api/settings/auto_clean_task_history", response_model=AutoCleanIn)
     def get_auto_clean(request: Request):

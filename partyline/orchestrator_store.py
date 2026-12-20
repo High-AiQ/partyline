@@ -142,7 +142,7 @@ def write_captain_style(db, actor, conv_id, body):
     return db.get_conversation(conv_id)
 
 
-def require_root(db, actor, root_id):
+def require_root(db, actor, root_id, *, creating=False):
     from .machine_scope import deny_unless
     deny_unless(db, actor, root_id, 'assign')
     conv = db.get_conversation(root_id)
@@ -150,6 +150,9 @@ def require_root(db, actor, root_id):
         raise HTTPException(409, 'task lines cannot create tasks')
     if actor.kind == 'machine' and actor.conv_id != root_id:
         raise HTTPException(403, 'only the root captain creates and lists tasks')
+    if creating:
+        # Retries can return or resume an existing task without calling create_child.
+        deny_unless(db, actor, root_id, 'create_task')
     return conv
 
 

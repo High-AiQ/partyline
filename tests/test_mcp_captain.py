@@ -325,6 +325,20 @@ class CaptainToolTests(unittest.TestCase):
         self.assertTrue(server._revoked)
         self.assertEqual(client.calls, [])
 
+    def test_guide_only_suggests_creating_lines_when_permitted(self):
+        state = Client().state
+        state["actions"].extend(["create_task", "reopen_task"])
+
+        def suggestions():
+            decisions = tools_captain.guide(state)["goal_decisions"]
+            return {entry["operation"].split("(")[0] for entry in decisions}
+
+        for op in ("create_task", "create_child"):
+            self.assertIn(op, suggestions())
+            state["actions"].remove(op)
+            self.assertNotIn(op, suggestions())
+        self.assertIn("reopen_task", suggestions())
+
     def test_guide_only_returns_current_operations_and_schemas(self):
         client = Client()
         guide = tools_captain.guide(client.state)
