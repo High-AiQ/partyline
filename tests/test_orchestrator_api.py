@@ -323,7 +323,7 @@ class ApiTest(TaskFixture):
         from partyline.pack_blocks import ORCHESTRATOR
         from partyline.staffing import staffing_line
         for phrase in ("free implementers", "list_presets", "do not default to your own",
-                       "different model", "which preset took which task"):
+                       "which preset took which task", "honor the configured default_review"):
             self.assertIn(phrase, ORCHESTRATOR)
         self.assertIn('free implementers: ', staffing_line(self.db, 'root'))
         self.assertIn('builder', staffing_line(self.db, 'root'))
