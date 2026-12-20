@@ -15,7 +15,9 @@ from partyline.orchestrator_handles import message_task
 from partyline.orchestrator_revive import IMPLEMENTER_STALL_SECONDS
 from partyline.orchestrator_contracts import MessageTaskIn
 from partyline.orchestrator_store import refuse_task_attach
-from tests.orchestrator_fixture import TaskFixture
+from partyline.hierarchy import set_parent
+from partyline.task_workspaces import WorkspaceUnavailable
+from tests.orchestrator_fixture import TaskFixture, git
 
 
 class ImplementerRestartTest(TaskFixture):
@@ -27,6 +29,69 @@ class ImplementerRestartTest(TaskFixture):
 
     def url(self):
         return f'/api/conversations/{self.conv_id}/task/implementer'
+
+    async def test_nested_captain_can_recover_a_reservation_without_creating_a_line(self):
+        self.actor = self.captain
+        body = {'name': 'saved', 'goal': 'Recover this assignment', 'implementer': 'builder'}
+        path = '/api/conversations/root/tasks'
+        start = git(self.repo, 'rev-parse', 'HEAD')
+        with (patch('partyline.child_create.place_task', side_effect=WorkspaceUnavailable('unavailable')),
+              self.assertLogs('partyline.orchestrator_service', level='ERROR')):
+            failed = self.client.post(path, json=body)
+        self.assertEqual(failed.status_code, 201, failed.text)
+        row = failed.json()
+        self.assertIn('unavailable', row['creation_error'])
+        self.conv_id = row['conv_id']
+        ident = row['implementer_id']
+        self.assertIsNone(self.db.get_attachment(ident))
+        git(self.repo, 'commit', '--allow-empty', '-q', '-m', 'advance parent')
+        self.db.create_conversation('above', 'Above')
+        set_parent(self.db, 'root', 'above')
+        for name in ('saved', 'new'):
+            self.assertEqual(self.client.post(path, json={**body, 'name': name}).status_code, 403)
+
+        with patch('partyline.task_placement.place_task', side_effect=WorkspaceUnavailable('still down')):
+            retry = self.client.post(self.url())
+        self.assertEqual(retry.status_code, 409, retry.text)
+        self.assertIn('still down', retry.text)
+        self.assertIsNone(self.db.get_attachment(ident))
+        recovered = self.client.post(self.url())
+        self.assertEqual(recovered.status_code, 200, recovered.text)
+        self.assertIsNone(recovered.json()['creation_error'])
+        self.assertEqual(recovered.json()['conv_id'], self.conv_id)
+        self.assertEqual(recovered.json()['implementer_id'], ident)
+        att = self.db.get_attachment(ident)
+        self.assertEqual(att['status'], 'running')
+        self.assertEqual(att['name'], f"impl-{row['tag']}")
+        self.assertNotEqual(att['cwd'], self.repo)
+        self.assertEqual(git(att['cwd'], 'rev-parse', 'HEAD'), start)
+        self.assertTrue(any(body['goal'] in message['body'] and message['audience_attachment_id'] == ident
+                            for message in self.db.list_messages(self.conv_id)))
+        self.assertEqual(self.client.post(self.url()).status_code, 409)
+        self.assertEqual(len(self.client.get(path).json()), 1)
+        self.assertEqual(len(self.db.list_attachments(self.conv_id)), 1)
+
+    async def test_recovering_a_suite_after_admission_failure_preserves_its_brief(self):
+        body = {'name': 'batch', 'goal': 'Check changes', 'implementer': 'builder', 'mode': 'suite',
+                'repository': self.repo, 'batch': [git(self.repo, 'rev-parse', 'HEAD')]}
+        with patch('partyline.orchestrator_service.spawn', side_effect=HTTPException(409, 'capacity')):
+            failed = self.client.post('/api/conversations/root/tasks', json=body)
+        self.assertEqual(failed.status_code, 201, failed.text)
+        self.assertEqual(failed.json()['creation_error'], 'capacity')
+        self.conv_id = failed.json()['conv_id']
+        saved = self.row()
+        self.assertIsNone(self.db.get_attachment(saved['implementer_id']))
+        self.db.create_conversation('parent', 'Parent')
+        self.db.create_conversation('above', 'Above')
+        set_parent(self.db, 'root', 'parent')
+        set_parent(self.db, 'parent', 'above')
+        self.actor = self.captain
+        resumed = self.client.post(self.url())
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        self.assertEqual(self.row()['goal'], saved['goal'])
+        self.assertEqual(self.row()['suite_repositories'], saved['suite_repositories'])
+        self.assertTrue(any('Ordered batch:' in message['body']
+                            for message in self.db.list_messages(self.conv_id)))
 
     async def test_a_non_root_machine_is_refused(self):
         await self.create()

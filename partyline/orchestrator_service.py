@@ -19,7 +19,7 @@ from .task_review_checkout import move_task_review_worktrees
 from .orchestrator_notices import handed_to, report, spawn_refused, tell
 from .orchestrator_sha_check import flag
 from .orchestrator_revive import (
-    brief_reviewer, reviewer_is_live, revive_reviewer, staffed_by_preset, task_lock)
+    brief_reviewer, ordered_detach, reviewer_is_live, revive_reviewer, staffed_by_preset, task_lock)
 from .orchestrator_repin import pairs, repin, review_entries, verdict_matches
 from .orchestrator_handles import pick_tag
 from .orchestrator_suite import resolve_repositories, save_repositories, suite_brief, suite_goal
@@ -89,9 +89,7 @@ async def _create_task(runtime, actor, root_id, body):
                     not suite or ready(pending)):
             return task(db, pending['conv_id'], visibility=True)
     creation_error = None
-    if pending:
-        conv_id, ident = pending['conv_id'], pending['implementer_id']
-    else:
+    if not pending:
         base = 'checkout' if body.base == 'head' else body.base
         conv_id, ident = None, str(uuid.uuid4())
         def reserve(conv, plan):
@@ -120,63 +118,66 @@ async def _create_task(runtime, actor, root_id, body):
             logger.exception('task creation announcement failed for %s', conv_id)
             if isinstance(exc, WorkspaceUnavailable):
                 return dict(task(db, conv_id, visibility=True), creation_error=creation_error)
+        pending = task(db, conv_id)
+    return await finish_creation(
+        runtime, actor, pending, body.goal, retry=bool(existing_line), granted=granted,
+        memory_limit=body.memory_limit, creation_error=creation_error)
+
+async def finish_creation(runtime, actor, row, goal, *, retry, granted=(), memory_limit=None,
+                          creation_error=None):
+    """Finish placement and staffing under the creation lock without allocating a line."""
+    db, conv_id, ident = runtime.db, row['conv_id'], row['implementer_id']
+    suite = row['suite_repositories']
     repaired = False
-    if pending or suite:
+    if retry or suite:
         from .task_placement import ensure_creation, replay_notices, run_placement
         try:
-            repaired = await run_placement(ensure_creation, db, task(db, conv_id), suite)
-            if pending and not att:
-                await replay_notices(runtime, actor, pending, body.goal.strip())
+            repaired = await run_placement(ensure_creation, db, row, suite)
+            if retry and not db.get_attachment(ident):
+                await replay_notices(runtime, actor, row, goal.strip())
         except WorkspaceUnavailable as exc:
             return dict(task(db, conv_id, visibility=True), creation_error=str(exc))
         if suite:
             from .goal import set_goal
-            set_goal(db, conv_id, suite_goal(body.goal, task(db, conv_id)))
+            set_goal(db, conv_id, suite_goal(goal, task(db, conv_id)))
     if granted:
         await task_write_set.grant(runtime, actor, conv_id, granted)
-    spawn_failed = False
     try:
         existing = db.get_attachment(ident)
         if existing:
             if repaired and existing['status'] in ('starting', 'running'):
                 from .line_process_routes import detach_attachment
-                from .orchestrator_revive import ordered_detach
                 with ordered_detach(runtime, ident):
                     await detach_attachment(runtime, ident, survivors=False)
                 existing = db.get_attachment(ident)
-            if body.memory_limit and existing['status'] == 'exited':
-                db._exec('UPDATE attachments SET memory_limit=? WHERE id=?',
-                         (body.memory_limit, ident))
+            if memory_limit and existing['status'] == 'exited':
+                db._exec('UPDATE attachments SET memory_limit=? WHERE id=?', (memory_limit, ident))
                 existing = db.get_attachment(ident)
-            await restart(runtime, existing, 'implementer', body.implementer)
+            await restart(runtime, existing, 'implementer', row['implementer_preset'])
         else:
-            tag = task(db, conv_id)['tag']
-            await spawn(runtime, conv_id, body.implementer, ident,
-                        handle=f'impl-{tag}' if tag else None, memory_limit=body.memory_limit,
-                        model=body.model, effort=body.effort)
+            tag = row['tag']
+            await spawn(runtime, conv_id, row['implementer_preset'], ident,
+                        handle=f'impl-{tag}' if tag else None, memory_limit=memory_limit,
+                        model=row['model'], effort=row['effort'])
     except (HTTPException, ValueError, OSError) as exc:
-        spawn_failed = True
         creation_error = str(getattr(exc, 'detail', exc))
-        # Creation committed: return its identity even when staffing is refused.
-        # Retrying the same assignment will retry this reservation, never fork it.
+        # Keep the reservation available for another attempt.
         try:
             await spawn_refused(runtime, task(db, conv_id), creation_error, implementer=True)
         except (HTTPException, ValueError, OSError):
             logger.exception('task creation refusal notice failed for %s', conv_id)
-    if not spawn_failed:
+    else:
         try:
-            await tell(runtime, ident, f'Implement this task: {body.goal}. ' + (
-                suite_brief(task(db, conv_id)) if body.mode == 'suite' else
-                EXPRESS_BRIEF if body.mode == 'express' else
+            await tell(runtime, ident, f'Implement this task: {goal}. ' + (
+                suite_brief(task(db, conv_id)) if row['mode'] == 'suite' else
+                EXPRESS_BRIEF if row['mode'] == 'express' else
                 "Commit on this line's branch (in each repository folder you change); never push. "
                 'Call request_review(sha, what, where) when ready. The server owns review staffing.'))
             await runtime.broadcast_all(ConversationsChangedEvent())
         except (HTTPException, ValueError, OSError) as exc:
             creation_error = str(getattr(exc, 'detail', exc))
             logger.exception('task creation delivery failed for %s', conv_id)
-    row = task(db, conv_id, visibility=True)
-    row['creation_error'] = creation_error
-    return row
+    return dict(task(db, conv_id, visibility=True), creation_error=creation_error)
 
 
 async def request_review(runtime, actor, conv_id, body):

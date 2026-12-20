@@ -36,6 +36,8 @@ _WHO = {'env_gap': "the task's reviewer", 'deliver': 'the implementer of an expr
 
 
 _DESCRIBE = {
+    'restart_implementer': ('Resume a stopped implementer or finish setup of an existing task whose '
+                            'workspace placement or first launch failed. Reuses the reserved task ID.'),
     'create_task': ('START new work: creates a new task line (conv_id defaults to your root line) with one '
                     'implementer with Fast implementer checked; select a free one. Optional model and effort '
                     'override the selected Antigravity, Claude or Codex preset; review_model and '

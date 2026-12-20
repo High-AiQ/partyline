@@ -1444,6 +1444,13 @@ implementing, idle or blocked task. It resumes the implementer's own session whe
 adapter supports it, tells it `resumed by <actor>; continue the task: …`, and hands the
 return path from the root to it; `409` if it is still running.
 
+If placement or staffing failed before the first attachment, the task's parent
+captain or a person can also use `restart_implementer` to finish setup. This works
+at any depth. The server uses the saved task ID, implementer ID, goal and pinned
+workspace commits. It applies no new write grants and uses the default memory
+budget when no attachment exists. A failed repair leaves the reservation available
+for another attempt.
+
 After a server restart the restart plan reattaches previously attached task workers one at a
 time, so a worker can be neither live nor detached for a while. Until the plan reaches it, the
 staffing digest and `GET …/staffing` list it as `reattaching (queued)`, and `message_task`,
