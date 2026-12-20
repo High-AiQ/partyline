@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 
-from .global_prose_delivery import drop_superseded_global_prose
+from .global_prose_delivery import drop_superseded_global_prose, is_global_prose_notice
 from .orchestrator_store import task
 from .resolved_notices import drop_acknowledged_reports, drop_resolved
 
@@ -41,6 +41,8 @@ def is_stale(row: dict, att_id: str, message: dict) -> bool:
     notes (``CONTINUATION``) can postdate the settling and are void while it lasts.
     """
     if message.get('sender_type') != 'system' or att_id not in _workers(row):
+        return False
+    if is_global_prose_notice(message):
         return False
     audience = message.get('audience_attachment_id')
     body = str(message.get('body') or '')

@@ -355,3 +355,68 @@ class SettingsRoutesTest(unittest.TestCase):
         # Once cleared, the obsolete notice is still dropped by resolved-notice filtering.
         self.db.set_setting("global_prose", None)
         self.assertEqual(drop_resolved(self.runtime, att, [delivered]), [])
+
+    def test_settled_and_reopened_task_preserves_current_global_prose_delivery(self):
+        import asyncio
+        from contextlib import asynccontextmanager
+        from partyline.settled_mail import drop_settled
+
+        self.db.set_attachment_status("machine", "detached", None)
+        self.db.create_conversation("task-line", "Task Line")
+
+        class StartupGatedAdapter(FakeAdapter):
+            def __init__(self, att):
+                super().__init__(att=att)
+                self._startup_prompt_delivery = asyncio.Event()
+
+            @asynccontextmanager
+            async def reserve_startup_delivery(self):
+                await self._startup_prompt_delivery.wait()
+                yield True
+
+        self.db.add_attachment(
+            "worker-1", "task-line", "impl-1", "fake", ["fake"], self.directory.name, "o1",
+        )
+        self.db.set_attachment_status("worker-1", "running", "o1")
+        att = self.db.get_attachment("worker-1")
+        adapter = StartupGatedAdapter(dict(att))
+        self.runtime.live["worker-1"] = adapter
+
+        self.db._exec(
+            "INSERT INTO task_reviews("
+            "conv_id, root_id, implementer_id, implementer_preset, policy, status, created_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?)",
+            ("task-line", "line", "worker-1", "fake", "none", "implementing", 1.0),
+        )
+
+        async def scenario():
+            prev = self.db.get_setting("global_prose")
+            upd = self.db.set_setting("global_prose", "Standing rule across task approval.")
+            await push_global_prose(self.runtime, prev, upd)
+            self.assertEqual(adapter.att["global_prose"], upd)
+            self.assertEqual(adapter.deliveries, [])
+
+            # Approve the task while delivery is still paused at the startup gate.
+            self.db._exec(
+                "UPDATE task_reviews SET status='approved', settled_at=? WHERE conv_id=?",
+                (9999999999.0, "task-line"),
+            )
+            adapter._startup_prompt_delivery.set()
+            pending = list(getattr(self.runtime, "_global_prose_tasks", ()))
+            if pending:
+                await asyncio.wait_for(asyncio.gather(*pending), timeout=0.5)
+
+        asyncio.run(scenario())
+        self.assertEqual(len(adapter.deliveries), 1)
+        delivered = adapter.deliveries[0][0]
+        self.assertIn("Standing rule across task approval.", delivered["body"])
+
+        # Reopening sets consumed_through past prior task mail; current global_prose still survives,
+        # while a superseded global_prose notice is dropped by the prose filter.
+        self.db._exec(
+            "UPDATE task_reviews SET status='implementing', consumed_through=? WHERE conv_id=?",
+            (delivered["id"] + 10, "task-line"),
+        )
+        self.assertEqual(drop_settled(self.db, att, [delivered], self.runtime), [delivered])
+        self.db.set_setting("global_prose", None)
+        self.assertEqual(drop_settled(self.db, att, [delivered], self.runtime), [])
