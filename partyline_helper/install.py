@@ -1,6 +1,8 @@
 """One-time `partyline-helper install` / `uninstall`: URL handler and start-at-login for this user."""
+import contextlib
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -53,8 +55,29 @@ class Installer:
     def mac_plist(self):
         return self.home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
+    def _remove_legacy_browser(self, registry):
+        """Retire the old per-user registration without touching versioned rollback binaries."""
+        root = lock_dir()
+        if self.system == "Windows":
+            registry.delete_tree(r"Software\Google\Chrome\NativeMessagingHosts\io.partyline.chrome")
+            manifest = root / "chrome-native-host.json"
+        else:
+            profile = ("Library/Application Support/Google/Chrome" if self.system == "Darwin"
+                       else ".config/google-chrome")
+            manifest = self.home / profile / "NativeMessagingHosts/io.partyline.chrome.json"
+        manifest.unlink(missing_ok=True)
+        extension = root / "chrome-extension"
+        if extension.is_symlink():
+            extension.unlink()
+        elif extension.is_dir():
+            shutil.rmtree(extension)
+        # A browser that is still open can hold the old lock on Windows.
+        with contextlib.suppress(PermissionError):
+            (root / "chrome-native.lock").unlink(missing_ok=True)
+
     def install(self, launch):
         registry = self.registry or (install_windows.Registry() if self.system == "Windows" else None)
+        self._remove_legacy_browser(registry)
         if self.system == "Windows":
             return install_windows.install(registry, launch, self.log)
         if self.system == "Darwin":
@@ -93,6 +116,7 @@ class Installer:
 
     def uninstall(self):
         registry = self.registry or (install_windows.Registry() if self.system == "Windows" else None)
+        self._remove_legacy_browser(registry)
         if self.system == "Windows":
             return install_windows.uninstall(registry)
         paths = [self.mac_plist()] if self.system == "Darwin" else list(self.linux_paths())

@@ -66,12 +66,6 @@ class FakeDesktop:
     def monitors(self):
         return [MONITOR.copy()]
 
-    def grab(self, region):
-        self.grabs.append(region)
-        self.captured.put_nowait(region)
-        self.grabbed.set()
-        return self.image.copy()
-
     def pointer(self):
         return self.position
 
