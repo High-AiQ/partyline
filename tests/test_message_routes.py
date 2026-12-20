@@ -289,9 +289,14 @@ class MessageRoutesTest(unittest.TestCase):
         self.assertEqual(reply["reply_to_message_id"], message["id"])
         self.assertEqual(reply["reply_to"]["preview"], "notes.txt")
         self.assertNotIn("reply_to", reply["reply_to"])
-        page = self.client.get(path + "/messages?limit=2").json()["messages"]
-        self.assertEqual(page[0]["reply_to"]["id"], first)
-        self.assertEqual(page[1]["reply_to"], reply["reply_to"])
+        # The fixture's sole process has no live adapter, so delivery notices
+        # can follow either post. Match the persisted quotes by their POST ids.
+        history = self.client.get(path + "/messages", params={"after_id": self.messages[-1]["id"]})
+        self.assertEqual(history.status_code, 200, history.text)
+        page = {row["id"]: row for row in history.json()["messages"]}
+        self.assertNotIn(first, page)
+        self.assertEqual(page[message["id"]]["reply_to"]["id"], first)
+        self.assertEqual(page[reply["id"]]["reply_to"], reply["reply_to"])
 
     def test_rejects_missing_system_hidden_and_other_line_targets(self):
         self.db.create_conversation("other", "Other")
