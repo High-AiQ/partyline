@@ -559,4 +559,123 @@ describe("desktopDrive reactive store", () => {
     session.syncStoredLogin();
     expect(session.authKey).not.toBe(previousAuthKey);
   });
+
+  it("blocks commands for earlier login state before the first POST when shared credentials change", async () => {
+    session.acceptTokens({
+      access_token: "access-a",
+      refresh_token: "refresh-a",
+      token_type: "bearer",
+      user: { id: 1, email: "a@example.com", handle: "alice" },
+    });
+    desktopDrive.applyEvent({
+      type: "desktop_status",
+      devices: [{ device_id: "dev-a", name: "Alice Mac", os: "darwin" }],
+      active: {
+        owner_label: "alice",
+        device_id: "dev-a",
+        conv_id: "c1",
+        attachment_id: null,
+        session_id: "sess-a",
+        line_name: "ops",
+        status: "idle",
+        text: "Connected",
+      },
+      pending: [],
+    });
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Another tab replaces shared credentials before any storage event arrives.
+    storeTokens("access-b", "refresh-b");
+
+    const audioRes = await desktopDrive.sendAudio(new Blob(["RIFF"], { type: "audio/wav" }), "sess-a");
+    const disconnectRes = await desktopDrive.disconnect();
+    expect(audioRes).toBeNull();
+    expect(disconnectRes).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("retries disconnect after a 401 refresh through HUD updates for the same session", async () => {
+    const user = { id: 1, email: "a@example.com", handle: "alice" };
+    session.acceptTokens({
+      access_token: "access-1",
+      refresh_token: "refresh-1",
+      token_type: "bearer",
+      user,
+    });
+    desktopDrive.applyEvent({
+      type: "desktop_status",
+      devices: [{ device_id: "dev-a", name: "Desk A", os: "linux" }],
+      active: {
+        owner_label: "alice",
+        device_id: "dev-a",
+        conv_id: "c1",
+        attachment_id: null,
+        session_id: "sess-a",
+        line_name: "ops",
+        status: "driving",
+        text: "Clicking button",
+      },
+      pending: [],
+    });
+
+    let disconnectCalls = 0;
+    const fetchMock = vi.fn((path: string) => {
+      if (path === "/api/auth/refresh") {
+        // Routine HUD status update for the SAME session arrives during refresh.
+        desktopDrive.applyEvent({
+          type: "desktop_status",
+          devices: [{ device_id: "dev-a", name: "Desk A", os: "linux" }],
+          active: {
+            owner_label: "alice",
+            device_id: "dev-a",
+            conv_id: "c1",
+            attachment_id: null,
+            session_id: "sess-a",
+            line_name: "ops",
+            status: "driving",
+            text: "Typing query",
+          },
+          pending: [],
+        });
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              access_token: "access-2",
+              refresh_token: "refresh-2",
+              token_type: "bearer",
+              user,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      disconnectCalls++;
+      if (disconnectCalls === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "expired" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ ok: true, status: "disconnected" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const stopped = await desktopDrive.disconnect();
+    expect(stopped).toBe(true);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/api/desktop/disconnect",
+      "/api/auth/refresh",
+      "/api/desktop/disconnect",
+    ]);
+    expect(desktopDrive.active).toBeNull();
+  });
 });

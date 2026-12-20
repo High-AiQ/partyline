@@ -3,6 +3,7 @@
   import { onDestroy } from "svelte";
   import { desktopDrive } from "../../state/desktop-drive.svelte.js";
   import { pairedDevices } from "../../state/paired-devices.svelte.js";
+  import { session } from "../../state/session.svelte.js";
   import { formatStatusLabel, resolveDeviceName } from "../../lib/desktop-drive-helpers";
   import { VoiceRecorder, browserSources } from "../../lib/voice-recorder";
   import type { RecorderPhase } from "../../lib/voice-recorder";
@@ -67,9 +68,10 @@
     event.preventDefault();
     const trimmed = text.trim();
     const sessionId = desktopDrive.active?.session_id;
+    const startedLogin = session.loginIdentity();
     if (!trimmed || !sessionId || desktopDrive.sendingUtterance || recording) return;
     micError = null;
-    const result = await desktopDrive.sendText(trimmed, sessionId);
+    const result = await desktopDrive.sendText(trimmed, sessionId, startedLogin);
     if (result) text = "";
   }
 
@@ -80,9 +82,14 @@
   async function sendRecordedBlob(
     blob: Blob,
     expectedSessionId: string,
+    expectedLogin: string,
     expectedTake: number,
   ): Promise<void> {
-    if (expectedTake !== takeGeneration || currentSessionId() !== expectedSessionId) {
+    if (
+      expectedTake !== takeGeneration ||
+      currentSessionId() !== expectedSessionId ||
+      session.loginIdentity() !== expectedLogin
+    ) {
       return;
     }
     const controller = new AbortController();
@@ -92,11 +99,12 @@
       if (
         controller.signal.aborted ||
         expectedTake !== takeGeneration ||
-        currentSessionId() !== expectedSessionId
+        currentSessionId() !== expectedSessionId ||
+        session.loginIdentity() !== expectedLogin
       ) {
         return;
       }
-      await desktopDrive.sendAudio(wav, expectedSessionId);
+      await desktopDrive.sendAudio(wav, expectedSessionId, expectedLogin);
     } catch (failure: unknown) {
       if (controller.signal.aborted || expectedTake !== takeGeneration) return;
       micError = failure instanceof Error ? failure.message : "Could not encode voice instruction";
@@ -117,6 +125,7 @@
       micError = "Microphone recording is not available in this browser";
       return;
     }
+    const startedLogin = session.loginIdentity();
     cancelMicTake();
     const expectedTake = takeGeneration;
     recorder = new VoiceRecorder(browserSources(), {
@@ -125,7 +134,7 @@
       },
       onelapsed: () => undefined,
       ontake: (blob) => {
-        void sendRecordedBlob(blob, sessionId, expectedTake);
+        void sendRecordedBlob(blob, sessionId, startedLogin, expectedTake);
       },
       onerror: (reason) => {
         if (expectedTake === takeGeneration) micError = reason;

@@ -2,9 +2,11 @@ import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import DesktopDriveControl from "./DesktopDriveControl.svelte";
 import { desktopDriveApi } from "../../lib/desktop-drive-api";
+import { clearStoredTokens, storeTokens } from "../../lib/http";
 import * as walkthroughAudio from "../../lib/walkthrough-audio";
 import { desktopDrive } from "../../state/desktop-drive.svelte.js";
 import { room } from "../../state/room.svelte.js";
+import { session } from "../../state/session.svelte.js";
 
 async function settle(): Promise<void> {
   for (let turn = 0; turn < 10; turn++) await tick();
@@ -12,6 +14,8 @@ async function settle(): Promise<void> {
 
 afterEach(() => {
   desktopDrive.reset();
+  session.clearSession();
+  clearStoredTokens();
   room.conversation = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -340,6 +344,85 @@ describe("DesktopDriveControl", () => {
       expect(stopCalled).toBe(true);
       expect(trackStop).toHaveBeenCalled();
       expect(postAudio).not.toHaveBeenCalled();
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("does not post a voice take if shared credentials change during WAV conversion before storage fires", async () => {
+    session.acceptTokens({
+      access_token: "access-a",
+      refresh_token: "refresh-a",
+      token_type: "bearer",
+      user: { id: 1, email: "a@example.com", handle: "alice" },
+    });
+    const fakeStream = { getTracks: () => [{ stop: vi.fn(), label: "Test Mic" }] };
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      state = "inactive";
+      mimeType = "audio/webm";
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      start(): void {
+        this.state = "recording";
+      }
+      stop(): void {
+        if (this.state === "inactive") return;
+        this.state = "inactive";
+        this.ondataavailable?.({ data: new Blob(["webm"], { type: "audio/webm" }) });
+        this.onstop?.();
+      }
+    }
+
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: { getUserMedia: vi.fn().mockResolvedValue(fakeStream) },
+      configurable: true,
+    });
+
+    let resolveWav!: (blob: Blob) => void;
+    vi.spyOn(walkthroughAudio, "walkthroughWav").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveWav = resolve;
+        }),
+    );
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    desktopDrive.applyEvent({
+      type: "desktop_status",
+      devices: [{ device_id: "dev-a", name: "Alice Mac", os: "darwin" }],
+      active: {
+        owner_label: "alice",
+        device_id: "dev-a",
+        conv_id: "conv-1",
+        attachment_id: null,
+        session_id: "sess-a",
+        line_name: "ops",
+        status: "idle",
+        text: "Connected",
+      },
+      pending: [],
+    });
+
+    const component = mount(DesktopDriveControl, { target: document.body });
+    try {
+      await settle();
+      document.querySelector<HTMLButtonElement>("[data-desktop-mic]")?.click();
+      await settle();
+      // Stop recording -> WAV conversion begins under login A.
+      document.querySelector<HTMLButtonElement>("[data-desktop-mic]")?.click();
+      await settle();
+
+      // Another tab replaces shared credentials before any storage event is delivered.
+      storeTokens("access-b", "refresh-b");
+
+      resolveWav(new Blob(["RIFF"], { type: "audio/wav" }));
+      await settle();
+
+      expect(fetchMock).not.toHaveBeenCalled();
     } finally {
       await unmount(component);
     }
