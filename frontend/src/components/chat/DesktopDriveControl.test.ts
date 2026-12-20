@@ -58,7 +58,9 @@ describe("DesktopDriveControl", () => {
       button?.click();
       await settle();
 
-      expect(connect).toHaveBeenCalledWith({ device_id: "dev-1", conv_id: "conv-1" });
+      expect(connect).toHaveBeenCalledOnce();
+      expect(connect.mock.calls[0]?.[0]).toEqual({ device_id: "dev-1", conv_id: "conv-1" });
+      expect(typeof connect.mock.calls[0]?.[1]?.canRetry).toBe("function");
       expect(document.querySelector("[data-desktop-status-pill]")?.textContent).toContain("Ready");
       expect(document.querySelector("[data-desktop-hud-text]")?.textContent).toContain("Connected");
     } finally {
@@ -96,7 +98,9 @@ describe("DesktopDriveControl", () => {
       document.querySelector<HTMLButtonElement>('[data-desktop-device-option="dev-2"]')?.click();
       await settle();
 
-      expect(connect).toHaveBeenCalledWith({ device_id: "dev-2", conv_id: null });
+      expect(connect).toHaveBeenCalledOnce();
+      expect(connect.mock.calls[0]?.[0]).toEqual({ device_id: "dev-2", conv_id: null });
+      expect(typeof connect.mock.calls[0]?.[1]?.canRetry).toBe("function");
       expect(document.querySelector("[data-desktop-device-menu]")).toBeNull();
     } finally {
       await unmount(component);
@@ -145,7 +149,9 @@ describe("DesktopDriveControl", () => {
       form.requestSubmit();
       await settle();
 
-      expect(utterance).toHaveBeenCalledWith("scroll down");
+      expect(utterance).toHaveBeenCalledOnce();
+      expect(utterance.mock.calls[0]?.[0]).toBe("scroll down");
+      expect(typeof utterance.mock.calls[0]?.[1]?.canRetry).toBe("function");
       expect(input.value).toBe("");
 
       // Toggle live bar collapsed and re-expanded via the status pill.

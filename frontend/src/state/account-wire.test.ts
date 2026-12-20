@@ -2,7 +2,10 @@ import { mount, tick, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import ComputersSection from "../components/settings/sections/ComputersSection.svelte";
 import { connectAccountWire } from "./account-wire.svelte.js";
+import { clearStoredTokens } from "../lib/http";
+import { desktopDrive } from "./desktop-drive.svelte.js";
 import { room } from "./room.svelte.js";
+import { session } from "./session.svelte.js";
 import { voicePresets } from "./voice-presets.svelte.js";
 import { pairedDevices } from "./paired-devices.svelte.js";
 import { wire } from "./wire.svelte.js";
@@ -11,6 +14,9 @@ import { WireEventSchema } from "../lib/events";
 afterEach(() => {
   voicePresets.reset();
   pairedDevices.devices = [];
+  desktopDrive.reset();
+  session.clearSession();
+  clearStoredTokens();
   vi.restoreAllMocks();
 });
 

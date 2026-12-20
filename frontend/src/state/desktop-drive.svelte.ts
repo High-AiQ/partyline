@@ -8,6 +8,7 @@ import type {
   DesktopUtteranceResult,
   DesktopWireEvent,
 } from "../lib/desktop-drive-contracts";
+import { session } from "./session.svelte.js";
 
 function errorMessage(failure: unknown, fallback: string): string {
   return failure instanceof Error && failure.message ? failure.message : fallback;
@@ -34,11 +35,18 @@ export class DesktopDriveState {
   /** Incremented on every load(), WS snapshot, reset(), or accepted mutation so stale loads lose. */
   #loadGeneration = 0;
 
+  #sameLogin(accountEpoch: number, startedLogin: string): boolean {
+    return accountEpoch === this.#accountEpoch && session.loginIdentity() === startedLogin;
+  }
+
   async load(): Promise<void> {
     const accountEpoch = this.#accountEpoch;
+    const startedLogin = session.loginIdentity();
     const loadGeneration = ++this.#loadGeneration;
-    const snapshot = await desktopDriveApi.status();
-    if (accountEpoch !== this.#accountEpoch || loadGeneration !== this.#loadGeneration) return;
+    const snapshot = await desktopDriveApi.status({
+      canRetry: () => this.#sameLogin(accountEpoch, startedLogin) && loadGeneration === this.#loadGeneration,
+    });
+    if (!this.#sameLogin(accountEpoch, startedLogin) || loadGeneration !== this.#loadGeneration) return;
     const wasActive = this.active !== null;
     this.devices = snapshot.devices;
     this.active = snapshot.active;
@@ -50,7 +58,8 @@ export class DesktopDriveState {
     this.#pruneApprovalErrors();
   }
 
-  applyEvent(event: DesktopWireEvent): void {
+  applyEvent(event: DesktopWireEvent, expectedLogin?: string): void {
+    if (expectedLogin !== undefined && session.loginIdentity() !== expectedLogin) return;
     this.#mutationGeneration++;
     this.#loadGeneration++;
     const wasActive = this.active !== null;
@@ -66,6 +75,7 @@ export class DesktopDriveState {
   async connect(deviceId?: string | null, convId?: string | null): Promise<DesktopActiveSession | null> {
     if (this.connecting) return null;
     const accountEpoch = this.#accountEpoch;
+    const startedLogin = session.loginIdentity();
     const mutationGeneration = this.#mutationGeneration;
     this.connecting = true;
     this.error = null;
@@ -73,16 +83,21 @@ export class DesktopDriveState {
       const payload: { device_id?: string | null; conv_id?: string | null } = {};
       if (deviceId !== undefined) payload.device_id = deviceId;
       if (convId !== undefined) payload.conv_id = convId;
-      const session = await desktopDriveApi.connect(payload);
-      if (accountEpoch !== this.#accountEpoch) return null;
+      const connected = await desktopDriveApi.connect(payload, {
+        canRetry: () =>
+          this.#sameLogin(accountEpoch, startedLogin) &&
+          mutationGeneration === this.#mutationGeneration &&
+          this.active === null,
+      });
+      if (!this.#sameLogin(accountEpoch, startedLogin)) return null;
       if (mutationGeneration === this.#mutationGeneration) {
         this.#loadGeneration++;
-        this.active = session;
+        this.active = connected;
         this.barOpen = true;
       }
-      return session;
+      return connected;
     } catch (failure: unknown) {
-      if (accountEpoch === this.#accountEpoch) {
+      if (this.#sameLogin(accountEpoch, startedLogin) && mutationGeneration === this.#mutationGeneration) {
         this.error = errorMessage(failure, "Could not connect desktop control");
       }
       return null;
@@ -94,22 +109,26 @@ export class DesktopDriveState {
   async disconnect(): Promise<boolean> {
     if (this.disconnecting) return false;
     const accountEpoch = this.#accountEpoch;
+    const startedLogin = session.loginIdentity();
     const mutationGeneration = this.#mutationGeneration;
     const targetSessionId = this.active?.session_id ?? null;
+    const stillTarget = (): boolean =>
+      this.#sameLogin(accountEpoch, startedLogin) &&
+      mutationGeneration === this.#mutationGeneration &&
+      (targetSessionId === null || this.active?.session_id === targetSessionId);
     this.disconnecting = true;
     this.error = null;
     try {
-      await desktopDriveApi.disconnect();
-      if (accountEpoch !== this.#accountEpoch) return false;
-      const sameSession = targetSessionId === null || this.active?.session_id === targetSessionId;
-      if (mutationGeneration === this.#mutationGeneration && sameSession) {
+      await desktopDriveApi.disconnect({ canRetry: stillTarget });
+      if (!this.#sameLogin(accountEpoch, startedLogin)) return false;
+      if (stillTarget()) {
         this.#loadGeneration++;
         this.active = null;
         this.lastResult = null;
       }
       return true;
     } catch (failure: unknown) {
-      if (accountEpoch === this.#accountEpoch) {
+      if (stillTarget()) {
         this.error = errorMessage(failure, "Could not disconnect desktop control");
       }
       return false;
@@ -118,51 +137,46 @@ export class DesktopDriveState {
     }
   }
 
-  async sendText(text: string, expectedSessionId?: string): Promise<DesktopUtteranceResult | null> {
+  sendText(text: string, expectedSessionId?: string): Promise<DesktopUtteranceResult | null> {
     const trimmed = text.trim();
-    if (!trimmed || this.sendingUtterance) return null;
-    const sessionId = expectedSessionId ?? this.active?.session_id ?? null;
-    if (expectedSessionId !== undefined && this.active?.session_id !== expectedSessionId) return null;
-    const accountEpoch = this.#accountEpoch;
-    this.sendingUtterance = true;
-    this.error = null;
-    try {
-      const result = await desktopDriveApi.utteranceText(trimmed);
-      if (accountEpoch !== this.#accountEpoch) return null;
-      if (this.active?.session_id === sessionId) {
-        this.lastResult = result;
-        if (!result.ok && result.summary) this.error = result.summary;
-      }
-      return result;
-    } catch (failure: unknown) {
-      if (accountEpoch === this.#accountEpoch && this.active?.session_id === sessionId) {
-        this.error = errorMessage(failure, "Could not send desktop instruction");
-      }
-      return null;
-    } finally {
-      if (accountEpoch === this.#accountEpoch) this.sendingUtterance = false;
-    }
+    if (!trimmed) return Promise.resolve(null);
+    return this.#runUtterance(
+      (canRetry) => desktopDriveApi.utteranceText(trimmed, { canRetry }),
+      "Could not send desktop instruction",
+      expectedSessionId,
+    );
   }
 
-  async sendAudio(wav: Blob, expectedSessionId?: string): Promise<DesktopUtteranceResult | null> {
+  sendAudio(wav: Blob, expectedSessionId?: string): Promise<DesktopUtteranceResult | null> {
+    return this.#runUtterance(
+      (canRetry) => desktopDriveApi.utteranceAudio(wav, { canRetry }),
+      "Could not send desktop voice instruction",
+      expectedSessionId,
+    );
+  }
+
+  async #runUtterance(
+    call: (canRetry: () => boolean) => Promise<DesktopUtteranceResult>,
+    fallback: string,
+    expectedSessionId?: string,
+  ): Promise<DesktopUtteranceResult | null> {
     if (this.sendingUtterance) return null;
     const sessionId = expectedSessionId ?? this.active?.session_id ?? null;
     if (expectedSessionId !== undefined && this.active?.session_id !== expectedSessionId) return null;
     const accountEpoch = this.#accountEpoch;
+    const startedLogin = session.loginIdentity();
+    const stillSession = (): boolean =>
+      this.#sameLogin(accountEpoch, startedLogin) && this.active?.session_id === sessionId;
     this.sendingUtterance = true;
     this.error = null;
     try {
-      const result = await desktopDriveApi.utteranceAudio(wav);
-      if (accountEpoch !== this.#accountEpoch) return null;
-      if (this.active?.session_id === sessionId) {
-        this.lastResult = result;
-        if (!result.ok && result.summary) this.error = result.summary;
-      }
+      const result = await call(stillSession);
+      if (!stillSession()) return null;
+      this.lastResult = result;
+      if (!result.ok && result.summary) this.error = result.summary;
       return result;
     } catch (failure: unknown) {
-      if (accountEpoch === this.#accountEpoch && this.active?.session_id === sessionId) {
-        this.error = errorMessage(failure, "Could not send desktop voice instruction");
-      }
+      if (stillSession()) this.error = errorMessage(failure, fallback);
       return null;
     } finally {
       if (accountEpoch === this.#accountEpoch) this.sendingUtterance = false;
@@ -172,21 +186,26 @@ export class DesktopDriveState {
   async approve(reqId: string): Promise<DesktopActiveSession | null> {
     if (this.decidingReqId !== null) return null;
     const accountEpoch = this.#accountEpoch;
+    const startedLogin = session.loginIdentity();
     const mutationGeneration = this.#mutationGeneration;
+    const stillPending = (): boolean =>
+      this.#sameLogin(accountEpoch, startedLogin) &&
+      mutationGeneration === this.#mutationGeneration &&
+      this.pending.some((item) => item.req_id === reqId);
     this.decidingReqId = reqId;
     this.#clearApprovalError(reqId);
     try {
-      const session = await desktopDriveApi.approve(reqId);
-      if (accountEpoch !== this.#accountEpoch) return null;
+      const approved = await desktopDriveApi.approve(reqId, { canRetry: stillPending });
+      if (!this.#sameLogin(accountEpoch, startedLogin)) return null;
       if (mutationGeneration === this.#mutationGeneration) {
         this.#loadGeneration++;
-        this.active = session;
+        this.active = approved;
         this.pending = this.pending.filter((item) => item.req_id !== reqId);
         this.barOpen = true;
       }
-      return session;
+      return approved;
     } catch (failure: unknown) {
-      if (accountEpoch === this.#accountEpoch && this.pending.some((item) => item.req_id === reqId)) {
+      if (this.#sameLogin(accountEpoch, startedLogin) && this.pending.some((item) => item.req_id === reqId)) {
         this.approvalErrors = {
           ...this.approvalErrors,
           [reqId]: errorMessage(failure, "Could not approve desktop control request"),
@@ -201,19 +220,24 @@ export class DesktopDriveState {
   async decline(reqId: string): Promise<boolean> {
     if (this.decidingReqId !== null) return false;
     const accountEpoch = this.#accountEpoch;
+    const startedLogin = session.loginIdentity();
     const mutationGeneration = this.#mutationGeneration;
+    const stillPending = (): boolean =>
+      this.#sameLogin(accountEpoch, startedLogin) &&
+      mutationGeneration === this.#mutationGeneration &&
+      this.pending.some((item) => item.req_id === reqId);
     this.decidingReqId = reqId;
     this.#clearApprovalError(reqId);
     try {
-      await desktopDriveApi.decline(reqId);
-      if (accountEpoch !== this.#accountEpoch) return false;
+      await desktopDriveApi.decline(reqId, { canRetry: stillPending });
+      if (!this.#sameLogin(accountEpoch, startedLogin)) return false;
       if (mutationGeneration === this.#mutationGeneration) {
         this.#loadGeneration++;
         this.pending = this.pending.filter((item) => item.req_id !== reqId);
       }
       return true;
     } catch (failure: unknown) {
-      if (accountEpoch === this.#accountEpoch && this.pending.some((item) => item.req_id === reqId)) {
+      if (this.#sameLogin(accountEpoch, startedLogin) && this.pending.some((item) => item.req_id === reqId)) {
         this.approvalErrors = {
           ...this.approvalErrors,
           [reqId]: errorMessage(failure, "Could not decline desktop control request"),

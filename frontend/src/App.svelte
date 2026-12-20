@@ -73,21 +73,21 @@
     else void room.loadConversations();
   }
 
-  /** Auth can change in this tab or arrive through localStorage from another.
-   *  The rising edge must initialize the whole app; the falling edge tears
-   *  down every reconnect loop before showing the gate. */
-  let wasSignedIn = false;
+  /** Auth can change in this tab or arrive through localStorage from another
+   *  (including signed-in → signed-in switches). Tear down the old login before
+   *  initializing the next one. */
+  let activeAuthKey: string | null = null;
   $effect(() => {
-    const signedIn = session.signedIn;
-    if (signedIn && !wasSignedIn) {
-      connect();
-    } else if (!signedIn && wasSignedIn) {
+    const authKey = session.authKey;
+    if (authKey === activeAuthKey) return;
+    if (activeAuthKey !== null) {
       room.leave();
       desktopDrive.reset();
       dialogs.closeAll();
       layout.close();
     }
-    wasSignedIn = signedIn;
+    activeAuthKey = authKey;
+    if (authKey !== null) connect();
   });
 
   useAccountWire();

@@ -119,13 +119,17 @@ describe("DesktopDriveApprovalBanner", () => {
       await settle();
       document.querySelector<HTMLButtonElement>('[data-desktop-approve="req-1"]')?.click();
       await settle();
-      expect(approve).toHaveBeenCalledWith("req-1");
+      expect(approve).toHaveBeenCalledOnce();
+      expect(approve.mock.calls[0]?.[0]).toBe("req-1");
+      expect(typeof approve.mock.calls[0]?.[1]?.canRetry).toBe("function");
       expect(desktopDrive.active?.owner_label).toBe("tester");
       expect(document.querySelector('[data-desktop-approval-row="req-1"]')).toBeNull();
 
       document.querySelector<HTMLButtonElement>('[data-desktop-decline="req-2"]')?.click();
       await settle();
-      expect(decline).toHaveBeenCalledWith("req-2");
+      expect(decline).toHaveBeenCalledOnce();
+      expect(decline.mock.calls[0]?.[0]).toBe("req-2");
+      expect(typeof decline.mock.calls[0]?.[1]?.canRetry).toBe("function");
       expect(document.querySelector("#desktopDriveApprovalBanner")).toBeNull();
     } finally {
       await unmount(component);

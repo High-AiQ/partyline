@@ -313,4 +313,44 @@ describe("authenticated HTTP transport", () => {
     await expect(newRefresh).resolves.toBe("access-new");
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+
+  it("checks canRetry after refreshing a 401 before replaying the request", async () => {
+    storeTokens("access-old", "refresh-old");
+    let allow = false;
+    const fetch = vi.fn((path: string) => {
+      if (path === "/api/auth/refresh") return Promise.resolve(response(rotated));
+      return Promise.resolve(response({ detail: "expired" }, { ok: false, status: 401 }));
+    });
+    vi.stubGlobal("fetch", fetch);
+
+    await expect(
+      request("/api/desktop/disconnect", {
+        schema: OkSchema,
+        method: "POST",
+        canRetry: () => allow,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/desktop/disconnect", "/api/auth/refresh"]);
+
+    allow = true;
+    const retryFetch = vi
+      .fn<(path: string) => Promise<MockResponse>>()
+      .mockResolvedValueOnce(response({ detail: "expired" }, { ok: false, status: 401 }))
+      .mockResolvedValueOnce(response(rotated))
+      .mockResolvedValueOnce(response({ ok: true }));
+    vi.stubGlobal("fetch", retryFetch);
+
+    await expect(
+      request("/api/desktop/disconnect", {
+        schema: OkSchema,
+        method: "POST",
+        canRetry: () => allow,
+      }),
+    ).resolves.toEqual({ ok: true });
+    expect(retryFetch.mock.calls.map(([path]) => path)).toEqual([
+      "/api/desktop/disconnect",
+      "/api/auth/refresh",
+      "/api/desktop/disconnect",
+    ]);
+  });
 });

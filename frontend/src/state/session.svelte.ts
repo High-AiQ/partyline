@@ -15,11 +15,14 @@ import {
   storeTokens,
 } from "../lib/http";
 import { readOrMintClientId } from "../lib/identity";
+import { readSessionId } from "../lib/session-id";
+import { desktopDrive } from "./desktop-drive.svelte.js";
 import { voicePresets } from "./voice-presets.svelte.js";
 
 class Session {
   user = $state<AuthUser | null>(null);
   authReady = $state(false);
+  loginId = $state<string | null>(readSessionId());
   clientId = readOrMintClientId();
   version = $state<string | null>(null);
   instanceName = $state<string | null>(null);
@@ -33,6 +36,26 @@ class Session {
 
   get signedIn(): boolean {
     return this.authReady && this.user !== null;
+  }
+
+  /** Changes on sign-in, sign-out, and cross-tab signed-in → signed-in account switches. */
+  get authKey(): string | null {
+    if (!this.signedIn || !this.user) return null;
+    return `${this.loginId ?? ""}:${String(this.user.id)}`;
+  }
+
+  /** Live login identity (stored session id + user id) for cross-tab staleness guards. */
+  loginIdentity(): string {
+    return `${readSessionId() ?? ""}:${this.user ? String(this.user.id) : ""}`;
+  }
+
+  syncStoredLogin(): void {
+    const next = readSessionId();
+    if (next !== this.loginId) {
+      this.loginId = next;
+      pairedDevices.devices = [];
+      desktopDrive.reset();
+    }
   }
 
   async register(email: string, password: string, handle: string): Promise<void> {
@@ -51,14 +74,23 @@ class Session {
    *  login that completed while `/me` was in flight. */
   async loadCurrentUser(): Promise<void> {
     const startedWith = readAccessToken();
+    const startedSessionId = readSessionId();
     if (!startedWith) {
       this.user = null;
+      this.loginId = null;
       this.authReady = true;
       return;
     }
     try {
       const user = await api.me();
-      if (readAccessToken() === startedWith) this.user = user;
+      if (readAccessToken() === startedWith && readSessionId() === startedSessionId) {
+        if (this.user && this.user.id !== user.id) {
+          pairedDevices.devices = [];
+          desktopDrive.reset();
+        }
+        this.loginId = startedSessionId;
+        this.user = user;
+      }
     } catch {
       // The transport clears only on an unrecoverable 401. A network or
       // contract failure must not destroy a still-valid persisted session.
@@ -72,14 +104,26 @@ class Session {
   }
 
   acceptTokens(tokens: AuthTokenResponse): void {
+    const previousLogin = this.loginId;
+    const previousUserId = this.user?.id ?? null;
     storeTokens(tokens.access_token, tokens.refresh_token);
+    this.loginId = readSessionId();
+    if (
+      (previousLogin !== null && previousLogin !== this.loginId) ||
+      (previousUserId !== null && previousUserId !== tokens.user.id)
+    ) {
+      pairedDevices.devices = [];
+      desktopDrive.reset();
+    }
     this.user = tokens.user;
     this.authReady = true;
   }
 
   clearSession(): void {
     clearStoredTokens();
+    this.loginId = null;
     pairedDevices.devices = [];
+    desktopDrive.reset();
     this.user = null;
     this.authReady = true;
   }
@@ -156,6 +200,7 @@ configureAuthHandlers({
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.storageArea === localStorage && isAuthStorageKey(event.key)) {
+      session.syncStoredLogin();
       void session.loadCurrentUser();
     }
   });

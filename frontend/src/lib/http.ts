@@ -17,6 +17,7 @@ export interface RequestOptions<Output> {
   fallback?: string;
   skipRefresh?: boolean;
   signal?: AbortSignal; // aborting rejects with the fallback error
+  canRetry?: () => boolean;
 }
 
 export interface AuthHandlers {
@@ -210,17 +211,16 @@ export async function request<Output>(
       if (!isAuthenticationFailure(failure)) throw failure;
       clearSessionIfCurrent(startedWith);
     }
-    // Keep the retry outside the refresh catch: a 500 or network failure on
-    // the second request is its own truth, not another authentication failure.
+    // Keep the retry outside the refresh catch so a 500 or network error is not treated as 401.
     if (refreshed) {
-      // Meant for the login it started under; never resend it as a newer one.
       if (readSessionId() !== startedSession) throw new ApiError("your session changed — try again", 401);
+      if (options.canRetry && !options.canRetry())
+        throw new ApiError(fallback ?? "state changed — try again", 409);
       return request(path, options, false);
     }
   }
 
   if (response.status === 401 && !skipRefresh) clearSessionIfCurrent(startedWith);
-
   if (!response.ok) throw await responseError(response, fallback);
   return decodeResponse(path, response, schema);
 }

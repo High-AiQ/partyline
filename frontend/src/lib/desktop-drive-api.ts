@@ -19,58 +19,76 @@ import type {
   DesktopUtteranceResult,
 } from "./desktop-drive-contracts";
 
+export interface DesktopDriveCallOptions {
+  canRetry?: () => boolean;
+}
+
+function retryOption(options?: DesktopDriveCallOptions): { canRetry?: () => boolean } {
+  return options?.canRetry ? { canRetry: options.canRetry } : {};
+}
+
 export const desktopDriveApi = {
-  status: (): Promise<DesktopStatusResponse> =>
+  status: (options?: DesktopDriveCallOptions): Promise<DesktopStatusResponse> =>
     request("/api/desktop/status", {
       schema: DesktopStatusResponseSchema,
       fallback: "could not load desktop control status",
+      ...retryOption(options),
     }),
 
-  connect: (body: DesktopConnectRequest = {}): Promise<DesktopActiveSession> =>
+  connect: (
+    body: DesktopConnectRequest = {},
+    options?: DesktopDriveCallOptions,
+  ): Promise<DesktopActiveSession> =>
     request("/api/desktop/connect", {
       schema: DesktopActiveSessionSchema,
       method: "POST",
       body,
       fallback: "could not connect desktop control",
+      ...retryOption(options),
     }),
 
-  disconnect: (): Promise<DesktopDisconnectResponse> =>
+  disconnect: (options?: DesktopDriveCallOptions): Promise<DesktopDisconnectResponse> =>
     request("/api/desktop/disconnect", {
       schema: DesktopDisconnectResponseSchema,
       method: "POST",
       fallback: "could not disconnect desktop control",
+      ...retryOption(options),
     }),
 
-  utteranceText: (text: string): Promise<DesktopUtteranceResult> =>
+  utteranceText: (text: string, options?: DesktopDriveCallOptions): Promise<DesktopUtteranceResult> =>
     request("/api/desktop/utterance", {
       schema: DesktopUtteranceResultSchema,
       method: "POST",
       body: { text },
       fallback: "could not send desktop instruction",
+      ...retryOption(options),
     }),
 
-  utteranceAudio: (audio: Blob): Promise<DesktopUtteranceResult> => {
+  utteranceAudio: (audio: Blob, options?: DesktopDriveCallOptions): Promise<DesktopUtteranceResult> => {
     const wav = audio.type.startsWith("audio/") ? audio : new Blob([audio], { type: "audio/wav" });
     return request("/api/desktop/utterance", {
       schema: DesktopUtteranceResultSchema,
       method: "POST",
       form: wav,
       fallback: "could not send desktop voice instruction",
+      ...retryOption(options),
     });
   },
 
-  approve: (reqId: string): Promise<DesktopActiveSession> =>
+  approve: (reqId: string, options?: DesktopDriveCallOptions): Promise<DesktopActiveSession> =>
     request(`/api/desktop/requests/${encodeURIComponent(reqId)}/approve`, {
       schema: DesktopActiveSessionSchema,
       method: "POST",
       fallback: "could not approve desktop control request",
+      ...retryOption(options),
     }),
 
-  decline: (reqId: string): Promise<DesktopDeclineResponse> =>
+  decline: (reqId: string, options?: DesktopDriveCallOptions): Promise<DesktopDeclineResponse> =>
     request(`/api/desktop/requests/${encodeURIComponent(reqId)}`, {
       schema: DesktopDeclineResponseSchema,
       method: "DELETE",
       fallback: "could not decline desktop control request",
+      ...retryOption(options),
     }),
 
   getSettings: (): Promise<DesktopDriveSettingsListing> =>

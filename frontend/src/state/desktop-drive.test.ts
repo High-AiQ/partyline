@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { desktopDrive } from "./desktop-drive.svelte.js";
 import { desktopDriveApi } from "../lib/desktop-drive-api";
-import { ApiError } from "../lib/http";
+import { ApiError, clearStoredTokens, storeTokens } from "../lib/http";
 import { WireEventSchema } from "../lib/events";
 import { onRoomWireEvent, type RoomWireSink } from "./room-wire-events";
 import { connectAccountWire } from "./account-wire.svelte.js";
+import { session } from "./session.svelte.js";
 import { wire } from "./wire.svelte.js";
 
 function dummyRoomSink(): RoomWireSink {
@@ -32,6 +33,9 @@ function dummyRoomSink(): RoomWireSink {
 
 afterEach(() => {
   desktopDrive.reset();
+  session.clearSession();
+  clearStoredTokens();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -286,5 +290,273 @@ describe("desktopDrive reactive store", () => {
     expect(result).toBeNull();
     expect(desktopDrive.active?.session_id).toBe("sess-new");
     expect(desktopDrive.active?.owner_label).toBe("NewHuman");
+  });
+
+  it("does not replay WAV utterance after a 401 refresh if WS replaced the session during refresh", async () => {
+    const user = { id: 1, email: "a@example.com", handle: "alice" };
+    session.acceptTokens({
+      access_token: "access-1",
+      refresh_token: "refresh-1",
+      token_type: "bearer",
+      user,
+    });
+    desktopDrive.active = {
+      owner_label: "alice",
+      device_id: "dev-a",
+      conv_id: "c1",
+      attachment_id: null,
+      session_id: "sess-a",
+      line_name: "ops",
+      status: "idle",
+      text: "Ready on A",
+    };
+
+    const fetchMock = vi.fn((path: string) => {
+      if (path === "/api/auth/refresh") {
+        // WS replaces session A with session B while auth refresh is in flight.
+        desktopDrive.applyEvent({
+          type: "desktop_status",
+          devices: [{ device_id: "dev-b", name: "Desk B", os: "darwin" }],
+          active: {
+            owner_label: "alice",
+            device_id: "dev-b",
+            conv_id: "c1",
+            attachment_id: null,
+            session_id: "sess-b",
+            line_name: "ops",
+            status: "idle",
+            text: "Ready on B",
+          },
+          pending: [],
+        });
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              access_token: "access-2",
+              refresh_token: "refresh-2",
+              token_type: "bearer",
+              user,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ detail: "expired" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await desktopDrive.sendAudio(new Blob(["RIFF"], { type: "audio/wav" }), "sess-a");
+    expect(res).toBeNull();
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/api/desktop/utterance",
+      "/api/auth/refresh",
+    ]);
+    expect(desktopDrive.active).toMatchObject({ session_id: "sess-b" });
+    expect(desktopDrive.error).toBeNull();
+  });
+
+  it("preserves automatic 401 refresh and retries WAV utterance when the session is unchanged", async () => {
+    const user = { id: 1, email: "a@example.com", handle: "alice" };
+    session.acceptTokens({
+      access_token: "access-1",
+      refresh_token: "refresh-1",
+      token_type: "bearer",
+      user,
+    });
+    desktopDrive.active = {
+      owner_label: "alice",
+      device_id: "dev-a",
+      conv_id: "c1",
+      attachment_id: null,
+      session_id: "sess-a",
+      line_name: "ops",
+      status: "idle",
+      text: "Ready on A",
+    };
+
+    let utteranceCalls = 0;
+    const fetchMock = vi.fn((path: string) => {
+      if (path === "/api/auth/refresh") {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              access_token: "access-2",
+              refresh_token: "refresh-2",
+              token_type: "bearer",
+              user,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      utteranceCalls++;
+      if (utteranceCalls === 1) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ detail: "expired" }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            status: "done",
+            summary: "Done",
+            said: [],
+            actions: [],
+            paused_by_user: false,
+            user_clicks: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await desktopDrive.sendAudio(new Blob(["RIFF"], { type: "audio/wav" }), "sess-a");
+    expect(res?.ok).toBe(true);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/api/desktop/utterance",
+      "/api/auth/refresh",
+      "/api/desktop/utterance",
+    ]);
+  });
+
+  it("does not replay disconnect after a 401 refresh if WS replaced the session during refresh", async () => {
+    const user = { id: 1, email: "a@example.com", handle: "alice" };
+    session.acceptTokens({
+      access_token: "access-1",
+      refresh_token: "refresh-1",
+      token_type: "bearer",
+      user,
+    });
+    desktopDrive.active = {
+      owner_label: "alice",
+      device_id: "dev-a",
+      conv_id: "c1",
+      attachment_id: null,
+      session_id: "sess-a",
+      line_name: "ops",
+      status: "idle",
+      text: "Ready on A",
+    };
+
+    const fetchMock = vi.fn((path: string) => {
+      if (path === "/api/auth/refresh") {
+        desktopDrive.applyEvent({
+          type: "desktop_status",
+          devices: [{ device_id: "dev-b", name: "Desk B", os: "darwin" }],
+          active: {
+            owner_label: "alice",
+            device_id: "dev-b",
+            conv_id: "c1",
+            attachment_id: null,
+            session_id: "sess-b",
+            line_name: "ops",
+            status: "idle",
+            text: "Ready on B",
+          },
+          pending: [],
+        });
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              access_token: "access-2",
+              refresh_token: "refresh-2",
+              token_type: "bearer",
+              user,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ detail: "expired" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const stopped = await desktopDrive.disconnect();
+    expect(stopped).toBe(false);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      "/api/desktop/disconnect",
+      "/api/auth/refresh",
+    ]);
+    expect(desktopDrive.active).toMatchObject({ session_id: "sess-b" });
+    expect(desktopDrive.error).toBeNull();
+  });
+
+  it("drops stale status responses and account-wire events when another tab replaces the stored login", async () => {
+    session.acceptTokens({
+      access_token: "access-a",
+      refresh_token: "refresh-a",
+      token_type: "bearer",
+      user: { id: 1, email: "a@example.com", handle: "alice" },
+    });
+
+    const connect = vi.spyOn(wire, "connect").mockImplementation(() => undefined);
+    connectAccountWire({ clientId: "tab" }, vi.fn());
+    const onAccountEvent = connect.mock.calls[0]?.[2];
+    if (!onAccountEvent) throw new Error("missing account event handler");
+
+    let resolveStatus!: (value: Awaited<ReturnType<typeof desktopDriveApi.status>>) => void;
+    vi.spyOn(desktopDriveApi, "status").mockReturnValue(
+      new Promise((resolve) => {
+        resolveStatus = resolve;
+      }),
+    );
+
+    const loading = desktopDrive.load();
+
+    // Another tab replaces the stored login directly (signed-in -> signed-in, no sign-out edge).
+    storeTokens("access-b", "refresh-b");
+
+    // Stale REST snapshot from login A must not install.
+    resolveStatus({
+      type: "desktop_status",
+      devices: [{ device_id: "dev-a", name: "Alice Mac", os: "darwin" }],
+      active: {
+        owner_label: "alice",
+        device_id: "dev-a",
+        conv_id: "c1",
+        attachment_id: null,
+        session_id: "sess-a",
+        line_name: "alice-line",
+        status: "idle",
+        text: "Alice secret",
+      },
+      pending: [],
+      settings: { planner_model: "openai:gpt-5.4-mini", planner_base_url: null, stt_model: "local:small" },
+    });
+    await loading;
+    expect(desktopDrive.devices).toEqual([]);
+    expect(desktopDrive.active).toBeNull();
+
+    // Stale WS event from login A's account wire must also be dropped.
+    onAccountEvent(
+      WireEventSchema.parse({
+        type: "desktop_status",
+        devices: [{ device_id: "dev-a", name: "Alice Mac", os: "darwin" }],
+        active: null,
+        pending: [],
+      }),
+      { wasReady: true, claimRejected: false, rejectClaim: vi.fn() },
+    );
+    expect(desktopDrive.devices).toEqual([]);
+
+    // Syncing the stored login updates authKey so signed-in -> signed-in transitions reset & reconnect.
+    const previousAuthKey = session.authKey;
+    session.syncStoredLogin();
+    expect(session.authKey).not.toBe(previousAuthKey);
   });
 });
