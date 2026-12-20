@@ -441,6 +441,40 @@ class AttachmentResumeTest(unittest.IsolatedAsyncioTestCase):
     @patch("partyline.attachment_wiring.bind_role_delivery")
     @patch("partyline.attachment_wiring.bind_connection_hint")
     @patch("partyline.attachment_wiring.provision_connection")
+    async def test_superseded_queued_global_prose_is_dropped_on_resume(self, *_mocks):
+        from partyline.global_prose_delivery import push_global_prose
+        from partyline.resume_backlog import addressed_backlog
+
+        self.db._exec("UPDATE attachments SET status='starting' WHERE id='one'")
+        self.db.set_setting("global_prose", "Obsolete guidance.")
+        await push_global_prose(self.runtime, None, "Obsolete guidance.")
+        queued = self.db.messages_after("line", 0, "luna", "one")
+        self.assertEqual(len(queued), 1)
+        await self.db.queue_delivery_ids("one", [queued[0]["id"]], None)
+
+        # Exit before receipt, then clear while inactive.
+        self.db._exec("UPDATE attachments SET status='exited' WHERE id='one'")
+        self.db.set_setting("global_prose", None)
+
+        self.assertEqual(addressed_backlog(self.runtime, self.db.get_attachment("one")), [])
+        await resume_adapter("one", None, **self.resume_arguments())
+        self.assertIsNone(self.captured["att"]["global_prose"])
+        self.assertEqual(self.captured["att"]["digest_rider"](), "")
+
+        # Replacing with newer prose while inactive also drops the obsolete queued notice
+        # and delivers only the current prose once via the resume rider.
+        self.runtime.live.clear()
+        self.db._exec("UPDATE attachments SET status='exited' WHERE id='one'")
+        self.db.set_setting("global_prose", "Current guidance.")
+        self.assertEqual(addressed_backlog(self.runtime, self.db.get_attachment("one")), [])
+        await resume_adapter("one", None, **self.resume_arguments())
+        rider = self.captured["att"]["digest_rider"]
+        self.assertIn("Current guidance.", rider())
+        self.assertEqual(rider(), "")
+
+    @patch("partyline.attachment_wiring.bind_role_delivery")
+    @patch("partyline.attachment_wiring.bind_connection_hint")
+    @patch("partyline.attachment_wiring.provision_connection")
     async def test_status_refusal_names_attachment_and_line(self, *_mocks):
         self.db.claim_attachment("one", "live-generation")
         self.db.set_attachment_status("one", "running", "live-generation")

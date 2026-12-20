@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 
+from .global_prose_delivery import drop_superseded_global_prose
 from .memory_sampler_state import warning_still_crosses
 
 # A wake opens with the report's id and then carries either the bare pointer,
@@ -88,6 +89,7 @@ def _approval_live(runtime, ref: tuple) -> bool:
 
 def drop_resolved(runtime, att: dict, messages: list[dict], *, keep=frozenset()) -> list[dict]:
     """Return ``messages`` without notices that no longer describe a live problem."""
+    messages = drop_superseded_global_prose(runtime.db, messages)
     reports = _report_ids(messages)
     approvals = _approval_ids(messages)
     newest = {}

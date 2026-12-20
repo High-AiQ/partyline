@@ -226,3 +226,111 @@ class SettingsRoutesTest(unittest.TestCase):
         notices = self._private_notices("line", "machine")
         self.assertEqual(len(notices), 1)
         self.assertIn("Minimal runtime rule.", notices[0]["body"])
+
+    def test_startup_dialog_does_not_stall_put_or_let_older_save_overtake_clear(self):
+        import asyncio
+        from contextlib import asynccontextmanager
+
+        self.db.set_attachment_status("machine", "detached", None)
+        self.db.create_conversation("line-b", "Line B")
+
+        class StartupBlockedAdapter(FakeAdapter):
+            def __init__(self, att):
+                super().__init__(att=att)
+                self._startup_prompt_delivery = asyncio.Event()
+                self._ready = True
+
+            def abort(self):
+                self._ready = False
+                self._startup_prompt_delivery.set()
+
+            @asynccontextmanager
+            async def reserve_startup_delivery(self):
+                await self._startup_prompt_delivery.wait()
+                yield self._ready
+
+        self.db.add_attachment(
+            "blocked", "line", "blocked", "fake", ["fake"], self.directory.name, "o1",
+        )
+        self.db.set_attachment_status("blocked", "running", "o1")
+        att_a = self.db.get_attachment("blocked")
+        blocked = StartupBlockedAdapter(dict(att_a))
+        self.runtime.live["blocked"] = blocked
+
+        _, healthy = self._attach("healthy", "line-b", "healthy", status="running", owner="o2")
+
+        async def scenario():
+            prev1 = self.db.get_setting("global_prose")
+            upd1 = self.db.set_setting("global_prose", "Obsolete guidance.")
+            await asyncio.wait_for(push_global_prose(self.runtime, prev1, upd1), timeout=0.2)
+            self.assertEqual(len(healthy.deliveries), 1)
+            self.assertIn("Obsolete guidance.", healthy.deliveries[0][0]["body"])
+            self.assertEqual(healthy.att["global_prose"], "Obsolete guidance.")
+
+            prev2 = self.db.get_setting("global_prose")
+            upd2 = self.db.set_setting("global_prose", None)
+            await asyncio.wait_for(push_global_prose(self.runtime, prev2, upd2), timeout=0.2)
+
+            blocked.abort()
+            self.db.set_attachment_status("blocked", "exited", "o1")
+            pending = list(getattr(self.runtime, "_global_prose_tasks", ()))
+            if pending:
+                await asyncio.wait_for(asyncio.gather(*pending), timeout=0.5)
+
+        asyncio.run(scenario())
+        self.assertIsNone(self.db.get_setting("global_prose"))
+        self.assertIsNone(healthy.att["global_prose"])
+        self.assertEqual(len(healthy.deliveries), 2)
+        self.assertIn("cleared", healthy.deliveries[-1][0]["body"].lower())
+        self.assertNotIn("Obsolete guidance.", healthy.deliveries[-1][0]["body"])
+
+    def test_custom_blocking_adapter_does_not_delay_healthy_adapter_or_break_order(self):
+        import asyncio
+        from contextlib import asynccontextmanager
+
+        self.db.set_attachment_status("machine", "detached", None)
+        self.db.create_conversation("line-b", "Line B")
+
+        class CustomBlockedAdapter(FakeAdapter):
+            def __init__(self, att):
+                super().__init__(att=att)
+                self.gate = asyncio.Event()
+                self.ready = True
+
+            @asynccontextmanager
+            async def reserve_startup_delivery(self):
+                await self.gate.wait()
+                yield self.ready
+
+        self.db.add_attachment(
+            "slow", "line", "slow", "fake", ["fake"], self.directory.name, "o1",
+        )
+        self.db.set_attachment_status("slow", "running", "o1")
+        slow = CustomBlockedAdapter(dict(self.db.get_attachment("slow")))
+        self.runtime.live["slow"] = slow
+        _, healthy = self._attach("healthy", "line-b", "healthy", status="running", owner="o2")
+
+        async def scenario():
+            prev1 = self.db.get_setting("global_prose")
+            upd1 = self.db.set_setting("global_prose", "First rule.")
+            await asyncio.wait_for(push_global_prose(self.runtime, prev1, upd1), timeout=0.3)
+            self.assertEqual(len(healthy.deliveries), 1)
+            self.assertIn("First rule.", healthy.deliveries[0][0]["body"])
+
+            prev2 = self.db.get_setting("global_prose")
+            upd2 = self.db.set_setting("global_prose", None)
+            await asyncio.wait_for(push_global_prose(self.runtime, prev2, upd2), timeout=0.3)
+
+            slow.gate.set()
+            pending = list(getattr(self.runtime, "_global_prose_tasks", ()))
+            if pending:
+                await asyncio.wait_for(asyncio.gather(*pending), timeout=0.5)
+
+        asyncio.run(scenario())
+        self.assertIsNone(healthy.att["global_prose"])
+        self.assertEqual(len(healthy.deliveries), 2)
+        self.assertIn("cleared", healthy.deliveries[-1][0]["body"].lower())
+        # Once unblocked after the clear, the slow adapter gets only the clear, not obsolete First rule.
+        self.assertEqual(len(slow.deliveries), 1)
+        self.assertIn("cleared", slow.deliveries[0][0]["body"].lower())
+        self.assertNotIn("First rule.", slow.deliveries[0][0]["body"])
