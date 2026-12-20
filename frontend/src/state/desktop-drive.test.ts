@@ -678,4 +678,124 @@ describe("desktopDrive reactive store", () => {
     ]);
     expect(desktopDrive.active).toBeNull();
   });
+
+  it("preserves newer WS disconnect and HUD snapshots when Connect or Approve HTTP replies arrive late", async () => {
+    const dev = { device_id: "dev-a", name: "Desk A", os: "linux" };
+    const readySession = {
+      owner_label: "Human",
+      device_id: "dev-a",
+      conv_id: "c1",
+      attachment_id: null,
+      session_id: "sess-1",
+      line_name: "ops",
+      status: "idle" as const,
+      text: "Connected",
+    };
+
+    // 1. Delayed Connect after WS reported helper disconnected (active: null).
+    let resolveConnect1!: (s: typeof readySession) => void;
+    vi.spyOn(desktopDriveApi, "connect").mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveConnect1 = resolve;
+      }),
+    );
+    const c1 = desktopDrive.connect("dev-a", "c1");
+    desktopDrive.applyEvent({ type: "desktop_status", devices: [dev], active: null, pending: [] });
+    resolveConnect1(readySession);
+    await c1;
+    expect(desktopDrive.active).toBeNull();
+
+    // 2. Delayed Connect after WS reported same-session driving/HUD update.
+    let resolveConnect2!: (s: typeof readySession) => void;
+    vi.spyOn(desktopDriveApi, "connect").mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveConnect2 = resolve;
+      }),
+    );
+    const c2 = desktopDrive.connect("dev-a", "c1");
+    desktopDrive.applyEvent({
+      type: "desktop_status",
+      devices: [dev],
+      active: { ...readySession, status: "driving", text: "Clicking Submit" },
+      pending: [],
+    });
+    resolveConnect2(readySession);
+    await c2;
+    expect(desktopDrive.active).toMatchObject({
+      session_id: "sess-1",
+      status: "driving",
+      text: "Clicking Submit",
+    });
+
+    // 3. Delayed Approve after WS reported helper disconnected (active: null).
+    desktopDrive.applyEvent({
+      type: "desktop_approval",
+      devices: [dev],
+      active: null,
+      pending: [
+        {
+          req_id: "req-1",
+          reason: "Run test",
+          owner_label: "agent",
+          device_id: "dev-a",
+          conv_id: "c1",
+          attachment_id: "att-1",
+        },
+      ],
+    });
+    let resolveApprove1!: (s: typeof readySession) => void;
+    vi.spyOn(desktopDriveApi, "approve").mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveApprove1 = resolve;
+      }),
+    );
+    const a1 = desktopDrive.approve("req-1");
+    desktopDrive.applyEvent({ type: "desktop_status", devices: [dev], active: null, pending: [] });
+    resolveApprove1({ ...readySession, session_id: "sess-2", owner_label: "agent" });
+    await a1;
+    expect(desktopDrive.active).toBeNull();
+
+    // 4. Delayed Approve after WS reported same-session driving/HUD update.
+    desktopDrive.applyEvent({
+      type: "desktop_approval",
+      devices: [dev],
+      active: null,
+      pending: [
+        {
+          req_id: "req-2",
+          reason: "Run test",
+          owner_label: "agent",
+          device_id: "dev-a",
+          conv_id: "c1",
+          attachment_id: "att-1",
+        },
+      ],
+    });
+    let resolveApprove2!: (s: typeof readySession) => void;
+    vi.spyOn(desktopDriveApi, "approve").mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveApprove2 = resolve;
+      }),
+    );
+    const a2 = desktopDrive.approve("req-2");
+    desktopDrive.applyEvent({
+      type: "desktop_status",
+      devices: [dev],
+      active: {
+        ...readySession,
+        session_id: "sess-3",
+        owner_label: "agent",
+        status: "driving",
+        text: "Typing command",
+      },
+      pending: [],
+    });
+    resolveApprove2({ ...readySession, session_id: "sess-3", owner_label: "agent" });
+    await a2;
+    expect(desktopDrive.active).toMatchObject({
+      session_id: "sess-3",
+      status: "driving",
+      text: "Typing command",
+    });
+  });
 });
