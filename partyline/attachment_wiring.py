@@ -12,7 +12,7 @@ from .agent_connection import bind_connection_hint, provision_connection
 from .auth_store import ensure_api_token, rotate_api_token
 from .compaction_events import transcript_compaction_callback
 from .fence_protect import database_paths
-from .global_prose_delivery import bind_resume_global_prose
+from .global_prose_resume import bind_resume_global_prose
 from .hook_routes import surface_attention
 from . import fence_workspaces
 from .preset_traits import auto_compact_tokens_for

@@ -10,6 +10,7 @@ from .adapter_capabilities import adapter_completion
 from .attachment_wiring import wire_attachment
 from .attachment_view import attach_memory_usage, attachment_response
 from .fence import FenceUnavailable
+from .global_prose_resume import sync_published_global_prose
 from .process_memory import MemoryScopeUnavailable
 from .resume_backlog import addressed_backlog
 from .stale_live import row_still_live
@@ -118,6 +119,7 @@ async def _start_locked(att, runtime, presence, make_adapter, hook_url, checkpoi
             raise _LostStart
         # Own cleanup even if start fails after creating a PTY but before returning.
         runtime.live[ident] = adapter
+        sync_published_global_prose(runtime, att, adapter)
         from .first_hello import mark_pending
 
         mark_pending(runtime, ident)

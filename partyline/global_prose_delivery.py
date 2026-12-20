@@ -1,4 +1,4 @@
-"""Live delivery and resume-rider helpers for instance-wide global prose."""
+"""Live delivery helpers for instance-wide global prose."""
 
 from __future__ import annotations
 
@@ -60,74 +60,6 @@ def drop_superseded_global_prose(db, messages: list[dict]) -> list[dict]:
     ]
 
 
-def revalidate_resume_messages(
-    runtime, att_id: str, owner: str | None, messages: list[dict] | None
-) -> list[dict]:
-    """Drop superseded or already-credited global_prose notices from a resume batch."""
-    if not messages:
-        return []
-    filtered = drop_superseded_global_prose(runtime.db, list(messages))
-    att = runtime.db.get_attachment(att_id) if hasattr(runtime.db, "get_attachment") else None
-    last_seen = int((att or {}).get("last_seen") or 0)
-    if last_seen:
-        filtered = [
-            m for m in filtered
-            if not (is_global_prose_notice(m) and m["id"] <= last_seen)
-        ]
-    kept_ids = {m["id"] for m in filtered}
-    dropped = [m["id"] for m in messages if m["id"] not in kept_ids]
-    if dropped:
-        if hasattr(runtime.db, "clear_queued_delivery_ids"):
-            runtime.db.clear_queued_delivery_ids(att_id, dropped)
-        uncredited = getattr(runtime, "uncredited", None)
-        entry = uncredited.get(att_id) if isinstance(uncredited, dict) else None
-        if entry is not None and entry.get("owner") == owner:
-            dropped_set = set(dropped)
-            entry.get("ids", set()).difference_update(dropped_set)
-            entry.get("confirmed", set()).difference_update(dropped_set)
-            entry.get("claim_ids", set()).difference_update(dropped_set)
-            if not entry.get("ids"):
-                uncredited.pop(att_id, None)
-                unclaimed = getattr(runtime, "unclaimed_noticed", None)
-                if isinstance(unclaimed, set):
-                    unclaimed.discard(att_id)
-    if isinstance(messages, list):
-        messages[:] = filtered
-    return filtered
-
-
-def resume_global_prose_hint(att: dict, db=None) -> str:
-    """One-time standing global guidance rider for a resumed non-emitter process."""
-    if is_emitter(att):
-        return ""
-    prose = (
-        db.get_setting("global_prose")
-        if db is not None and hasattr(db, "get_setting")
-        else att.get("global_prose")
-    )
-    if not (prose and prose.strip()):
-        return ""
-    return f"Standing global guidance:\n{prose}"
-
-
-def bind_resume_global_prose(att: dict, db=None) -> None:
-    """Deliver saved global prose once on the first digest after a resume."""
-    if is_emitter(att) or att.get("resume") is False:
-        return
-    original = att["digest_rider"]
-    pending = True
-
-    def rider() -> str:
-        nonlocal pending
-        text = original()
-        if pending:
-            pending = False
-            return "\n".join(part for part in (text, resume_global_prose_hint(att, db)) if part)
-        return text
-
-    att["digest_rider"] = rider
-
-
 def active_non_emitters(db) -> list[dict]:
     """Every starting or running non-emitter attachment on non-archived lines."""
     targets: list[dict] = []
@@ -145,11 +77,12 @@ def _sync_live_adapter(runtime, att: dict, value: str | None) -> None:
     adapter = live.get(att["id"])
     if adapter is None:
         return
+    adapter_att = getattr(adapter, "att", None)
+    if not isinstance(adapter_att, dict):
+        return
     if hasattr(runtime, "activation_matches") and not runtime.activation_matches(adapter, att):
         return
-    adapter_att = getattr(adapter, "att", None)
-    if isinstance(adapter_att, dict):
-        adapter_att["global_prose"] = value
+    adapter_att["global_prose"] = value
 
 
 def _should_route(runtime, att: dict) -> bool:
@@ -162,7 +95,7 @@ def _should_route(runtime, att: dict) -> bool:
     return bool(reattaching is not None and att["id"] in reattaching)
 
 
-def _waiting_for_startup(runtime, att: dict) -> bool:
+def waiting_for_startup(runtime, att: dict) -> bool:
     live = getattr(runtime, "live", None)
     if live is None or not hasattr(live, "get"):
         return False
@@ -186,7 +119,7 @@ def _is_superseded(runtime, generation: int) -> bool:
     return getattr(runtime, "_global_prose_generation", generation) != generation
 
 
-def _track_task(runtime, coro) -> asyncio.Task:
+def track_delivery_task(runtime, coro) -> asyncio.Task:
     tasks = getattr(runtime, "_global_prose_tasks", None)
     if not isinstance(tasks, set):
         tasks = set()
@@ -264,8 +197,8 @@ async def push_global_prose(runtime, previous: str | None, updated: str | None) 
             )
     ready_tasks: list[asyncio.Task] = []
     for att, copy in to_route:
-        task = _track_task(runtime, _route_one(runtime, att, copy, generation))
-        if not _waiting_for_startup(runtime, att):
+        task = track_delivery_task(runtime, _route_one(runtime, att, copy, generation))
+        if not waiting_for_startup(runtime, att):
             ready_tasks.append(task)
     if ready_tasks:
         await asyncio.wait(ready_tasks, timeout=DELIVERY_WAIT_SECONDS)

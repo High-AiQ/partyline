@@ -19,7 +19,7 @@ from .captain_handover_completion import ensure_handover_detached
 from .adapter_capabilities import adapter_completion
 from .activation_diagnostics import activation_context, line_name
 from .fence import FenceUnavailable
-from .global_prose_delivery import revalidate_resume_messages
+from .global_prose_resume import on_resume_published, stage_resume_delivery
 from .hierarchy import tree_live_name_conflict
 from .reattach import ResumedAttachment
 from .resume_folder import ensure_resume_folder
@@ -258,10 +258,9 @@ async def _resume_adapter_locked(
                 att_id, session, runtime_owner
             ),
         )
-        startup_messages = revalidate_resume_messages(
-            runtime, att_id, runtime_owner, startup_messages
+        startup_messages, startup_staged = await stage_resume_delivery(
+            runtime, att, adapter, startup_messages
         )
-        startup_staged = await asyncio.to_thread(adapter.stage_startup_delivery, startup_messages)
         if startup_messages:
             runtime._live_uncredited(att_id, runtime_owner)
             runtime._record_unproved(att, adapter, startup_messages)
@@ -278,6 +277,9 @@ async def _resume_adapter_locked(
     runtime.live[att_id] = presence.watch(
         adapter, att["conv_id"], att_id, adapter_completion(att["adapter"]),
         *runtime.held_wake_hooks(att["conv_id"], att_id, att["name"]),
+    )
+    await on_resume_published(
+        runtime, att, adapter, startup_staged=startup_staged, startup_messages=startup_messages,
     )
     from .memory_events import lifecycle_changed
     lifecycle_changed(runtime)

@@ -7,7 +7,7 @@ import logging
 
 from .delivery_reservation import reserve_delivery
 from .delivery_credit_accounting import confirm_reserved
-from .global_prose_delivery import revalidate_resume_messages
+from .global_prose_resume import flush_pending_global_prose, revalidate_resume_messages
 from .reattach_queue import clear_unconfirmed_reattaching
 
 
@@ -19,27 +19,27 @@ async def deliver_continuation(runtime, adapter, att_id: str, messages: list[dic
             raise RuntimeError("attachment ownership changed before continuation delivery")
         messages = revalidate_resume_messages(runtime, att_id, owner, messages)
         if not messages:
-            return
-        message_ids = [message["id"] for message in messages]
-        prepare = getattr(adapter, "prepare_delivery_receipt", None)
-        if prepare is not None:
-            prepare(message_ids)
-        pasted = await adapter.deliver(messages)
-        if pasted is not False:
-            if not confirm_reserved(runtime, att_id, message_ids, owner):
+            pasted = None
+        else:
+            message_ids = [message["id"] for message in messages]
+            prepare = getattr(adapter, "prepare_delivery_receipt", None)
+            if prepare is not None:
+                prepare(message_ids)
+            pasted = await adapter.deliver(messages)
+            if pasted is not False and not confirm_reserved(runtime, att_id, message_ids, owner):
                 raise RuntimeError("continuation delivery could not be credited")
-            return
-
-    wait = getattr(adapter, "wait_delivery_received", None)
-    if wait is None or not await asyncio.wait_for(wait(message_ids), timeout=timeout):
-        raise RuntimeError("the process exited before accepting its continuation")
-    attachment = runtime.db.get_attachment(att_id)
-    if (
-        attachment is None
-        or attachment.get("runtime_owner") != owner
-        or attachment["last_seen"] < messages[-1]["id"]
-    ):
-        raise RuntimeError("continuation receipt did not credit the current activation")
+    if messages and pasted is False:
+        wait = getattr(adapter, "wait_delivery_received", None)
+        if wait is None or not await asyncio.wait_for(wait(message_ids), timeout=timeout):
+            raise RuntimeError("the process exited before accepting its continuation")
+        attachment = runtime.db.get_attachment(att_id)
+        if (
+            attachment is None
+            or attachment.get("runtime_owner") != owner
+            or attachment["last_seen"] < messages[-1]["id"]
+        ):
+            raise RuntimeError("continuation receipt did not credit the current activation")
+    await flush_pending_global_prose(runtime, att_id)
 
 
 logger = logging.getLogger(__name__)
@@ -54,6 +54,7 @@ async def staged_receipt(runtime, adapter, att_id: str, messages: list[dict]) ->
     confirmed = await runtime.confirm_delivery_ids(att_id, [message["id"] for message in messages], owner)
     if confirmed:
         clear_unconfirmed_reattaching(runtime, att_id, owner, adapter=adapter)
+        await flush_pending_global_prose(runtime, att_id)
     return confirmed
 
 

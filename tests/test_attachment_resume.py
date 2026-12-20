@@ -551,6 +551,126 @@ class AttachmentResumeTest(unittest.IsolatedAsyncioTestCase):
     @patch("partyline.attachment_wiring.bind_role_delivery")
     @patch("partyline.attachment_wiring.bind_connection_hint")
     @patch("partyline.attachment_wiring.provision_connection")
+    async def test_clear_during_threaded_staging_discards_stale_prompt_and_flushes_clear(
+        self, *_mocks
+    ):
+        import threading
+        from partyline.global_prose_delivery import push_global_prose
+        from partyline.resume_continuation import drain, resume_with_backlog
+
+        self.db._exec("UPDATE attachments SET status='starting' WHERE id='one'")
+        self.db.set_setting("global_prose", "Old staged guidance.")
+        await push_global_prose(self.runtime, None, "Old staged guidance.")
+        self.db._exec("UPDATE attachments SET status='exited' WHERE id='one'")
+
+        entered = threading.Event()
+        release = threading.Event()
+        seen_prompt_at_start = []
+
+        def make(*args, **kwargs):
+            adapter = self.make_adapter(*args, **kwargs)
+            adapter.resume = True
+            adapter._startup_prompt = ""
+            adapter._silent_until_wake = True
+
+            def stage(messages):
+                if not messages:
+                    return False
+                entered.set()
+                release.wait(timeout=2)
+                adapter._startup_prompt = "\n".join(m["body"] for m in messages)
+                adapter._silent_until_wake = False
+                return True
+
+            async def start():
+                seen_prompt_at_start.append(adapter._startup_prompt)
+                await self.db.set_attachment_status_async(
+                    "one", "running", adapter.att["runtime_owner"]
+                )
+
+            adapter.stage_startup_delivery = stage
+            adapter.start = start
+            return adapter
+
+        async def resume(ident, pending):
+            return await resume_adapter(ident, pending, **self.resume_arguments(make))
+
+        task = asyncio.create_task(resume_with_backlog(self.runtime, "one", resume))
+        await asyncio.to_thread(entered.wait, 2)
+        prev = self.db.get_setting("global_prose")
+        upd = self.db.set_setting("global_prose", None)
+        await push_global_prose(self.runtime, prev, upd)
+        release.set()
+
+        resumed = await asyncio.wait_for(task, 2)
+        await asyncio.wait_for(drain(), 1)
+        self.assertFalse(resumed.startup_delivery_staged)
+        self.assertEqual(seen_prompt_at_start, [""])
+        self.assertIsNone(resumed.adapter.att["global_prose"])
+        self.assertEqual(len(resumed.adapter.deliveries), 1)
+        self.assertIn("cleared", resumed.adapter.deliveries[0][0]["body"].lower())
+        self.assertNotIn("Old staged guidance.", resumed.adapter.deliveries[0][0]["body"])
+        clear_id = resumed.adapter.deliveries[0][0]["id"]
+        self.assertGreaterEqual(self.db.get_attachment("one")["last_seen"], clear_id)
+
+    @patch("partyline.attachment_wiring.bind_role_delivery")
+    @patch("partyline.attachment_wiring.bind_connection_hint")
+    @patch("partyline.attachment_wiring.provision_connection")
+    async def test_clear_during_adapter_start_flushes_after_startup_receipt(self, *_mocks):
+        from partyline.global_prose_delivery import push_global_prose
+        from partyline.resume_continuation import drain, resume_with_backlog
+
+        self.db.set_setting("global_prose", "Initial guidance.")
+        human = self.db.add_message("line", "greg", "human", "@luna check status")
+        start_entered = asyncio.Event()
+        start_release = asyncio.Event()
+        receipt = asyncio.Event()
+        staged = []
+
+        def make(*args, **kwargs):
+            adapter = self.make_adapter(*args, **kwargs)
+
+            def stage(messages):
+                staged.extend(messages)
+                return bool(messages)
+
+            async def start():
+                start_entered.set()
+                await start_release.wait()
+                await self.db.set_attachment_status_async(
+                    "one", "running", adapter.att["runtime_owner"]
+                )
+
+            adapter.stage_startup_delivery = stage
+            adapter.start = start
+            adapter.wait_startup_delivery_received = receipt.wait
+            return adapter
+
+        async def resume(ident, pending):
+            return await resume_adapter(ident, pending, **self.resume_arguments(make))
+
+        task = asyncio.create_task(resume_with_backlog(self.runtime, "one", resume))
+        await asyncio.wait_for(start_entered.wait(), 1)
+        prev = self.db.get_setting("global_prose")
+        upd = self.db.set_setting("global_prose", None)
+        await push_global_prose(self.runtime, prev, upd)
+        start_release.set()
+
+        resumed = await asyncio.wait_for(task, 2)
+        self.assertTrue(resumed.startup_delivery_staged)
+        self.assertEqual([m["id"] for m in staged], [human["id"]])
+        self.assertIsNone(resumed.adapter.att["global_prose"])
+
+        receipt.set()
+        await asyncio.wait_for(drain(), 1)
+        self.assertEqual(len(resumed.adapter.deliveries), 1)
+        clear_msg = resumed.adapter.deliveries[0][0]
+        self.assertIn("cleared", clear_msg["body"].lower())
+        self.assertGreaterEqual(self.db.get_attachment("one")["last_seen"], clear_msg["id"])
+
+    @patch("partyline.attachment_wiring.bind_role_delivery")
+    @patch("partyline.attachment_wiring.bind_connection_hint")
+    @patch("partyline.attachment_wiring.provision_connection")
     async def test_status_refusal_names_attachment_and_line(self, *_mocks):
         self.db.claim_attachment("one", "live-generation")
         self.db.set_attachment_status("one", "running", "live-generation")
