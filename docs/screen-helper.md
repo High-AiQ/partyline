@@ -28,6 +28,24 @@ commands described below.
 3. Back in Partyline click **Pair with installed helper** and answer the dialogs. A round icon appears in the
    system tray.
 
+## Live Desktop Drive on Windows
+
+On Windows build 19041 or later, the floating card and tray offer **Connect**
+and **Disconnect**. The helper enables Drive only if Windows can exclude the
+card from capture. Drag the card by its background to reposition it.
+
+Connecting streams the full monitor under the pointer at session start.
+Keyboard and pointer commands can interact with the entire computer.
+The card shows who has control and the current instruction status. A physical
+click or key interrupts a directive. Press **Esc twice** within 400 ms to end
+the session. See [Desktop Drive](desktop-drive.md) for approval and data flow.
+
+Hold **Ctrl+Space** or **Hold to Talk** to stream microphone audio. Release
+both to finish speaking. To change the shortcut, set the environment variable
+`PARTYLINE_DRIVE_HOTKEY` before launching the helper, for example to
+`ctrl+shift+space`. Pick a shortcut that does not conflict with the foreground
+application. Physical keystrokes still reach that application.
+
 ## One-time install with uv (Linux, macOS, or Windows with Python)
 
 Run this once on the computer you want to pair, and you never type a helper

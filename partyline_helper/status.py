@@ -21,6 +21,7 @@ class Status:
         self.when_ready = None  # run once, when the helper first reaches the server
         self.listeners, self.attention_listeners = [], []
         self.stop_share = self.quit = self.stop_tools = None
+        self.drive_active, self.drive_toggle = False, None
         self.tools_active = False
         self.checks_active, self.stop_checks = False, None
 

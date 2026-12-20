@@ -83,6 +83,9 @@ class Tray:
                  enabled=lambda _: self.tools()),
             item("Stop render checks", lambda *_: self.status.request_stop_checks(),
                  enabled=lambda _: self.status.checks_active),
+            *([item("Disconnect Desktop Drive" if self.status.drive_active else "Connect Desktop Drive",
+                    lambda *_: self.status.drive_toggle and self.status.drive_toggle())]
+              if self.status.drive_toggle else []),
             item("Install updates automatically",
                  lambda *_: self.status.request_auto_update(not self.status.auto_update),
                  checked=lambda _: self.status.auto_update),

@@ -1,5 +1,14 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-20 — Desktop controls need independent release paths
+
+A non-activating window can miss a release outside its bounds. Pair physical
+push-to-talk presses and releases only in the global hook. Retry refused key-up
+records and retain failed releases across socket replacement. Test long typing
+against the acknowledgement deadline with coarse timer steps. Monitor
+capture support alone does not guarantee border configuration support, so
+use default borders on older builds. See `tests/test_helper_drive_*.py`.
+
 ## 2026-12-20 — A second interruption can cancel key cleanup
 
 A click during a modifier release cancelled the cleanup itself. Keep each key

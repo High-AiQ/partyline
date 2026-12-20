@@ -10,6 +10,8 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 
 from .bounds import MAX_MESSAGE_BYTES, validate_request
 from .inputs import Inputs
+from .drive_session import Drive, MESSAGES as DRIVE_MESSAGES
+from .drive_protocol import decode_binary
 from .capture_frames import frame_from_capture as capture_frame_from_event
 from .status import Status
 from .updates import Updates, MESSAGES as UPDATE_MESSAGES
@@ -43,6 +45,7 @@ class Session(SessionTransport):
         self.make_inputs = inputs or (lambda desktop: Inputs())
         self.tools = Tools(self)
         self.updates = Updates(self)
+        self.drive = Drive(self)
 
     async def stop(self, reason="remote", notify=True):
         if self.border:
@@ -108,7 +111,9 @@ class Session(SessionTransport):
         kind = message["type"]
         if await self.updates.paused_request(message):
             return
-        if kind == "start_share":
+        if kind in DRIVE_MESSAGES:
+            await self.drive.dispatch(message)
+        elif kind == "start_share":
             if (self.worker and not self.worker.done() and not self.accepted
                     and self.pending_id is not None):
                 await self.send("share_declined", share_id=message["share_id"], reason="prompt pending")
@@ -123,6 +128,8 @@ class Session(SessionTransport):
         elif kind in TOOL_MESSAGES:
             await self.tools.dispatch(message)
         elif kind in UPDATE_MESSAGES:
+            if kind == "helper_update_paused" and self.updates.installing:
+                self.drive.disconnect("Helper updating")
             await self.updates.message(message)
         elif kind not in ("pong", "error"):
             await self.send("error", request_id=message.get("request_id"), message=f"unsupported: {kind}")
@@ -132,14 +139,22 @@ class Session(SessionTransport):
             # no-poll (c): websocket ping keeps the connection alive through idle proxies
             await self.sleep(min(15, max(0, 45 - (self.clock() - self.last_received))))
             if self.clock() - self.last_received >= 45:
+                self.drive.stop("Heartbeat timeout")
                 await self.socket.close(code=1011, reason="Heartbeat timeout")
                 return
             await self.send("ping")
 
     async def run(self):
+        capabilities = self.drive.open()
+        try:
+            await self.connected(capabilities)
+        finally:
+            await self.drive.close()
+
+    async def connected(self, capabilities):
         await self.send("hello", protocol=1, device_name=self.name, os=platform.system(),
                         helper_version=helper_version(), monitors=self.desktop.monitors(),
-                        tools=TOOLS_VERSION, update_check=True,
+                        tools=TOOLS_VERSION, update_check=True, capabilities=capabilities,
                         auto_update=self.updates.enabled, update_recovery=recovery_path().exists())
         self.status.set("paired")
         self.status.ready()  # the tray has been up for a while by now
@@ -154,6 +169,10 @@ class Session(SessionTransport):
                 self.last_received = self.clock()
                 message = None
                 try:
+                    if isinstance(raw, bytes):
+                        # Phase 2 media travels upstream only. Never dispatch it as JSON control.
+                        decode_binary(raw)
+                        continue
                     message = json.loads(raw)
                     await self.dispatch(message)
                 except ConnectionClosed:
@@ -164,6 +183,7 @@ class Session(SessionTransport):
                     await self.send("error", request_id=request_id,
                                     message="Invalid request or capture failed; see local terminal")
         finally:
+            self.drive.stop("Disconnected")
             await self.updates.close()
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
