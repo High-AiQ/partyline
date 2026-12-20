@@ -155,7 +155,6 @@ async def restart_implementer(runtime, actor, conv_id):
 async def _recover_reservation(runtime, actor, row):
     """Finish initial placement or staffing for this exact reservation, even below the depth cap."""
     from .orchestrator_service import finish_creation
-    from .orchestrator_suite import suite_goal
 
     db, conv_id = runtime.db, row['conv_id']
     async with task_lock(runtime, f"create:{row['root_id']}"):
@@ -163,14 +162,10 @@ async def _recover_reservation(runtime, actor, row):
         row = task(db, conv_id)
         conv = db.get_conversation(conv_id)
         if (not row or not conv or conv['archived_at'] or row['status'] not in ('implementing', 'idle')
-                or 'starts' not in row['workspace_plan'] or not row['implementer_id']
-                or db.get_attachment(row['implementer_id'])):
+                or not row['implementer_id'] or db.get_attachment(row['implementer_id'])):
             raise HTTPException(409, 'no pending implementer reservation to recover')
         require_root(db, actor, row['root_id'])
-        goal = row['goal']
-        if row['mode'] == 'suite':
-            goal = goal.removesuffix(suite_goal('', row))
-        result = await finish_creation(runtime, actor, row, goal, retry=True)
+        result = await finish_creation(runtime, actor, row, retry=True)
         if result['creation_error']:
             raise HTTPException(409, result['creation_error'])
         if actor.attachment_id:

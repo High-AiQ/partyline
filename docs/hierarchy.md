@@ -1447,7 +1447,10 @@ return path from the root to it; `409` if it is still running.
 If placement or staffing failed before the first attachment, the task's parent
 captain or a person can also use `restart_implementer` to finish setup. This works
 at any depth. The server uses the saved task ID, implementer ID, goal and pinned
-workspace commits. It applies no new write grants and uses the default memory
+workspace commits. For tasks saved before workspace pinning, restart reuses
+the registered managed worktree only after verifying its repository, branch
+and recorded base commit. The server refuses to guess a missing base from
+the parent branch. Restart applies no new write grants and uses the default memory
 budget when no attachment exists. A failed repair leaves the reservation available
 for another attempt.
 

@@ -123,23 +123,17 @@ async def _create_task(runtime, actor, root_id, body):
         runtime, actor, pending, body.goal, retry=bool(existing_line), granted=granted,
         memory_limit=body.memory_limit, creation_error=creation_error)
 
-async def finish_creation(runtime, actor, row, goal, *, retry, granted=(), memory_limit=None,
+async def finish_creation(runtime, actor, row, goal=None, *, retry, granted=(), memory_limit=None,
                           creation_error=None):
     """Finish placement and staffing under the creation lock without allocating a line."""
     db, conv_id, ident = runtime.db, row['conv_id'], row['implementer_id']
-    suite = row['suite_repositories']
     repaired = False
-    if retry or suite:
-        from .task_placement import ensure_creation, replay_notices, run_placement
+    if retry or row['suite_repositories']:
+        from .task_placement import finish_placement
         try:
-            repaired = await run_placement(ensure_creation, db, row, suite)
-            if retry and not db.get_attachment(ident):
-                await replay_notices(runtime, actor, row, goal.strip())
+            repaired, goal = await finish_placement(runtime, actor, row, goal, retry)
         except WorkspaceUnavailable as exc:
             return dict(task(db, conv_id, visibility=True), creation_error=str(exc))
-        if suite:
-            from .goal import set_goal
-            set_goal(db, conv_id, suite_goal(goal, task(db, conv_id)))
     if granted:
         await task_write_set.grant(runtime, actor, conv_id, granted)
     try:
