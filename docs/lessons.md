@@ -1,5 +1,23 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-20 — A second interruption can cancel key cleanup
+
+A click during a modifier release cancelled the cleanup itself. Keep each key
+tracked until the helper confirms release, protect cleanup from subsequent
+pauses and keep the socket reader available for acknowledgements and emergency
+stop. The event-gated tests in `tests/test_desktop_drive_engine.py` interrupt
+a blocked release with both modifiers down.
+
+## 2026-12-20 — Desktop takeover must change who can act
+
+Cancelling a directive left the same process free to submit another. Transfer
+control to the person before yielding on takeover. Serialize replacement of
+each helper socket through registration so delayed cleanup cannot overwrite
+the connection receiving acknowledgements and physical input. Require a
+newline before executing a streamed command and mark the next frame boundary
+when its acknowledgement arrives. The desktop drive engine, route and
+reconnect tests cover these cases.
+
 ## 2026-12-20 — A quoted author may have left the line
 
 Treating every quote as an address suppressed delivery to the only live listener

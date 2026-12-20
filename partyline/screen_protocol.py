@@ -66,6 +66,7 @@ class HelperHello(HelperMessage):
     os: str
     helper_version: str
     monitors: list[Monitor]
+    capabilities: list[str] = Field(default_factory=list)
     tools: int = 0  # local-tools protocol version; absent on helpers that predate it
     update_check: bool = False
     auto_update: bool = False

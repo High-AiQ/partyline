@@ -4,6 +4,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request
 
+from .desktop_drive_settings import DriveSettings
 from .auth_guard import request_principal
 from .compaction_limit import SETTING as MAX_COMPACTIONS, global_limit
 from .global_prose_delivery import push_global_prose
@@ -15,6 +16,17 @@ from .review_env_operations import ReviewEnvOperation, operate
 
 def settings_router(runtime) -> APIRouter:
     router = APIRouter()
+
+    @router.get("/api/settings/desktop-drive")
+    def drive_settings(request: Request):
+        _require_human(request)
+        return DriveSettings.load(runtime.db, request_principal(request).user_id).listing(runtime.db)
+
+    @router.put("/api/settings/desktop-drive")
+    def save_drive_settings(request: Request, body: DriveSettings):
+        _require_human(request)
+        body.save(runtime.db, request_principal(request).user_id)
+        return body.listing(runtime.db)
 
     @router.get("/api/settings/global_prose", response_model=GlobalProseResponse)
     def get_global_prose(request: Request):

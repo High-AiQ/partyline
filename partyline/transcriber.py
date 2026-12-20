@@ -115,6 +115,7 @@ class Transcriber:
         self._clock = clock
         self._lock = threading.Lock()
         self._model: Any = None
+        self._loaded_name: str | None = None
         self._last_used = 0.0
         self._timer: threading.Timer | None = None
 
@@ -143,15 +144,18 @@ class Transcriber:
 
     kind = "faster-whisper"
 
-    def transcribe(self, data: bytes, mime: str = "") -> Transcript:
+    def transcribe(self, data: bytes, mime: str = "", *, model: str | None = None) -> Transcript:
         """Blocking; callers run it in a worker thread. Takes are serialized."""
         if not self._installed():
             raise TranscriberUnavailable(INSTALL_HINT)
         with self._lock:
             self._cancel_timer()
             try:
-                if self._model is None:
-                    name, device, compute = self._plan()
+                name, device, compute = self._plan()
+                name = model or name
+                if self._model is None or self._loaded_name != name:
+                    self._model = None
+                    self._loaded_name = name
                     try:
                         self._model = self._factory(name, device, compute, self.settings.model_dir)
                     except Exception as exc:

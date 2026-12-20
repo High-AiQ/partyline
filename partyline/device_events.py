@@ -36,3 +36,7 @@ async def send_snapshot(runtime, ws, conv_id):
     owner_id = getattr(ws, "screen_owner_id", None)
     if hub is not None and owner_id is not None:
         await pushed("screen", ws.send_json(snapshot(hub, owner_id, conv_id)))
+        if drive := getattr(hub, "drive", None):
+            state = drive.status(owner_id)
+            if state.devices or state.active or state.pending:
+                await pushed("screen", ws.send_json(state.model_dump()))

@@ -6,11 +6,13 @@ import json
 import secrets
 import time
 import uuid
+from weakref import WeakValueDictionary
 
 from pydantic import ValidationError
 
 from fastapi import WebSocket, WebSocketDisconnect
 
+from .desktop_drive_hub import DesktopDriveHub, capable
 from .screen_connections import device_valid
 from .local_tools import TOOL_MESSAGES, LocalTools
 from .screen_frames import BufferedFrame, ShareBuffer
@@ -31,10 +33,12 @@ class ScreenHub:
         self.runtime = runtime
         self.devices: dict[str, dict] = {}
         self.pending_sockets: dict[str, set[WebSocket]] = {}
+        self.registrations: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.limits = PairLimits()
         self.shares: dict[str, ShareBuffer] = {}
         self.walkthroughs = Takes(self)
         self.pending_codes: dict[str, tuple[int, str | None, float]] = {}
+        self.drive = DesktopDriveHub(self)
         self.tools = LocalTools(self)
         self.updates = HelperUpdates(self)
 
@@ -72,28 +76,41 @@ class ScreenHub:
             if hello.protocol != PROTOCOL_VERSION:
                 await ws.close(code=4400, reason="unsupported helper protocol")
                 return
-            if not device_valid(self, ident):
-                await ws.close(code=4403, reason="device revoked")
-                return
-            current = {**connected_device(device, ws, hello), "last_seen": time.monotonic()}
-            old = self.devices.get(ident)
-            if old:
-                await old["socket"].close(code=4409, reason="reconnected")
-                await self.tools.end_device(ident, "the computer reconnected")
-                share = next((v for v in self.shares.values() if v.device_id == ident), None)
-                if share:
-                    await self.stop_share(share.share_id, "device reconnected")
-            if not device_valid(self, ident):
-                await ws.close(code=4403, reason="device revoked")
-                return
-            self.devices[ident] = current
-            self.pending_sockets.get(ident, set()).discard(ws)
-            await self.updates.connected(current, hello)
-            await self._device_event(current, True)
+            # Replacing a socket can yield during cleanup. Serialize through publication
+            # so an older attempt cannot overwrite a newly granted connection.
+            async with self.registrations.setdefault(ident, asyncio.Lock()):
+                if not device_valid(self, ident):
+                    await ws.close(code=4403, reason="device revoked")
+                    return
+                current = {**connected_device(device, ws, hello), "capabilities": hello.capabilities,
+                           "last_seen": time.monotonic()}
+                old = self.devices.get(ident)
+                if old:
+                    if capable(old):
+                        # Keep the socket registered for revocation until replacement succeeds.
+                        old["capabilities"] = []
+                        self.drive.changed(old["owner_id"])
+                        await self.drive.invalidate(device=old, online=True)
+                    await old["socket"].close(code=4409, reason="reconnected")
+                    await self.tools.end_device(ident, "the computer reconnected")
+                    share = next((v for v in self.shares.values() if v.device_id == ident), None)
+                    if share:
+                        await self.stop_share(share.share_id, "device reconnected")
+                if not device_valid(self, ident):
+                    await ws.close(code=4403, reason="device revoked")
+                    return
+                self.devices[ident] = current
+                self.pending_sockets.get(ident, set()).discard(ws)
+                if capable(current):
+                    self.drive.changed(current["owner_id"])
+                await self.updates.connected(current, hello)
+                await self._device_event(current, True)
             last_ping = time.monotonic()
             while True:
                 try:
-                    raw = await asyncio.wait_for(ws.receive_text(), HEARTBEAT_SECONDS)
+                    packet = await asyncio.wait_for(ws.receive(), HEARTBEAT_SECONDS)
+                    if packet["type"] == "websocket.disconnect":
+                        break
                 except TimeoutError:
                     if time.monotonic() - current["last_seen"] >= HEARTBEAT_TIMEOUT:
                         break
@@ -104,8 +121,16 @@ class ScreenHub:
                 if current["last_seen"] - last_ping >= HEARTBEAT_SECONDS:
                     await pushed("screen", ws.send_json({"type": "ping"}))
                     last_ping = current["last_seen"]
-                message = json.loads(raw)
+                if packet.get("bytes") is not None:
+                    await self.drive.receive(current, packet["bytes"])
+                    continue
+                message = json.loads(packet["text"])
+                if not isinstance(message, dict):
+                    break
                 kind = message.get("type")
+                if isinstance(kind, str) and kind.startswith("drive_"):
+                    await self.drive.receive(current, message)
+                    continue
                 if kind == "ping":
                     await pushed("screen", ws.send_json({"type": "pong"}))
                     continue
@@ -146,6 +171,7 @@ class ScreenHub:
                     self.pending_sockets.pop(ident, None)
             if self.devices.get(ident, {}).get("socket") is ws:
                 self.devices.pop(ident, None)
+                await self.drive.invalidate(device=current)
                 await self._device_event(device, False)
                 await self.tools.end_device(ident, "the computer disconnected")
                 share = next((item for item in self.shares.values() if item.device_id == ident), None)

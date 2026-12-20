@@ -6,6 +6,8 @@ from .contracts import AttachmentEvent, CaptainChangedEvent, LineLiveEvent
 
 async def broadcast_attachment_state(runtime, conv_id: str, att_id: str) -> None:
     """Emit the jack update and its line's derived live count together."""
+    if hub := getattr(runtime, "screen_hub", None):
+        await hub.drive.invalidate(attachment=att_id)
     attachment = runtime.db.get_attachment(att_id)
     if attachment is None:
         return
