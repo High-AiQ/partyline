@@ -59,6 +59,16 @@ class CrossLineMessagingTest(unittest.TestCase):
         self.assertEqual(stored["source_conv_id"], "alpha")  # "via «Alpha»"
         self.assertIn("terrain slice", stored["body"])
 
+    def test_post_only_access_cannot_retrieve_a_sibling_preview(self):
+        target = self.db.add_message("beta", "reader", "human", "local topic")
+        payload = {"body": "answer", "reply_to_message_id": target["id"]}
+        path = "/api/conversations/beta/messages"
+        refused = self.client.post(path, json=payload, headers=self.token("alpha-cap"))
+        self.assertEqual(refused.status_code, 403)
+        own = self.client.post(path, json=payload, headers=self.token("beta-cap"))
+        self.assertEqual(own.status_code, 200, own.text)
+        self.assertEqual(own.json()["reply_to"]["preview"], "local topic")
+
     def test_a_sibling_worker_and_a_cousin_are_refused(self):
         worker = self.post("beta", "@luna hello", "alpha-worker")
         self.assertEqual(worker.status_code, 403)

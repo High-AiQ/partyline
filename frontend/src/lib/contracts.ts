@@ -5,6 +5,7 @@ import { AttachmentSchema } from "./attachment-contracts";
 import { ConversationSchema } from "./conversation-contracts";
 export { ConversationListSchema, ConversationSchema } from "./conversation-contracts";
 export type { Conversation } from "./conversation-contracts";
+import { MessageReplyPreviewSchema } from "./reply-contracts";
 import { ReactionResponseSchema } from "./reaction-contracts";
 
 export { AttachmentSchema, AttachmentStatusSchema, CwdGitStateSchema } from "./attachment-contracts";
@@ -59,6 +60,8 @@ export const ChatMessageSchema = z.object({
   conv_id: z.string(),
   sender: z.string(),
   sender_type: SenderTypeSchema,
+  reply_to_message_id: z.number().int().nullish(),
+  reply_to: MessageReplyPreviewSchema.nullish(),
   body: z.string(),
   created_at: z.number(),
   files: z.array(FileRefSchema).default([]),

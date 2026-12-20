@@ -33,6 +33,12 @@ class CaptainPackTest(unittest.TestCase):
         self.assertIn('broad/high-risk fixes or when a person requests it', pack)
         self.assertLessEqual(len(pack), 4000)
 
+    def test_pack_honors_configured_default_review_instead_of_overriding(self):
+        pack = build_orchestrator_pack(DEFAULT_POLICY)
+        self.assertIn('honor the configured default_review: omit review in create_task', pack)
+        self.assertIn('unless a person asks for a different reviewer', pack)
+        self.assertNotIn('use a different model for review', pack)
+
     def test_hands_on_policy_allows_direct_edits_and_delegation_without_contradiction(self):
         pack = build_orchestrator_pack({
             **DEFAULT_POLICY, 'captain_can_implement': True,

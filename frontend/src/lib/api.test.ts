@@ -108,6 +108,7 @@ describe("api", () => {
     await expect(
       api.uploadFiles("conv-1", {
         files: [upload],
+        replyTo: 7,
         body: "Topology",
         title: "Signal map",
         description: "The partyline process topology",
@@ -120,6 +121,7 @@ describe("api", () => {
     expect(init?.headers).toBeUndefined();
     if (!(init?.body instanceof FormData)) throw new Error("expected multipart body");
     expect(init.body.get("file")).toBe(upload);
+    expect(init.body.get("reply_to_message_id")).toBe("7");
     expect(init.body.has("sender")).toBe(false);
     expect(init.body.get("body")).toBe("Topology");
     expect(init.body.get("title")).toBe("Signal map");

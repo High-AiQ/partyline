@@ -3,5 +3,6 @@ export interface FileUpload {
   body: string;
   title: string | null;
   description: string | null;
+  replyTo?: number | undefined;
   includeScreen?: boolean;
 }

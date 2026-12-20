@@ -8,6 +8,7 @@
    * precedence is the whole reason this is one component.
    */
   import { untrack } from "svelte";
+  import ComposerReplyBar from "./ComposerReplyBar.svelte";
   import MentionPopover from "./MentionPopover.svelte";
   import FileAttachmentPicker from "./FileAttachmentPicker.svelte";
   import ComposerDropZone from "./ComposerDropZone.svelte";
@@ -132,6 +133,7 @@
     }
     const conversation = room.conversation;
     if (!conversation) return;
+    const target = room.replyTarget;
     uploading = true;
     try {
       await api.uploadFiles(conversation.id, {
@@ -140,11 +142,14 @@
         title: pendingFiles.title.trim() || null,
         description: pendingFiles.description.trim() || null,
         includeScreen: attachScreen,
+        replyTo: target?.id,
       });
+      if (room.replyTarget === target) room.replyTarget = null;
       pendingFiles = { files: [], title: "", description: "" };
       fileIntake = { generation: 0, files: [] };
       openPicker = 0;
       pickerGeneration++;
+      if (room.conversation?.id !== conversation.id) return;
       draft.clear();
       closeToken();
       sendFailures.sent(conversation.id);
@@ -189,6 +194,11 @@
         return;
       }
     }
+    if (event.key === "Escape" && room.replyTarget) {
+      event.preventDefault();
+      room.replyTarget = null;
+      return;
+    }
     // Enter sends on a keyboard, where Shift+Enter is right there for a new
     // line. On a phone it must not: the on-screen return key is the only way
     // to break a line, and a composer that fires off a half-written message
@@ -201,6 +211,7 @@
 </script>
 
 <ComposerDropZone disabled={!room.conversation || uploading} onfiles={queueFiles}>
+  {#if room.replyTarget}<ComposerReplyBar target={room.replyTarget} />{/if}
   {#if popoverOpen}
     <MentionPopover {candidates} {selected} onpick={pick} bang={token?.bang ?? false} />
   {/if}

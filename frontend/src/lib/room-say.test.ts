@@ -18,7 +18,7 @@ describe("sayOnLine", () => {
     const result = await sayOnLine("line", "hello");
 
     expect(result).toEqual({ ok: true, message: posted });
-    expect(rest).toHaveBeenCalledWith("line", "hello");
+    expect(rest).toHaveBeenCalledWith("line", "hello", undefined);
   });
 
   it("keeps the draft and surfaces the REST failure", async () => {

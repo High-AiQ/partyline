@@ -39,6 +39,10 @@ def addressed_backlog(runtime, att: dict, *, include_message_ids=()) -> list[dic
             )
         if name in names or "all" in names or name in line_addressed(body):
             return True
+        if message.get("reply_to"):
+            return name == implied_addressee(
+                runtime.db, message, include_attachment_id=att["id"] if solo else None
+            )
         return (
             solo
             and message.get("sender_type") == "human"

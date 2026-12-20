@@ -9,6 +9,7 @@ from .approval_contracts import (
 )
 from .memory_contracts import MemoryEvent
 from .attachment_contracts import AttachmentResponse, AttachIn  # noqa: F401
+from .message_replies import MessageReplyPreview
 from .media_contracts import FileRef
 from .line_process_contracts import LineLiveEvent
 from .presence_contracts import WorkingEvent
@@ -99,6 +100,8 @@ class MessageResponse(BaseModel):
     audience_attachment_id: str | None = None
     bridge_id: str | None = None
     reactions: list[ReactionResponse] = Field(default_factory=list)
+    reply_to_message_id: int | None = None
+    reply_to: MessageReplyPreview | None = None
     replayed: bool = False  # a client_key replay answered with a stored message
 
 

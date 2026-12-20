@@ -102,11 +102,12 @@ def media_router(runtime, store: MediaStore) -> APIRouter:
         body: str | None = Form(None),
         client_key: str | None = Form(None, max_length=64),
         include_screen: bool = Form(False),
+        reply_to_message_id: int | None = Form(None, ge=1, lt=2**63),
     ):
         require_line(conv_id, writing=True)
         principal = request_principal(request)
         deny_unless(runtime.db, principal, conv_id, "upload")
-        if include_screen:
+        if include_screen or reply_to_message_id is not None:
             deny_unless(runtime.db, principal, conv_id, "read")
         if body and body.strip() and not allows(runtime.db, principal, conv_id, "write"):
             raise HTTPException(403, UPLOAD_ONLY_CAPTION_REFUSAL)
@@ -158,14 +159,17 @@ def media_router(runtime, store: MediaStore) -> APIRouter:
                     uploads.extend((f.data, "screen-frame", f.mime) for f in selected)
                 if not uploads and include_screen and body and body.strip():
                     from .message_routing import post_identified
-                    message = await post_identified(runtime, conv_id, principal, body)
+                    message = await post_identified(runtime, conv_id, principal, body,
+                                                    reply_to_message_id=reply_to_message_id)
                     return {"message": message, "files": []}
                 prepared = await asyncio.to_thread(prepared_files, uploads)
                 prepared_title, prepared_description = validated_metadata(title, description)
             except MediaError as exc:
                 raise _http(exc) from exc
             kind = "agent" if principal.kind == "machine" else "human"
-            placeholder = runtime.db.add_message(conv_id, who, kind, "")
+            placeholder = runtime.db.add_message(
+                conv_id, who, kind, "", reply_to_message_id, attachment_id=principal.attachment_id,
+            )
             placeholder = {
                 **placeholder,
                 **stamp_source(runtime.db, placeholder["id"], principal),

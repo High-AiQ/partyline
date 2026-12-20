@@ -12,9 +12,11 @@ logger = logging.getLogger(__name__)
 
 BRIEFING = (
     'You are "{name}" on the chat line "{conv}" with humans and other processes. Messages '
-    "arrive as `[sender]: text`; everything you write is posted under your name.\n"
+    'arrive as `[sender #id]: text`, with `(replying to #id by sender: "...")` for replies. '
+    "Everything you write is posted under your name. Prefix `[reply:#id] ` only when answering "
+    "an older message would otherwise be ambiguous, never for sequential conversation.\n"
     "\n"
-    "A process sees only messages that @mention it; humans read everything. Write @name only "
+    "A mention or a reply without other addressees wakes a process. Humans read everything. Write @name only "
     "for a process that must act now (each @ spends its turn); name anyone else without the @. "
     "Acknowledge handed work in one line, then speak only for a blocker, a finding, or the "
     "result. End your turn with the result and an @mention of who acts next — hand off to "
@@ -93,6 +95,20 @@ def _speaker(message: dict) -> str:
     return message["sender"]
 
 
+def _label(message: dict) -> str:
+    label = _speaker(message)
+    if message.get("sender_type") == "system" or label == "system":
+        return label
+    if message.get("id") is not None:
+        label += f" #{message['id']}"
+    if reply := message.get("reply_to"):
+        reference = f"replying to #{reply['id']}"
+        if not reply.get("unavailable"):
+            reference += f' by {reply["sender"]}: "{reply["preview"]}"'
+        label += f" ({reference})"
+    return label
+
+
 def format_digest(messages: list[dict], rider: str = "", cwd: str = "", api: str = "", gate=None) -> str:
     """The wake digest: sender-prefixed lines, then live state, then the reminder.
 
@@ -102,7 +118,7 @@ def format_digest(messages: list[dict], rider: str = "", cwd: str = "", api: str
     """
     if api:
         messages = local_media_urls(messages, api)
-    lines = "\n".join(f"[{_speaker(m)}]: {m['body']}" for m in messages)
+    lines = "\n".join(f"[{_label(m)}]: {m['body']}" for m in messages)
     # This low-frequency delivery probe stays beside digest construction; all
     # HTTP/WebSocket presentation probes are offloaded from the event loop.
     git = cwd_git_digest(cwd) if cwd else ""

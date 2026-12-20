@@ -266,6 +266,7 @@ class CapabilityState(BaseModel):
 
 
 class MessageIn(BaseModel):
+    reply_to_message_id: int | None = Field(None, strict=True, ge=1, lt=2**63)
     body: str = Field(min_length=1, max_length=MAX_MESSAGE_BODY)
     # A retry-safe identity the client makes up: the same sender presenting
     # the same key within the window gets the original message back (2.7).

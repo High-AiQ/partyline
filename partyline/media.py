@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import sqlite3
 from pathlib import Path
 import time
 import uuid
@@ -28,7 +27,7 @@ from .media_files import (
     prepared_files,
 )
 from .media_retention import forwarded_elsewhere, hand_over, holder, refreshed
-from .media_rows import INSERT, MIGRATIONS, SCHEMA, VARIANTS, ref_from_row
+from .media_rows import INSERT, VARIANTS, ref_from_row
 from .media_images import (
     MAX_DESCRIPTION,
     MAX_IMAGE_BYTES,
@@ -77,14 +76,6 @@ class MediaStore:
     def __init__(self, db: Db, root: Path):
         self.db = db
         self.root = Path(root)
-        with db.lock:
-            db.conn.executescript(SCHEMA)
-            for migration in MIGRATIONS:
-                try:
-                    db.conn.execute(migration)
-                except sqlite3.OperationalError:
-                    pass  # already applied, exactly as db.MIGRATIONS does it
-            db.conn.commit()
 
     def _query(self, sql: str, args=()):
         with self.db.lock:

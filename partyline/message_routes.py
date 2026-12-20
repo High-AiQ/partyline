@@ -124,6 +124,9 @@ def message_router(runtime, media) -> APIRouter:
         if not sibling_messaging(runtime.db, principal, conv_id):
             deny_parent_post(runtime.db, principal, conv_id)
             deny_unless(runtime.db, principal, conv_id, capability)
+        if body.reply_to_message_id is not None:
+            # Posting permission alone cannot confer access to quoted history.
+            deny_unless(runtime.db, principal, conv_id, "read")
         if is_human(principal) and not any(
             attachment["status"] in ("starting", "running")
             for attachment in runtime.db.list_attachments(conv_id)
@@ -133,7 +136,8 @@ def message_router(runtime, media) -> APIRouter:
         share = hub.shares.get(conv_id) if hub else None
         latest_ts = share.frames[-1].ts_ms if share and share.frames else None
         result = await post_identified(
-            runtime, conv_id, principal, body.body, client_key=body.client_key
+            runtime, conv_id, principal, body.body, client_key=body.client_key,
+            reply_to_message_id=body.reply_to_message_id,
         )
         if share and latest_ts is not None and not result.get("replayed"):
             share.last_message_ts[principal_identity(principal) or principal.name] = latest_ts

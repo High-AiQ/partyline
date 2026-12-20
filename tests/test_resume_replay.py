@@ -72,6 +72,12 @@ class ReplayTest(unittest.TestCase):
         self.session(["[cap]: continue"])
         self.assertEqual(seen_ids(self.att, twice, self.store), {1})
 
+    def test_numbered_reply_is_matched_by_its_whole_digest_line(self):
+        reply = {"id": 1, "sender": "one", "preview": "topic"}
+        pending = [{**m, "body": "done", "reply_to": reply} for m in messages(2, start=2)]
+        self.session(['[cap #3 (replying to #1 by one: "topic")]: done'])
+        self.assertEqual(seen_ids(self.att, pending, self.store), {3})
+
     def test_any_failure_to_read_the_session_replays_everything(self):
         pending = messages(2)
         self.assertEqual(seen_ids(self.att, pending, Path(self.directory.name) / "missing.db"), set())
