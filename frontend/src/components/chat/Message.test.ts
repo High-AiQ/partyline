@@ -129,6 +129,7 @@ afterEach(() => {
   session.user = null;
   session.authReady = false;
   room.pins.clear();
+  room.replyTarget = null;
   document.body.replaceChildren();
 });
 
@@ -152,6 +153,7 @@ describe("system message", () => {
     });
     try {
       expect(document.querySelector("button.copy")).toBeNull();
+      expect(document.querySelector("button.reply")).toBeNull();
       expect(document.querySelector("button.reaction-add")).toBeNull();
       expect(document.querySelector(".reaction-chips")).toBeNull();
       expect(document.querySelector("button.pin")).toBeNull();
@@ -393,7 +395,7 @@ describe("copy control", () => {
     try {
       await openCopyMenu();
       const items = copyMenu().querySelectorAll<HTMLElement>("[role=menuitem]");
-      expect(items).toHaveLength(2);
+      expect(items).toHaveLength(3);
       const markdownItem = items.item(0);
       const formattedItem = items.item(1);
       expect(markdownItem.textContent.trim()).toBe("copy markdown");
@@ -692,12 +694,58 @@ describe("copy control", () => {
         await vi.advanceTimersByTimeAsync(1500);
         button.dispatchEvent(new MouseEvent("mouseleave"));
         button.dispatchEvent(new MouseEvent("mouseenter"));
-        expect(copyTip()?.textContent).toBe("copy message");
+        expect(copyTip()?.textContent).toBe("Message actions");
       } finally {
         await unmount(message);
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("quoted messages", () => {
+  it("starts a reply from the header and menu and focuses the input", async () => {
+    const target = agentMessage("original");
+    const input = document.createElement("textarea");
+    input.id = "input";
+    document.body.append(input);
+    const message = mount(Message, { target: document.body, props: { message: target } });
+    try {
+      document.querySelector<HTMLButtonElement>("button.reply")?.click();
+      expect(room.replyTarget?.id).toBe(target.id);
+      expect(document.activeElement).toBe(input);
+      room.replyTarget = null;
+      await openCopyMenu();
+      const reply = [...copyMenu().querySelectorAll("button")].find(
+        (item) => item.textContent.trim() === "Reply",
+      );
+      reply?.click();
+      await tick();
+      expect(room.replyTarget).toEqual(target);
+      expect(document.activeElement).toBe(input);
+      expect(document.querySelector("[role=menu]")).toBeNull();
+    } finally {
+      await unmount(message);
+    }
+  });
+
+  it("jumps from a hydrated excerpt even without the original in history", async () => {
+    const jump = vi.spyOn(room, "jumpToMessage").mockResolvedValue();
+    const target = { id: 99, sender: "one", sender_type: "agent" as const, preview: "original text" };
+    const message = mount(Message, {
+      target: document.body,
+      props: { message: { ...humanMessage("answer"), reply_to: target } },
+    });
+    try {
+      const button = [...document.querySelectorAll("button")].find((item) =>
+        item.textContent.includes("original text"),
+      );
+      button?.click();
+      expect(jump).toHaveBeenCalledWith(99);
+      expect(document.querySelector(".body")?.textContent).not.toContain("original text");
+    } finally {
+      await unmount(message);
     }
   });
 });

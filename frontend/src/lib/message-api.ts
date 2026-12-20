@@ -26,13 +26,13 @@ export function messagesAround(id: string, messageId: number, limit = 10): Promi
   });
 }
 
-export function postMessage(convId: string, body: string): Promise<ChatMessage> {
+export function postMessage(convId: string, body: string, replyTo?: number): Promise<ChatMessage> {
   const text = body.trim();
   if (!text) return Promise.reject(new Error("message body is required"));
   return request(`/api/conversations/${convId}/messages`, {
     schema: ChatMessageSchema,
     method: "POST",
-    body: { body: text },
+    body: { body: text, reply_to_message_id: replyTo },
     fallback: "could not send message",
   });
 }

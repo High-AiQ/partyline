@@ -1,5 +1,6 @@
 """The SQLite schema and its append-only migration history; append idempotent entries, never edit."""
-from .db_schema_base import SCHEMA  # noqa: F401
+from .db_schema_base import SCHEMA as BASE_SCHEMA
+from .media_rows import SCHEMA as MEDIA_SCHEMA, MIGRATIONS as MEDIA_MIGRATIONS
 from .db_schema_extensions import MIGRATIONS as EXTENSIONS, PRESET_OVERRIDES
 from .orchestrator_schema import PROCESS_TRAIT_MIGRATIONS
 from .captain_style_schema import MIGRATIONS as RETIRE_MANAGER_TREE
@@ -13,6 +14,7 @@ from .review_hold_schema import MIGRATIONS as REVIEW_HOLD
 from .screen_audit_schema import READ_LOG_MIGRATIONS
 from .screen_workflow_schema import (WORKFLOW_LEARNING_MIGRATIONS, WORKFLOW_MIGRATIONS,
                                      WORKFLOW_RESUME_MIGRATIONS)
+SCHEMA = BASE_SCHEMA + MEDIA_SCHEMA
 MIGRATIONS = [
     "ALTER TABLE attachments ADD COLUMN cli_session TEXT",
     "ALTER TABLE conversations ADD COLUMN topic TEXT NOT NULL DEFAULT ''",
@@ -34,15 +36,12 @@ MIGRATIONS = [
     "DELETE FROM restart_plan WHERE token IS NULL",
     # Automatic plans are hands-off recovery; UI plans stay manual offers.
     "ALTER TABLE restart_plan ADD COLUMN mode TEXT NOT NULL DEFAULT 'offer'",
-    # A lease prevents two server lifespans from resuming the same automatic
-    # plan. Nullable values mean no owner currently holds the plan.
+    # A nullable lease prevents concurrent resumption of one automatic plan.
     "ALTER TABLE restart_plan ADD COLUMN claim_owner TEXT",
     "ALTER TABLE restart_plan ADD COLUMN claim_until REAL",
     # A failed continuation may be retried once, but never replayed forever.
     "ALTER TABLE restart_plan ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0",
-    # A retiring server can finish adapter shutdown after its replacement has
-    # already resumed the same attachment. Lifecycle writes are conditional on
-    # this per-activation owner so the old generation cannot clobber the new.
+    # Per-activation ownership keeps a retiring server from overwriting a resumed attachment.
     "ALTER TABLE attachments ADD COLUMN runtime_owner TEXT",
     # Human accounts. Handles share the mention namespace with attachment names, so uniqueness is
     # enforced case-insensitively, matching how mentions are routed. Emails are stored lowercased.
@@ -298,3 +297,4 @@ MIGRATIONS += ["UPDATE task_reviews SET mode='full' WHERE mode='light'",
 ] + PRESET_OVERRIDES + WORKFLOW_MIGRATIONS + WORKFLOW_RESUME_MIGRATIONS + WORKFLOW_LEARNING_MIGRATIONS
 MIGRATIONS += PROCESS_TRAIT_MIGRATIONS + READ_LOG_MIGRATIONS + LIVE_ATTACHMENTS
 MIGRATIONS.append("ALTER TABLE task_reviews ADD COLUMN workspace_plan TEXT NOT NULL DEFAULT '{}'")
+MIGRATIONS += MEDIA_MIGRATIONS + ["ALTER TABLE messages ADD COLUMN reply_to_message_id INTEGER"]

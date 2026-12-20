@@ -1,3 +1,4 @@
+import * as messageApi from "../../lib/message-api";
 import { mount, unmount } from "svelte";
 import { tick } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -391,6 +392,55 @@ describe("composer length cap and counter", () => {
       const hint = document.querySelector(".hint");
       expect(hint?.classList.contains("counting")).toBe(true);
       expect(hint?.querySelector(".count")?.textContent).toBe("2,000 / 10,000");
+    } finally {
+      await unmount(component);
+    }
+  });
+});
+
+describe("reply composer", () => {
+  it("shows the live wake hint, cancels both ways and sends the target id", async () => {
+    room.conversation = conversation;
+    room.attachments = [liveAttachment];
+    draft.openLine(conversation.id);
+    draft.text = "answer";
+    const target = {
+      id: 71,
+      sender: "sol",
+      sender_type: "agent" as const,
+      conv_id: conversation.id,
+      created_at: 1,
+      files: [],
+      body: "a\n  question",
+    };
+    const post = vi.spyOn(messageApi, "postMessage").mockResolvedValue({ ...target, id: 72, body: "answer" });
+    const component = mount(Composer, { target: document.body });
+    try {
+      room.replyTarget = target;
+      await tick();
+      expect(document.body.textContent).toContain("Replying to sol: a question");
+      expect(document.body.textContent).toContain("Wakes sol");
+      draft.text = "@two answer";
+      await tick();
+      expect(document.body.textContent).not.toContain("Wakes sol");
+      document
+        .querySelector("#input")
+        ?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(room.replyTarget).toBeNull();
+      room.replyTarget = target;
+      await tick();
+      document.querySelector<HTMLButtonElement>('[aria-label="Cancel reply"]')?.click();
+      expect(room.replyTarget).toBeNull();
+      room.replyTarget = target;
+      await tick();
+      document.querySelector<HTMLButtonElement>("#send")?.click();
+      await tick();
+      expect(post).toHaveBeenCalledWith(conversation.id, "@two answer", 71);
+      expect(room.replyTarget).toBeNull();
+      expect(document.body.textContent).not.toContain("Replying to");
+      room.replyTarget = target;
+      room.leave({ clearRoute: false });
+      expect(room.replyTarget).toBeNull();
     } finally {
       await unmount(component);
     }

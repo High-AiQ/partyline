@@ -1,5 +1,13 @@
 # Lessons: the false-assumptions ledger
 
+## 2026-12-20 — A quoted author may have left the line
+
+Treating every quote as an address suppressed delivery to the only live listener
+when a person replied to another person or a departed agent. Only a live agent
+author supplies an implicit address. Keep the ordinary solo rule for other
+quotes, including pending replies whose original has since disappeared.
+See `tests/test_message_replies.py` for live, held and resumed delivery.
+
 ## 2026-12-18 — A continuation can arrive after its restart deadline
 
 A staged digest can reach the CLI even when its transcript uses different line

@@ -74,3 +74,28 @@ describe("sendOffLine", () => {
     expect(fetch.mock.calls[0]?.[0]).toBe("/api/conversations/other/messages");
   });
 });
+
+it("posts the target id and parses the hydrated preview", async () => {
+  const reply = { id: 5, sender: "one", sender_type: "agent", preview: "topic", unavailable: false };
+  const payload = {
+    id: 9,
+    conv_id: "line",
+    sender: "two",
+    sender_type: "human",
+    body: "answer",
+    created_at: 1,
+    files: [],
+    reply_to_message_id: 5,
+    reply_to: reply,
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValue({ ok: true, status: 200, json: vi.fn().mockResolvedValue(payload) });
+  vi.stubGlobal("fetch", fetch);
+  expect(await sendMessage("line", "answer", 5)).toEqual(payload);
+  await sendOffLine("line", {}, "answer", 5);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  for (const call of fetch.mock.calls) {
+    expect(call[1]).toMatchObject({ body: JSON.stringify({ body: "answer", reply_to_message_id: 5 }) });
+  }
+});

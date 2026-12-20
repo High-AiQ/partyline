@@ -20,7 +20,7 @@ import sqlite3
 import subprocess
 from pathlib import Path
 
-from partyline.adapters.briefing import _speaker
+from partyline.adapters.briefing import _label, _speaker
 
 
 def store_path(att: dict) -> Path | None:
@@ -35,8 +35,11 @@ def store_path(att: dict) -> Path | None:
     return path if path.is_absolute() else None
 
 
-def line(message: dict) -> str:
-    return f"[{_speaker(message)}]: {message['body'] or ''}"
+def _lines(message: dict):
+    """Kept sessions can include pre-id pastes, which never carried a quote."""
+    yield f"[{_label(message)}]: {message['body'] or ''}"
+    if not message.get("reply_to") and _label(message) != _speaker(message):
+        yield f"[{_speaker(message)}]: {message['body'] or ''}"
 
 
 def _text(data: str) -> str:
@@ -78,7 +81,7 @@ def seen_ids(att: dict, messages: list[dict], path: Path | None = None,
         return set()
     records = [_text(str(row[0])) for row in rows]
     if credited:
-        anchors = [line(message) for message in credited]
+        anchors = [line for message in credited for line in _lines(message)]
         holding = [index for index, record in enumerate(records)
                    if any(_count(record, anchor) for anchor in anchors)]
         if not holding:
@@ -88,9 +91,11 @@ def seen_ids(att: dict, messages: list[dict], path: Path | None = None,
     budget: dict[str, int] = {}
     seen = set()
     for message in sorted(messages, key=lambda item: item["id"]):
-        wanted = line(message)
-        budget.setdefault(wanted, _count(text, wanted))
-        if budget[wanted] > 0:
-            budget[wanted] -= 1
-            seen.add(message["id"])
+        for wanted in _lines(message):
+            if wanted not in budget:
+                budget[wanted] = _count(text, wanted)
+            if budget[wanted] > 0:
+                budget[wanted] -= 1
+                seen.add(message["id"])
+                break
     return seen

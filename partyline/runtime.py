@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 
 from .preset_traits import is_emitter
 from .op_timing import pushed
@@ -97,8 +97,9 @@ class ChatRuntime(DeliveryCreditMixin):
     async def broadcast_all(self, event: Event) -> None:
         await push_all(self, event)
 
-    async def post_message(self, conv_id: str, sender: str, sender_type: str, body: str):
-        msg = self.db.add_message(conv_id, sender, sender_type, body)
+    async def post_message(self, conv_id: str, sender: str, sender_type: str, body: str,
+                           reply_to_message_id: int | None = None):
+        msg = self.db.add_message(conv_id, sender, sender_type, body, reply_to_message_id)
         if sender_type == "human":
             hub = getattr(self, "screen_hub", None)
             share = hub.shares.get(conv_id) if hub else None
@@ -203,9 +204,7 @@ class ChatRuntime(DeliveryCreditMixin):
         return on_status
     def post_callback(self, att_id: str, conv_id: str, runtime_owner: str, *, route: bool = True):
         async def post(sender: str, sender_type: str, body: str):
-            msg = self.db.add_owned_message(
-                att_id, runtime_owner, conv_id, sender, sender_type, body
-            )
+            msg = self.db.add_owned_message(att_id, runtime_owner, conv_id, sender, sender_type, body)
             if msg is None:
                 return
             if sender_type == "agent" and self.media is not None:
@@ -220,7 +219,7 @@ class ChatRuntime(DeliveryCreditMixin):
             if sender_type == "agent" and not msg.get("bridge_id"):
                 from .first_hello import deliver_pending_first_hello
 
-                await deliver_pending_first_hello(self, att_id, sender, body)
+                await deliver_pending_first_hello(self, att_id, sender, msg["body"])
 
         return post
 
@@ -239,9 +238,7 @@ class ChatRuntime(DeliveryCreditMixin):
         instance_name: str | None = None,
         reattacher: ReattachCoordinator | None = None,
     ):
-        """Serve one authenticated socket. ``handle`` comes from the caller's
-        credential, so it is never validated or collision-checked here — two
-        sockets with one handle are the same account in two tabs."""
+        """Use the authenticated handle for all tabs, ignoring any client-supplied sender."""
         await ws.accept()
         self.sockets.setdefault(conv_id, set()).add(ws)
         claimed_handle = None
@@ -343,9 +340,12 @@ class ChatRuntime(DeliveryCreditMixin):
                 body = str(data.get("body", "")).strip()
                 if not body:
                     continue
-                # The sender is the credential's handle; any client-supplied
-                # sender field is ignored, so impersonation cannot happen.
-                await post_human_message(self, conv_id, claimed_handle, body)
+                try:
+                    await post_human_message(self, conv_id, claimed_handle, body,
+                                             reply_to_message_id=data.get("reply_to_message_id"))
+                except HTTPException as exc:
+                    error = ErrorEvent(conversation_id=conv_id, message=exc.detail)
+                    await pushed("chat", ws.send_json(error.model_dump()))
         except WebSocketDisconnect:
             pass
         finally:

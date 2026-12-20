@@ -1,5 +1,6 @@
 """Bounded human-history reads; process delivery keeps its own cursor query."""
 
+from .message_replies import hydrate_reply
 from .message_visibility import REACTION_NOTICE_LIKE, hide_reaction_notices_clause
 
 
@@ -8,16 +9,24 @@ from .message_visibility import REACTION_NOTICE_LIKE, hide_reaction_notices_clau
 # Legacy screen audit copies stay stored. Their durable audit links identify
 # them for every reader, including process wake digests and queued deliveries.
 MESSAGE_SELECT = (
-    "SELECT m.*, c.name AS source_conv_name FROM ("
+    "SELECT m.*, c.name AS source_conv_name, q.sender AS quoted_sender, "
+    "q.sender_type AS quoted_kind, q.body AS quoted_body, "
+    "(SELECT COALESCE(filename,title,kind,'Attachment') FROM images "
+    " WHERE message_id=q.id AND conv_id=q.conv_id ORDER BY position LIMIT 1) AS quoted_file FROM ("
     "SELECT * FROM messages stored WHERE stored.sender_type!='system' OR NOT EXISTS ("
     "SELECT 1 FROM screen_control_audit a WHERE a.message_id=stored.id)) m"
     " LEFT JOIN conversations c ON c.id = m.source_conv_id"
+    # A private target can be referenced by its reader, but never quoted to the room.
+    " LEFT JOIN messages q ON q.id=m.reply_to_message_id AND q.conv_id=m.conv_id"
+    " AND q.sender_type!='system' AND q.bridge_id IS NULL AND q.task_private=0"
+    " AND q.audience_attachment_id IS NULL"
 )
 
 
 def as_message(row) -> dict:
     """Every message dict carries source identity, even when the columns are null."""
     data = dict(row)
+    hydrate_reply(data)
     data.pop("task_private", None)  # a filter column, not part of the message
     for key in ("source_attachment_id", "source_conv_id", "source_conv_name",
                 "audience_attachment_id", "bridge_id"):

@@ -271,3 +271,42 @@ class MessageRoutesTest(unittest.TestCase):
             params={"message_id": self.messages[22]["id"], "limit": 0},
         )
         self.assertEqual(len(narrow.json()["messages"]), 3)
+
+    def test_file_reply_and_hydration_across_history_pages(self):
+        path = "/api/conversations/line"
+        first = self.messages[0]["id"]
+        upload = self.client.post(
+            path + "/files", data={"reply_to_message_id": first},
+            files={"file": ("notes.txt", b"notes", "text/plain")},
+        )
+        self.assertEqual(upload.status_code, 200, upload.text)
+        message = upload.json()["message"]
+        self.assertEqual(message["reply_to"]["preview"], "message 1")
+        response = self.client.post(path + "/messages", json={
+            "body": "received", "reply_to_message_id": message["id"], "client_key": "receipt"})
+        self.assertEqual(response.status_code, 200, response.text)
+        reply = response.json()
+        self.assertEqual(reply["reply_to_message_id"], message["id"])
+        self.assertEqual(reply["reply_to"]["preview"], "notes.txt")
+        self.assertNotIn("reply_to", reply["reply_to"])
+        page = self.client.get(path + "/messages?limit=2").json()["messages"]
+        self.assertEqual(page[0]["reply_to"]["id"], first)
+        self.assertEqual(page[1]["reply_to"], reply["reply_to"])
+
+    def test_rejects_missing_system_hidden_and_other_line_targets(self):
+        self.db.create_conversation("other", "Other")
+        foreign = self.db.add_message("other", "a", "human", "elsewhere")
+        notice = self.db.add_message("line", "system", "system", "notice")
+        self.db._exec("UPDATE messages SET audience_attachment_id='worker' WHERE id=1")
+        self.db._exec("UPDATE messages SET task_private=1 WHERE id=2")
+        self.db._exec("UPDATE messages SET bridge_id='bridge' WHERE id=3")
+        for target in (foreign["id"], notice["id"], 1, 2, 3, 99999, 2**64, True):
+            with self.subTest(target=target):
+                reply = self.client.post("/api/conversations/line/messages", json={
+                    "body": "hello", "reply_to_message_id": target})
+                self.assertIn(reply.status_code, (404, 422))
+        upload = self.client.post("/api/conversations/line/files",
+                                  data={"reply_to_message_id": foreign["id"]},
+                                  files={"file": ("test.txt", b"x", "text/plain")})
+        self.assertEqual(upload.status_code, 404)
+        self.assertEqual(self.db.list_messages("line")[-1]["id"], notice["id"])

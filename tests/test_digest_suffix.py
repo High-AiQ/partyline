@@ -52,7 +52,7 @@ class GatePerAttachmentTest(unittest.TestCase):
             for ident in (1, 2):
                 gate.begin(msg(ident), ident - 1, att["compaction_count"]())
                 body = format_digest(msg(ident), "", "/x", gate=gate)
-            self.assertEqual(body, "[cap]: go")
+            self.assertEqual(body, "[cap #2]: go")
             self.db._exec("INSERT INTO compaction_events(attachment_id, runtime_owner, trigger,"
                           " turn, created_at) VALUES('one','o','auto',1,1)")
             gate.begin(msg(3), 2, att["compaction_count"]())
@@ -68,7 +68,7 @@ class GatePerAttachmentTest(unittest.TestCase):
     def test_a_restart_or_rotated_session_binds_a_new_gate_with_the_full_suffix(self):
         before = self.bind("one")
         digest(before["suffix_gate"], 1, 0)
-        self.assertEqual(digest(before["suffix_gate"], 2, 1), "[cap]: go")
+        self.assertEqual(digest(before["suffix_gate"], 2, 1), "[cap #2]: go")
         after = self.bind("one")  # the adapter is rebuilt: same attachment, new process
         self.assertIsNot(after["suffix_gate"], before["suffix_gate"])
         self.assertEqual(after["suffix_gate"].deliveries, 0)
@@ -81,7 +81,7 @@ class SuffixGateTest(unittest.TestCase):
         first = digest(gate, 1, 0)
         self.assertIn("(cwd git: abc clean)", first)
         self.assertIn(DIGEST_FOOTER, first)
-        self.assertEqual(digest(gate, 2, 1), "[cap]: go")
+        self.assertEqual(digest(gate, 2, 1), "[cap #2]: go")
 
     def test_a_changed_line_rides_again_and_only_it(self):
         gate = SuffixGate()

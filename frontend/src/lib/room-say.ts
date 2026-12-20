@@ -9,11 +9,11 @@ export interface SayResult {
   error?: string;
 }
 
-export async function sayOnLine(convId: string, body: string): Promise<SayResult> {
+export async function sayOnLine(convId: string, body: string, replyTo?: number): Promise<SayResult> {
   const text = body.trim();
   if (!text) return { ok: false };
   try {
-    return { ok: true, message: await postMessage(convId, text) };
+    return { ok: true, message: await postMessage(convId, text, replyTo) };
   } catch (failure: unknown) {
     const error = failure instanceof Error ? failure.message : "could not send message";
     return { ok: false, error };

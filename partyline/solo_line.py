@@ -33,10 +33,22 @@ def solo_process(db, conv_id: str, *, include_attachment_id: str | None = None) 
 def implied_addressee(
     db, message: dict, *, include_attachment_id: str | None = None
 ) -> str | None:
-    """The lower-cased handle a plain human message reaches on a solo line."""
-    if message.get("sender_type") != "human" or message.get("audience_attachment_id"):
+    """Explicit addresses take priority over replies, then the solo shortcut."""
+    if message.get("sender_type") == "system" or message.get("audience_attachment_id"):
         return None
+    reply = message.get("reply_to")
     body = str(message.get("body") or "")
+    if reply and reply.get("sender_type") == "agent" and not reply.get("unavailable"):
+        live = {att["name"].lower() for att in db.list_attachments(message["conv_id"])
+                if att["status"] in _LIVE or att["id"] == include_attachment_id}
+        target = reply["sender"].lower()
+        if target in live:
+            if mentioned_names(body) or live.intersection(line_addressed(body)):
+                return None
+            return target
+    # A quote without a live author leaves ordinary human addressing intact.
+    if message.get("sender_type") != "human":
+        return None
     if known_mention_names(db, message["conv_id"], mentioned_names(body)):
         return None
     alone = solo_process(

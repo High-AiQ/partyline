@@ -116,6 +116,12 @@
     items[(index + delta + items.length) % items.length]?.focus();
   }
 
+  function reply(): void {
+    closeMenu(false);
+    room.replyTarget = message;
+    document.getElementById("input")?.focus();
+  }
+
   async function copyMarkdown(): Promise<void> {
     closeMenu();
     reportCopy(await copyText(message.body));
@@ -184,6 +190,23 @@
       showChips={false}
       onToggle={(emoji: ReactionEmoji) => room.toggleReaction(message.id, emoji)}
     />
+    {#if !message.audience_attachment_id}
+      <button
+        class="reply grid size-7 place-items-center rounded border border-line bg-ink-2 p-0 text-cream-faint opacity-0 pointer-events-none transition-opacity hover:bg-copper hover:text-ink group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
+        type="button"
+        use:tooltip={{ label: "Reply" }}
+        aria-label="Reply"
+        onclick={reply}
+      >
+        <svg
+          class="size-4 fill-none stroke-current stroke-2 [stroke-linecap:round] [stroke-linejoin:round]"
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+        >
+          <path d="m10 5-7 6 7 6v-4c5 0 8 1 11 6-1-8-4-10-11-10Z" />
+        </svg>
+      </button>
+    {/if}
     {#if session.signedIn}
       <button
         class="pin grid size-7 place-items-center rounded border p-0 text-[13px] leading-none transition-opacity {pinned
@@ -199,8 +222,8 @@
       bind:this={trigger}
       class="copy grid size-7 place-items-center rounded border border-line bg-ink-2 p-0 text-[13px] leading-none text-cream-faint opacity-0 pointer-events-none transition-opacity hover:bg-copper hover:text-ink group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
       type="button"
-      use:tooltip={{ label: copied ? "Copied" : "copy message" }}
-      aria-label="copy message"
+      use:tooltip={{ label: copied ? "Copied" : "Message actions" }}
+      aria-label="Message actions"
       aria-haspopup="menu"
       aria-expanded={menuOpen}
       onclick={() => void toggleCopyMenu()}
@@ -219,7 +242,7 @@
         class="copy-menu fixed z-[100] rounded border border-line bg-ink-2 p-1 text-[12px] text-cream shadow-lg"
         role="menu"
         tabindex="-1"
-        aria-label="Copy message"
+        aria-label="Message actions"
       >
         <button class="copy-menu-item" type="button" role="menuitem" onclick={() => void copyMarkdown()}>
           copy markdown
@@ -227,6 +250,9 @@
         <button class="copy-menu-item" type="button" role="menuitem" onclick={() => void copyFormatted()}>
           copy formatted text
         </button>
+        {#if !message.audience_attachment_id}
+          <button class="copy-menu-item" type="button" role="menuitem" onclick={reply}>Reply</button>
+        {/if}
       </div>
     {/if}
   </span>
@@ -247,6 +273,7 @@
     outline: none;
   }
   @media (hover: none) {
+    .reply,
     .copy,
     .pin {
       opacity: 1;

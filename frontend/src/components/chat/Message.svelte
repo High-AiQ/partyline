@@ -22,6 +22,7 @@
   import FileAttachments from "./FileAttachments.svelte";
   import FileViewerDialog from "../dialogs/FileViewerDialog.svelte";
   import Reactions from "./Reactions.svelte";
+  import ReplyPreview from "./ReplyPreview.svelte";
   import MessageActions from "./MessageActions.svelte";
   import PinIcon from "../PinIcon.svelte";
   import { formatFull, formatStamp, isoInstant } from "../../lib/message-time";
@@ -157,6 +158,7 @@
   {:else}
     <MessageActions {message} {isSystem} />
   {/if}
+  {#if message.reply_to}<ReplyPreview reply={message.reply_to} />{/if}
   <div class="body {bodyClass}" use:enhanceMarkdown={body} use:mediaLinkActivation>
     <!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitised in renderMessage -->
     {@html body}

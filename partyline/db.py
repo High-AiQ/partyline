@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, NotRequired
 
 from .preset_store import PresetStore, preset_path
 from .preset_traits import attachment_row as _att_row
@@ -17,6 +17,7 @@ from .db_sidecars import ensure as ensure_db_sidecars
 from .query_result import materialize
 from .conversation_queries import ACTIVE_CONVERSATIONS, ARCHIVED_CONVERSATIONS, CONVERSATION_BY_ID
 from .message_queries import MESSAGE_SELECT, as_message, select_message_by_id, select_message_page
+from .message_replies import insert_reply, transcript_reply
 from .message_visibility import BRIDGE_DIGEST_CLAUSE
 from . import db_wal, runtime_lock
 from .db_events import DatabaseEvents
@@ -29,6 +30,8 @@ class MessageRow(TypedDict):
     sender: str
     sender_type: str
     body: str
+    reply_to_message_id: NotRequired[int | None]
+    reply_to: NotRequired[dict | None]
     created_at: float
 
 
@@ -202,20 +205,18 @@ class Db:
             self.conn.commit()
 
     # -- messages ----------------------------------------------------------
-    def add_message(self, conv_id, sender, sender_type, body) -> MessageRow:
+    def add_message(self, conv_id, sender, sender_type, body, reply_to_message_id=None,
+                    *, attachment_id=None) -> MessageRow:
         ts = time.time()
+        if reply_to_message_id is not None:
+            return insert_reply(self, conv_id, sender, sender_type, body, ts,
+                                reply_to_message_id, attachment_id)
         cur = self._exec(
             "INSERT INTO messages(conv_id,sender,sender_type,body,created_at) VALUES(?,?,?,?,?)",
             (conv_id, sender, sender_type, body, ts),
         )
-        return as_message(MessageRow(
-            id=cur.lastrowid,
-            conv_id=conv_id,
-            sender=sender,
-            sender_type=sender_type,
-            body=body,
-            created_at=ts,
-        ))
+        return as_message(MessageRow(id=cur.lastrowid, conv_id=conv_id, sender=sender,
+                                     sender_type=sender_type, body=body, created_at=ts))
 
     def add_owned_message(
         self,
@@ -229,33 +230,22 @@ class Db:
         """Persist adapter output only while that activation owns the row."""
         created_at = time.time()
         with self.lock:
+            target = None
+            if sender_type == "agent":
+                body, target = transcript_reply(self.conn.execute, conv_id, att_id, body)
             message = self.conn.execute(
-                "INSERT INTO messages(conv_id,sender,sender_type,body,created_at) "
-                "SELECT ?,?,?,?,? WHERE EXISTS ("
-                "SELECT 1 FROM attachments "
-                "WHERE id=? AND conv_id=? AND runtime_owner IS ?)",
-                (
-                    conv_id,
-                    sender,
-                    sender_type,
-                    body,
-                    created_at,
-                    att_id,
-                    conv_id,
-                    runtime_owner,
-                ),
+                "INSERT INTO messages(conv_id,sender,sender_type,body,created_at,reply_to_message_id) "
+                "SELECT ?,?,?,?,?,? WHERE EXISTS ("
+                "SELECT 1 FROM attachments WHERE id=? AND conv_id=? AND runtime_owner IS ?)",
+                (conv_id, sender, sender_type, body, created_at, target, att_id, conv_id, runtime_owner),
             )
             self.conn.commit()
             if message.rowcount != 1 or message.lastrowid is None:
                 return None
-            return as_message(MessageRow(
-                id=message.lastrowid,
-                conv_id=conv_id,
-                sender=sender,
-                sender_type=sender_type,
-                body=body,
-                created_at=created_at,
-            ))
+            if target is not None:
+                return select_message_by_id(self.conn.execute, conv_id, message.lastrowid)
+            return as_message(MessageRow(id=message.lastrowid, conv_id=conv_id, sender=sender,
+                                         sender_type=sender_type, body=body, created_at=created_at))
 
     def list_messages(self, conv_id, limit=500):
         return self.message_page(conv_id, limit=limit)[0]
@@ -271,13 +261,13 @@ class Db:
         q = MESSAGE_SELECT + " WHERE m.conv_id=? AND m.id>?" + BRIDGE_DIGEST_CLAUSE
         args = [conv_id, after_id]
         if exclude_attachment_id is not None:
-            q += " AND IFNULL(source_attachment_id,'') != ? AND IFNULL(audience_attachment_id,?) = ?"
+            q += " AND IFNULL(m.source_attachment_id,'') != ? AND IFNULL(m.audience_attachment_id,?) = ?"
             args += [exclude_attachment_id] * 3
             if exclude_sender is not None:
-                q += " AND NOT (source_attachment_id IS NULL AND sender = ?)"
+                q += " AND NOT (m.source_attachment_id IS NULL AND m.sender = ?)"
                 args.append(exclude_sender)
         elif exclude_sender is not None:
-            q += " AND sender != ?"
+            q += " AND m.sender != ?"
             args.append(exclude_sender)
         cur = self._exec(q + " ORDER BY m.id", args)
         return [as_message(r) for r in cur.fetchall()]

@@ -76,23 +76,27 @@ def self_mention_reason(db, principal, conv_id: str, body: str) -> str | None:
 async def post_human_message(
     runtime, conv_id: str, handle: str, body: str,
     client_key: str | None = None, caller_id: str | None = None,
+    reply_to_message_id: int | None = None,
 ) -> dict:
     """A person speaking on the wire or through REST — one routing path."""
     text = body.strip()
     if not text:
         raise HTTPException(400, "message body is required")
     if client_key and caller_id:
-        stored = runtime.db.add_message(conv_id, handle, "human", text)
+        stored = runtime.db.add_message(conv_id, handle, "human", text, reply_to_message_id)
         remember_key(runtime.db, caller_id, client_key, conv_id, stored["id"])
         await runtime.broadcast(
             conv_id, MessageEvent(message=MessageResponse.model_validate(stored))
         )
         await runtime.route_mentions(conv_id, stored)
         return stored
-    return await runtime.post_message(conv_id, handle, "human", text)
+    return await runtime.post_message(conv_id, handle, "human", text, reply_to_message_id)
 
 
-async def post_identified(runtime, conv_id, principal, body: str, client_key: str | None = None) -> dict:
+async def post_identified(
+    runtime, conv_id, principal, body: str, client_key: str | None = None,
+    reply_to_message_id: int | None = None,
+) -> dict:
     """A machine or person speaking through the API, mentions routed.
 
     ``client_key`` makes a retry idempotent: the same sender presenting the
@@ -108,15 +112,15 @@ async def post_identified(runtime, conv_id, principal, body: str, client_key: st
     if client_key and caller_id:
         async with claim_key(runtime.db, caller_id, conv_id, client_key):
             return await _post_identified_claimed(
-                runtime, conv_id, principal, body, client_key, caller_id
+                runtime, conv_id, principal, body, client_key, caller_id, reply_to_message_id
             )
     return await _post_identified_claimed(
-        runtime, conv_id, principal, body, None, caller_id
+        runtime, conv_id, principal, body, None, caller_id, reply_to_message_id
     )
 
 
 async def _post_identified_claimed(
-    runtime, conv_id, principal, body, client_key, caller_id
+    runtime, conv_id, principal, body, client_key, caller_id, reply_to_message_id
 ):
     if client_key and caller_id and (
         original := original_for_key(runtime.db, caller_id, client_key, conv_id)
@@ -124,16 +128,20 @@ async def _post_identified_claimed(
         return {**original, "replayed": True}
     if principal.kind != "machine":
         return await post_human_message(
-            runtime, conv_id, principal.name, body, client_key, caller_id
+            runtime, conv_id, principal.name, body, client_key, caller_id, reply_to_message_id
         )
-    if (capture := capture_echo(runtime.db, principal.name, conv_id, body)) is not None:
+    capture = capture_echo(runtime.db, principal.name, conv_id, body)
+    if capture is not None and capture.get("reply_to_message_id") == reply_to_message_id:
         # The tail posted these words first; the API copy is the twin (2.7).
         return {**capture, "replayed": True}
     if (bare := pingpong_refusal(runtime.db, conv_id, principal.name, body)):
         # The third bare exchange of a streak: refusing costs nothing that a
         # 👀 reaction could not say (2.4). Captains and people never land here.
         raise HTTPException(429, refusal_message(bare))
-    stored = runtime.db.add_message(conv_id, principal.name, "agent", body)
+    stored = runtime.db.add_message(
+        conv_id, principal.name, "agent", body, reply_to_message_id,
+        attachment_id=principal.attachment_id,
+    )
     stored = {**stored, **stamp_source(runtime.db, stored["id"], principal)}
     stored = stamp_outbound(runtime.db, conv_id, stored)
     if client_key and caller_id:
@@ -178,7 +186,7 @@ async def route_message(
     if colon:
         names |= {a["name"].lower() for a in runtime.db.list_attachments(conv_id)
                   if a["name"].lower() in colon and a["status"] in ("starting", "running")}
-    # A person's plain message on a line with one live process is for it.
+    # Reply and solo-line defaults are shared with held wake delivery.
     if alone := implied_addressee(runtime.db, message):
         names.add(alone)
     # `@!name` is an operator's "stop and read this". Only a human may write

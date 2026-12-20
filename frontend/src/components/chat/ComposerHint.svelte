@@ -15,7 +15,7 @@
     {#if !attached}
       attach a process to message this line
     {:else}
-      enter to send · shift+enter or ctrl+j for a new line · agents only wake when @mentioned · @all rings
+      enter to send · shift+enter or ctrl+j for a new line · mention or reply to wake an agent · @all rings
       every running agent
     {/if}
   </span>

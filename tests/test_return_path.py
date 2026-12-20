@@ -220,14 +220,14 @@ class CrossLineMentionTest(Tree):
         await self.say("sub", "@lead page one is done")
         digest = format_digest(self.adapters["lead"].delivered[0])
 
-        self.assertTrue(digest.startswith("[sub via «Child»]: @lead page one is done"))
+        target_id = self.adapters["lead"].delivered[0][0]["id"]
+        self.assertTrue(digest.startswith(f"[sub via «Child» #{target_id}]: @lead page one is done"))
 
     async def test_the_digest_leaves_a_local_message_untagged(self):
         await self.say("worker", "@lead local note")
 
-        self.assertTrue(
-            format_digest(self.adapters["lead"].delivered[0]).startswith("[worker]: @lead local")
-        )
+        batch = self.adapters["lead"].delivered[0]
+        self.assertTrue(format_digest(batch).startswith(f"[worker #{batch[0]['id']}]: @lead local"))
 
 
 class DeliveryCursorTest(Tree):

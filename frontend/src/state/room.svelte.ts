@@ -41,14 +41,6 @@ export interface RoomNotice {
   kind: "" | "error";
 }
 
-interface OpenOptions {
-  fromRoute?: boolean;
-}
-
-interface LeaveOptions {
-  clearRoute?: boolean;
-}
-
 function ignoreBackgroundFailure(): void {
   // Best-effort refreshes already have a primary UI state to preserve.
 }
@@ -64,6 +56,7 @@ class Room {
   screenShare = $state<ScreenShare | null>(null);
   history = new MessageHistory(() => session.handle);
   pins = new LinePins();
+  replyTarget = $state.raw<ChatMessage | null>(null);
   attention = new SvelteSet<string>();
   #removed = new Set<string>();
 
@@ -114,7 +107,7 @@ class Room {
   }
 
   // ── the line you are on ────────────────────────────────────────────────
-  async open(conversation: Conversation, { fromRoute = false }: OpenOptions = {}): Promise<void> {
+  async open(conversation: Conversation, { fromRoute = false }: { fromRoute?: boolean } = {}): Promise<void> {
     const epoch = ++this.#epoch;
     const presenceFetch = presenceSync.open();
     if (!fromRoute) setConversationRoute(conversation.id);
@@ -127,6 +120,7 @@ class Room {
     approvals.activate(conversation.id);
     draft.openLine(conversation.id);
     this.history.reset();
+    this.replyTarget = null;
     this.pins.clear();
     this.attachments = [];
     this.attention.clear();
@@ -226,7 +220,7 @@ class Room {
   }
 
   /** Step off the current line without choosing another. */
-  leave({ clearRoute = true }: LeaveOptions = {}): void {
+  leave({ clearRoute = true }: { clearRoute?: boolean } = {}): void {
     this.#epoch++;
     presenceSync.reset();
     wire.disconnect();
@@ -234,6 +228,7 @@ class Room {
     this.conversation = null;
     draft.leaveLine();
     this.history.reset();
+    this.replyTarget = null;
     this.pins.clear();
     this.attachments = [];
     this.attention.clear();
@@ -259,14 +254,17 @@ class Room {
     if (!conversation || !body.trim()) return false;
     const pending = { id: ++this.#pendingSequence, convId: conversation.id, body: body.trim() };
     this.pendingMessages = [...this.pendingMessages, pending];
-    const result = await sayOnLine(conversation.id, body);
+    const target = this.replyTarget;
+    this.replyTarget = null;
+    const result = await sayOnLine(conversation.id, body, target?.id);
     this.pendingMessages = this.pendingMessages.filter((item) => item.id !== pending.id);
     if (!result.ok) {
+      if (this.conversation?.id === conversation.id && !draft.text) this.replyTarget ??= target;
       if (result.error) this.showNotice(result.error, "error");
       return false;
     }
     sendFailures.sent(conversation.id);
-    if (result.message && this.conversation?.id === conversation.id) this.#absorb(result.message);
+    if (result.message && this.conversation?.id === conversation.id) this.absorb(result.message);
     return true;
   }
   /** Post to a line we are not on — see `sendOffLine`. */
@@ -317,12 +315,8 @@ class Room {
     this.conversations = lineLiveState.apply(this.conversations, event);
   }
 
-  #absorb(message: ChatMessage): void {
-    this.history.merge([message]);
-  }
-
   absorb(message: ChatMessage): void {
-    this.#absorb(message);
+    this.history.merge([message]);
   }
 }
 
