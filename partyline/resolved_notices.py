@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from .global_prose_delivery import drop_superseded_global_prose
+from .global_prose_delivery import drop_superseded_global_prose, is_global_prose_notice
 from .memory_sampler_state import warning_still_crosses
 
 # A wake opens with the report's id and then carries either the bare pointer,
@@ -50,6 +50,8 @@ def _report_ids(messages: list[dict]) -> dict[int, int]:
     """Message id -> report id, for report wakes."""
     found = {}
     for message in messages:
+        if is_global_prose_notice(message):
+            continue
         match = REPORT_WAKE_RE.fullmatch(str(message.get("body") or "").strip())
         if match and message.get("sender_type") != "human":
             found[message["id"]] = int(match.group(1))
@@ -60,7 +62,7 @@ def _approval_ids(messages: list[dict]) -> dict[int, tuple]:
     """Message id -> (kind, line id, request id), for approval bubbles."""
     found = {}
     for message in messages:
-        if message.get("sender_type") == "human":
+        if message.get("sender_type") == "human" or is_global_prose_notice(message):
             continue
         body = str(message.get("body") or "")
         for kind, pattern in APPROVAL_APPROVE_RE:
@@ -97,6 +99,9 @@ def drop_resolved(runtime, att: dict, messages: list[dict], *, keep=frozenset())
         newest[ref] = max(newest.get(ref, 0), message_id)
     kept = []
     for message in messages:
+        if is_global_prose_notice(message):
+            kept.append(message)
+            continue
         mid = message["id"]
         if mid in approvals:
             # A decided request must not replay even from an explicitly held batch.

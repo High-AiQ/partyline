@@ -334,3 +334,24 @@ class SettingsRoutesTest(unittest.TestCase):
         self.assertEqual(len(slow.deliveries), 1)
         self.assertIn("cleared", slow.deliveries[0][0]["body"].lower())
         self.assertNotIn("First rule.", slow.deliveries[0][0]["body"])
+
+    def test_global_prose_quoting_approval_prompt_is_delivered_opaque(self):
+        from partyline.resolved_notices import drop_resolved
+
+        self.db.set_attachment_status("machine", "detached", None)
+        att, run_a = self._attach("run-a", "line", "alpha", status="running", owner="o1")
+        prose = (
+            "Example approval prompt to document: ⚑ approval pending "
+            "(approve: POST /api/memory-requests/example-1/approve)"
+        )
+        response = self.client.put(
+            "/api/settings/global_prose", json={"value": prose}, headers=self.headers,
+        )
+        self.assertEqual(200, response.status_code)
+        self.assertEqual(len(run_a.deliveries), 1)
+        delivered = run_a.deliveries[0][0]
+        self.assertIn(prose, delivered["body"])
+
+        # Once cleared, the obsolete notice is still dropped by resolved-notice filtering.
+        self.db.set_setting("global_prose", None)
+        self.assertEqual(drop_resolved(self.runtime, att, [delivered]), [])

@@ -475,6 +475,82 @@ class AttachmentResumeTest(unittest.IsolatedAsyncioTestCase):
     @patch("partyline.attachment_wiring.bind_role_delivery")
     @patch("partyline.attachment_wiring.bind_connection_hint")
     @patch("partyline.attachment_wiring.provision_connection")
+    async def test_paused_resume_revalidates_global_prose_before_deferred_paste(self, *_mocks):
+        from partyline.global_prose_delivery import push_global_prose
+        from partyline.resume_continuation import drain, resume_with_backlog
+
+        self.db._exec("UPDATE attachments SET status='starting' WHERE id='one'")
+        self.db.set_setting("global_prose", "Old paused guidance.")
+        await push_global_prose(self.runtime, None, "Old paused guidance.")
+        self.db._exec("UPDATE attachments SET status='exited' WHERE id='one'")
+
+        ready_gate = asyncio.Event()
+
+        def make(*args, **kwargs):
+            adapter = self.make_adapter(*args, **kwargs)
+            adapter.stage_startup_delivery = lambda _m: False
+
+            async def start():
+                await self.db.set_attachment_status_async(
+                    "one", "running", adapter.att["runtime_owner"]
+                )
+
+            async def wait_ready():
+                await ready_gate.wait()
+                return True
+
+            adapter.start = start
+            adapter.wait_ready = wait_ready
+            return adapter
+
+        async def resume(ident, pending):
+            return await resume_adapter(ident, pending, **self.resume_arguments(make))
+
+        resumed = await resume_with_backlog(self.runtime, "one", resume)
+        # Clear global_prose while resume is paused waiting for readiness.
+        prev = self.db.get_setting("global_prose")
+        upd = self.db.set_setting("global_prose", None)
+        await push_global_prose(self.runtime, prev, upd)
+        self.assertEqual(len(resumed.adapter.deliveries), 1)
+        self.assertIn("cleared", resumed.adapter.deliveries[0][0]["body"].lower())
+
+        ready_gate.set()
+        await asyncio.wait_for(drain(), 0.5)
+        self.assertEqual(len(resumed.adapter.deliveries), 1)
+        self.assertNotIn("Old paused guidance.", resumed.adapter.deliveries[0][0]["body"])
+
+    @patch("partyline.attachment_wiring.bind_role_delivery")
+    @patch("partyline.attachment_wiring.bind_connection_hint")
+    @patch("partyline.attachment_wiring.provision_connection")
+    async def test_resume_staging_drops_superseded_global_prose_snapshot(self, *_mocks):
+        from partyline.global_prose_delivery import push_global_prose
+        from partyline.resume_backlog import addressed_backlog
+
+        self.db._exec("UPDATE attachments SET status='starting' WHERE id='one'")
+        self.db.set_setting("global_prose", "Stale staged guidance.")
+        await push_global_prose(self.runtime, None, "Stale staged guidance.")
+        self.db._exec("UPDATE attachments SET status='exited' WHERE id='one'")
+
+        snapshot = addressed_backlog(self.runtime, self.db.get_attachment("one"))
+        self.assertEqual(len(snapshot), 1)
+
+        # Clear after snapshot, before resume_adapter stages startup delivery.
+        self.db.set_setting("global_prose", None)
+        staged = []
+
+        def make(*args, **kwargs):
+            adapter = self.make_adapter(*args, **kwargs)
+            adapter.stage_startup_delivery = lambda msgs: (staged.extend(msgs) or bool(msgs))
+            return adapter
+
+        resumed = await resume_adapter("one", snapshot, **self.resume_arguments(make))
+        self.assertFalse(resumed.startup_delivery_staged)
+        self.assertEqual(staged, [])
+        self.assertEqual(snapshot, [])
+
+    @patch("partyline.attachment_wiring.bind_role_delivery")
+    @patch("partyline.attachment_wiring.bind_connection_hint")
+    @patch("partyline.attachment_wiring.provision_connection")
     async def test_status_refusal_names_attachment_and_line(self, *_mocks):
         self.db.claim_attachment("one", "live-generation")
         self.db.set_attachment_status("one", "running", "live-generation")

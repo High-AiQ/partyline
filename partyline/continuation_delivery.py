@@ -7,16 +7,20 @@ import logging
 
 from .delivery_reservation import reserve_delivery
 from .delivery_credit_accounting import confirm_reserved
+from .global_prose_delivery import revalidate_resume_messages
 from .reattach_queue import clear_unconfirmed_reattaching
 
 
 async def deliver_continuation(runtime, adapter, att_id: str, messages: list[dict], timeout: float):
     """Write under the owner lock, then await any structured receipt outside it."""
     owner = adapter.att.get("runtime_owner")
-    message_ids = [message["id"] for message in messages]
     async with reserve_delivery(runtime.db, adapter, att_id, owner) as reserved:
         if not reserved:
             raise RuntimeError("attachment ownership changed before continuation delivery")
+        messages = revalidate_resume_messages(runtime, att_id, owner, messages)
+        if not messages:
+            return
+        message_ids = [message["id"] for message in messages]
         prepare = getattr(adapter, "prepare_delivery_receipt", None)
         if prepare is not None:
             prepare(message_ids)

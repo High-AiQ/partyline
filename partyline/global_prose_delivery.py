@@ -60,6 +60,42 @@ def drop_superseded_global_prose(db, messages: list[dict]) -> list[dict]:
     ]
 
 
+def revalidate_resume_messages(
+    runtime, att_id: str, owner: str | None, messages: list[dict] | None
+) -> list[dict]:
+    """Drop superseded or already-credited global_prose notices from a resume batch."""
+    if not messages:
+        return []
+    filtered = drop_superseded_global_prose(runtime.db, list(messages))
+    att = runtime.db.get_attachment(att_id) if hasattr(runtime.db, "get_attachment") else None
+    last_seen = int((att or {}).get("last_seen") or 0)
+    if last_seen:
+        filtered = [
+            m for m in filtered
+            if not (is_global_prose_notice(m) and m["id"] <= last_seen)
+        ]
+    kept_ids = {m["id"] for m in filtered}
+    dropped = [m["id"] for m in messages if m["id"] not in kept_ids]
+    if dropped:
+        if hasattr(runtime.db, "clear_queued_delivery_ids"):
+            runtime.db.clear_queued_delivery_ids(att_id, dropped)
+        uncredited = getattr(runtime, "uncredited", None)
+        entry = uncredited.get(att_id) if isinstance(uncredited, dict) else None
+        if entry is not None and entry.get("owner") == owner:
+            dropped_set = set(dropped)
+            entry.get("ids", set()).difference_update(dropped_set)
+            entry.get("confirmed", set()).difference_update(dropped_set)
+            entry.get("claim_ids", set()).difference_update(dropped_set)
+            if not entry.get("ids"):
+                uncredited.pop(att_id, None)
+                unclaimed = getattr(runtime, "unclaimed_noticed", None)
+                if isinstance(unclaimed, set):
+                    unclaimed.discard(att_id)
+    if isinstance(messages, list):
+        messages[:] = filtered
+    return filtered
+
+
 def resume_global_prose_hint(att: dict, db=None) -> str:
     """One-time standing global guidance rider for a resumed non-emitter process."""
     if is_emitter(att):

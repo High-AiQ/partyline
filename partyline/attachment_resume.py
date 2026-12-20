@@ -19,6 +19,7 @@ from .captain_handover_completion import ensure_handover_detached
 from .adapter_capabilities import adapter_completion
 from .activation_diagnostics import activation_context, line_name
 from .fence import FenceUnavailable
+from .global_prose_delivery import revalidate_resume_messages
 from .hierarchy import tree_live_name_conflict
 from .reattach import ResumedAttachment
 from .resume_folder import ensure_resume_folder
@@ -257,7 +258,10 @@ async def _resume_adapter_locked(
                 att_id, session, runtime_owner
             ),
         )
-        startup_staged = await asyncio.to_thread(adapter.stage_startup_delivery, startup_messages or [])
+        startup_messages = revalidate_resume_messages(
+            runtime, att_id, runtime_owner, startup_messages
+        )
+        startup_staged = await asyncio.to_thread(adapter.stage_startup_delivery, startup_messages)
         if startup_messages:
             runtime._live_uncredited(att_id, runtime_owner)
             runtime._record_unproved(att, adapter, startup_messages)
