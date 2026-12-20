@@ -7,12 +7,10 @@ from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 from ctypes import wintypes
-from unittest.mock import AsyncMock, Mock, PropertyMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image
 
-from partyline.file_events import Changes
-from partyline_helper import desktop as desktop_module
 from partyline_helper.capture_loop import _WindowsCapture, capture
 from partyline_helper.windows_capture import window_for_region
 from tests.screen_helper_fakes import checkpoint
@@ -54,8 +52,6 @@ class FakeShare:
         self.share = request
         self.accepted = True
         self.pending_id = request["share_id"]
-        self.control = type("Control", (), {"input_changes": Changes(), "prompting": False,
-                                             "end": Mock()})()
         self.terminal = FakeTerminal()
         self.frames = []
         self.frame_event = asyncio.Event()
@@ -106,7 +102,6 @@ class StrictFakeWindowsCapture:
     """Match windows-capture's name-based event decorator contract."""
 
     instances = []
-    emit_frame_on_start = False
 
     def __init__(self, **kwargs):
         self.kwargs = kwargs
@@ -122,8 +117,6 @@ class StrictFakeWindowsCapture:
         return handler
 
     def start_free_threaded(self):
-        if self.emit_frame_on_start:
-            self.handlers["on_frame_arrived"](FakeWgcFrame(), self.internal_control)
         return self.control
 
 
@@ -207,7 +200,6 @@ class WindowsCaptureWindowSelectionTests(unittest.TestCase):
 class WindowsCaptureBindingContractTests(unittest.TestCase):
     def setUp(self):
         StrictFakeWindowsCapture.instances.clear()
-        StrictFakeWindowsCapture.emit_frame_on_start = False
         self.binding = SimpleNamespace(WindowsCapture=StrictFakeWindowsCapture)
 
     def test_window_adapter_registers_supported_events_and_converts_frames(self):
@@ -232,61 +224,6 @@ class WindowsCaptureBindingContractTests(unittest.TestCase):
         self.assertEqual(closed, [True])
         source.stop()
         self.assertEqual((binding.control.stop_count, binding.control.wait_count), (1, 1))
-
-    def test_monitor_preview_uses_the_binding_one_based_indices(self):
-        desktop = desktop_module.Desktop.__new__(desktop_module.Desktop)
-        StrictFakeWindowsCapture.emit_frame_on_start = True
-        with patch.object(desktop_module.Desktop, "supports_capture", new_callable=PropertyMock,
-                          return_value=True), patch.dict(sys.modules, {"windows_capture": self.binding}):
-            first = desktop.grab({"id": 1})
-            second = desktop.grab({"id": 2})
-
-        self.assertEqual([instance.kwargs["monitor_index"] for instance in
-                          StrictFakeWindowsCapture.instances], [1, 2])
-        self.assertEqual(first.getpixel((0, 0)), (255, 0, 0))
-        self.assertEqual(second.getpixel((1, 0)), (0, 255, 0))
-
-
-    def test_a_capture_that_never_finishes_does_not_hold_the_preview(self):
-        import threading
-        gate = threading.Event()
-        self.addCleanup(gate.set)
-        self.addCleanup(setattr, desktop_module.Desktop, "_cleanup", None)
-        desktop = desktop_module.Desktop.__new__(desktop_module.Desktop)
-        for emits in (True, False):
-            StrictFakeWindowsCapture.emit_frame_on_start = emits
-            with self.subTest(frame_arrives=emits), \
-                    patch.object(desktop_module.Desktop, "supports_capture", new_callable=PropertyMock,
-                                 return_value=True), \
-                    patch.dict(sys.modules, {"windows_capture": self.binding}), \
-                    patch.object(FakeCaptureControl, "wait", lambda _self: gate.wait()), \
-                    patch.object(desktop_module, "RELEASE_SECONDS", 0), \
-                    patch.object(desktop_module, "FRAME_SECONDS", 0):
-                gate.set()
-                if desktop_module.Desktop._cleanup:
-                    desktop_module.Desktop._cleanup.join()  # released by the gate, not by a deadline
-                gate.clear()
-                StrictFakeWindowsCapture.instances.clear()
-                if emits:
-                    self.assertEqual(desktop.grab({"id": 1}).size, (2, 1))
-                else:
-                    with self.assertRaisesRegex(RuntimeError, "did not deliver"):
-                        desktop.grab({"id": 1})
-                self.assertEqual(len(StrictFakeWindowsCapture.instances), 1)
-                # Retries, and a reconnected session's fresh Desktop, start nothing while cleanup hangs.
-                for again in (desktop, desktop_module.Desktop.__new__(desktop_module.Desktop)) * 2:
-                    with self.assertRaisesRegex(RuntimeError, "still shutting down"):
-                        again.grab({"id": 1})
-                self.assertEqual(len(StrictFakeWindowsCapture.instances), 1)
-                with desktop_module.Desktop._grab_lock:
-                    with self.assertRaisesRegex(RuntimeError, "still running"):
-                        desktop.grab({"id": 1})
-                gate.set()
-                desktop_module.Desktop._cleanup.join()
-                gate.clear()
-                StrictFakeWindowsCapture.emit_frame_on_start = True
-                self.assertEqual(desktop.grab({"id": 1}).size, (2, 1))  # recovers once cleanup ends
-                self.assertEqual(len(StrictFakeWindowsCapture.instances), 2)
 
 
 @unittest.skipUnless(__import__("sys").platform == "win32", "Windows Graphics Capture is Windows only")

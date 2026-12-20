@@ -6,7 +6,6 @@ import unittest
 from pathlib import Path
 
 from partyline.helper_release import installer_info
-from partyline_helper.chrome_identity import HOST
 
 ROOT = Path(__file__).resolve().parent.parent
 ISS = (ROOT / "packaging/windows/installer.iss").read_text()
@@ -79,27 +78,40 @@ class InstallerScriptTests(unittest.TestCase):
         self.assertIn("and (Code = 0)", code)  # a failed stop is not ignored ...
         prepare = code[code.index("function PrepareToInstall"):]
         # ... it aborts the install
-        self.assertRegex(prepare, r"if not \(HelperStopped and ChromeHostReleased\) then\n\s+Result := '")
+        self.assertRegex(prepare, r"if not HelperStopped then\n\s+Result := '")
         uninstall = code[code.index("function InitializeUninstall"):]
         self.assertIn("Result := HelperStopped;", uninstall)  # ... and the uninstall
         self.assertIn("CloseApplications=no", ISS)
 
-    def test_an_upgrade_from_a_helper_without_the_chrome_host_never_asks_it_to_pause_chrome(self):
-        code = ISS[ISS.index("function ChromeHostReleased"):ISS.index("function PrepareToInstall")]
-        suspend = code[code.index("RegKeyExists"):code.index("'suspend-chrome'")]
-        self.assertIn("Software\\Google\\Chrome\\NativeMessagingHosts\\" + HOST, suspend)
-        self.assertIn("AUTOUPDATE", code)  # an automatic update never asks the host to release anything
-        # the stop is always required, and short-circuits before the Chrome host is asked
-        self.assertIn("HelperStopped and ChromeHostReleased", ISS)
+    def test_legacy_host_must_release_shared_files_before_setup_copies_them(self):
+        code = section("Code")
+        probe = code[code.index("function LegacyHostIdle"):code.index("function ReleaseLegacyHost")]
+        self.assertIn(r"{localappdata}\Partyline\chrome-native.lock", probe)
+        self.assertIn("TFileStream.Create(LockPath, $0010)", probe)
+        self.assertIn("Probe.Free;", probe)
+        release = code[code.index("function ReleaseLegacyHost"):code.index("function PrepareToInstall")]
+        self.assertIn("if not LegacyHostIdle then", release)
+        self.assertIn("Exe := HelperExe;", release)
+        self.assertIn("Exec(Exe, 'suspend-chrome', '', SW_HIDE, ewWaitUntilTerminated, Code)", release)
+        self.assertIn("Code <> 0", release)
+        self.assertIn("RegDeleteKeyIncludingSubkeys(HKCU", release)
+        unregister = release.index("RegDeleteKeyIncludingSubkeys")
+        self.assertLess(release.index("'suspend-chrome'"), unregister)
+        self.assertLess(unregister, release.index("Result := LegacyHostIdle"))
+        prepare = code[code.index("function PrepareToInstall"):code.index("function InitializeUninstall")]
+        self.assertNotIn("AUTOUPDATE", release + prepare)
+        self.assertLess(prepare.index("HelperStopped"), prepare.index("if not ReleaseLegacyHost"))
+        self.assertIn("Result := LegacyHostError", prepare)
+        self.assertIn("close Chrome completely", code)
 
-    def test_the_chrome_host_is_released_only_once_removal_starts_never_before_the_confirmation_box(self):
-        # The extension reconnects by itself 60 s after a release: a release made while the uninstall
-        # confirmation is still open would end with the host running again while files are deleted.
-        code = ISS[ISS.index("function InitializeUninstall"):]
-        initialize = code[:code.index("end;")]
-        self.assertNotIn("ChromeHostReleased", initialize)
-        step = code[code.index("procedure CurUninstallStepChanged"):]
-        self.assertRegex(step, r"CurUninstallStep = usUninstall then\n\s+if not ChromeHostReleased")
+    def test_uninstall_releases_legacy_host_after_confirmation_and_aborts_on_failure(self):
+        code = section("Code")
+        confirmed = code.index("procedure CurUninstallStepChanged")
+        initialize = code[code.index("function InitializeUninstall"):confirmed]
+        self.assertNotIn("ReleaseLegacyHost", initialize)
+        step = code[confirmed:code.index("function ShouldStartHelper")]
+        self.assertLess(step.index("usUninstall"), step.index("if not ReleaseLegacyHost"))
+        self.assertLess(step.index("LegacyHostError"), step.index("Abort;"))
 
     def test_it_has_a_start_menu_entry_and_an_uninstaller(self):
         self.assertIn("{autoprograms}", section("Icons"))

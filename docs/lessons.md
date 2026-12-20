@@ -1102,8 +1102,7 @@ The false assumption was that a nonempty element list made the hosted Windows
 corpus complete. Run 42484211467 was green although all eight common-dialog
 snapshots had `truncated:true`. The experiment collector now fails incomplete
 recordings, and replay excludes an app with any incomplete read before spending.
-The regression is `PreflightTests.test_truncated_apps_excluded_before_model_scoring`
-in `experiments/uia-decisions-pilot/test_protocol.py`. Preserve raw recordings:
+Preserve raw recordings.
 provider offscreen flags and Value support also do not establish visibility or
 writeability, and a predicate used to label success cannot independently validate
 that same verifier.

@@ -1,7 +1,6 @@
 import { AsrSettingsSchema } from "./asr-contracts";
 /** Runtime-validated WebSocket events and commands. */
 import { z } from "zod";
-import { WorkflowRunsChangedEventSchema } from "./workflow-events";
 import {
   AttachmentSchema,
   ChatMessageSchema,
@@ -17,9 +16,8 @@ import { ReactionResponseSchema } from "./reaction-contracts";
 import { PinsChangedEventSchema } from "./pin-contracts";
 import { StorageCleanupStatusEventSchema } from "./storage-cleanup-contracts";
 import { ResourceSnapshotSchema } from "./resource-contracts";
-import { ScreenShareSchema } from "./screen-contracts";
-import { ChromeApprovalEventSchema } from "./chrome-approval-event";
-import { IndicatorSchema, ScreenDeviceSchema } from "./screen-device-contracts";
+import { ScreenShareSchema } from "./walkthrough-capture";
+import { ScreenDeviceSchema } from "./device-contracts";
 export const HelloEventSchema = z.object({
   type: z.literal("hello"),
   conversation_id: z.string(),
@@ -211,7 +209,6 @@ export const ScreenShareEventSchema = z.object({
 });
 export const ScreenSnapshotEventSchema = z.object({
   type: z.literal("screen_snapshot"),
-  indicators: z.array(IndicatorSchema),
   devices: z.array(ScreenDeviceSchema),
   share: ScreenShareSchema.nullable().default(null),
 });
@@ -256,8 +253,6 @@ const CurrentWireEventSchema = z.discriminatedUnion("type", [
   ScreenShareEventSchema,
   ScreenDevicesChangedEventSchema,
   ScreenSnapshotEventSchema,
-  WorkflowRunsChangedEventSchema,
-  ChromeApprovalEventSchema,
   PinsChangedEventSchema,
   AsrPresetsChangedEventSchema,
 ]);

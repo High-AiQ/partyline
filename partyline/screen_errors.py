@@ -3,10 +3,6 @@
 from fastapi import HTTPException
 
 
-class HelperTimeout(TimeoutError):
-    """The paired computer did not answer a request within its deadline."""
-
-
 def screen_error(exc: Exception, subject: str = "the sharing computer") -> HTTPException:
     """409 for a refused request, 504 when the computer stayed silent; never an empty detail."""
     if isinstance(exc, TimeoutError):

@@ -38,13 +38,9 @@ scripts, excluding tests, generated static files and other worktrees.
 | (a) | `partyline_helper/stopping.py:34,49` | Stop-file creation/helper exit; filesystem notification and native process wait |
 | (a) | `partyline_helper/links.py:82` | Old helper releasing run lock; native owner-exit notification followed by one lock attempt |
 | (a) | `partyline_helper/terminal.py:45` | Terminal input; notifying queue and one consent deadline |
-| (a) | `partyline_helper/uia_process.py:36–43` | UIA readiness/exit; explicit READY pipe frame, OS process wait and separate startup/walk deadlines |
 | (a) | `partyline_helper/dialog_proc.py:90` | Parent exit; native process wait |
-| (a) | `partyline_helper/control.py:184` | Physical pointer movement; native mouse listener |
-| (a) | `partyline_helper/uia_access.py:186`, `window_shares.py:148` | Window destruction/desktop changes; native WinEvent hooks |
 | (a) | `frontend/src/state/resources.svelte.ts:19` | Delayed resource refetch; account/line socket snapshot and mutation push |
 | (a) | `frontend/src/state/voice-presets.svelte.ts:57`, `components/settings/sections/VoiceSection.svelte:68` | Recognizer retry-fetch; complete socket snapshot on connect/reconnect and on changes |
-| (a), sibling-owned | `frontend/src/components/rail/ConversationList.svelte:51`, `components/chat/ScreenControls.svelte:54` | Screen indicators; no-screen-polling owns both files and screen routes |
 
 A second pass found three one-second timeout loops: `jsonl_receipts.py:142`,
 `cursor/wakes.py:133`, and `opencode/wakes.py:100`. They now await a receipt
@@ -53,8 +49,7 @@ or explicit process-exit/stop notification without a timer.
 ## Retained categories
 
 - **(b), scheduled one-shot:** `goal_stall.py:25,154`, `return_path.py:243`,
-  `runtime_delivery_credit.py:61,145`, audit flushes in `screen_control.py:269`
-  and `local_tools.py:252`, `screen_elements.py:77`, transcriber idle unload,
+  `runtime_delivery_credit.py:61,145`, audit flushes in `local_tools.py:252`, transcriber idle unload,
   walkthrough expiry, restart exit, adapter startup/paste/action pacing and
   wake-settlement grace periods. Helper consent guards, picker/dialog expiry,
   action/drag pacing and tools idle expiry are deadlines too.

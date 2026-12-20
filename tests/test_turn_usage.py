@@ -48,18 +48,10 @@ class LabelTest(unittest.TestCase):
                          "captain:accept")
         self.assertEqual(tool_label("partyline_extras", {"op": "turn_usage", "args": {}}),
                          "extras:turn_usage")
-        self.assertEqual(tool_label("mcp__partyline__extras", {"op": "screen_element_action",
-                                                               "args": {"action": "invoke"}}),
-                         "extras:invoke")
-        self.assertEqual(tool_label("mcp__partyline__screen_element_action", {"action": "invoke"}),
-                         "screen_element_action:invoke")
 
     def test_unknown_values_never_become_labels(self):
         hostile = {"op": fx.SECRET, "args": {"action": fx.SECRET}}
         self.assertEqual(tool_label("mcp__partyline__extras", hostile), "extras")
-        self.assertEqual(tool_label("mcp__partyline__extras", {"op": "screen_element_action",
-                                                               "args": {"action": fx.SECRET}}),
-                         "extras:screen_element_action")
         self.assertEqual(tool_label("has space and content " + fx.SECRET), "unknown")
         self.assertEqual(tool_label("extras", None), "extras")
         self.assertEqual(tool_label("captain", {"op": "accept", "args": "text"}), "captain:accept")
@@ -80,7 +72,7 @@ class ClaudeParseTest(unittest.TestCase):
         self.assertEqual(first["context"], 1002)
         self.assertEqual(total(first), 1082)
         self.assertEqual(first["model"], "claude-sonnet-5-5")
-        self.assertEqual(first["calls"], ["Bash", "extras:invoke"])
+        self.assertEqual(first["calls"], ["Bash", "extras:upload_file"])
         self.assertEqual(last["msg_2"]["calls"], [])
 
     def test_a_line_adding_nothing_is_dropped(self):
@@ -138,8 +130,8 @@ class CodexParseTest(unittest.TestCase):
 
         extras = "mcp__partyline__extras"
         self.assertEqual(label(extras, json.dumps({"op": "turn_usage", "args": {}})), ["extras:turn_usage"])
-        screen = {"op": "screen_element_action", "args": {"action": "invoke"}}
-        self.assertEqual(label(extras, json.dumps(screen)), ["extras:invoke"])
+        upload = {"op": "upload_file", "args": {"action": "invoke"}}
+        self.assertEqual(label(extras, json.dumps(upload)), ["extras:upload_file"])
         for arguments in (json.dumps({"op": fx.SECRET, "args": {}}), "{" + fx.SECRET, json.dumps([fx.SECRET]),
                           json.dumps({"op": "turn_usage", "pad": fx.SECRET * 400}), None, 7):
             self.assertEqual(label(extras, arguments), ["extras"])
@@ -480,7 +472,7 @@ class AdapterWiringTest(unittest.IsolatedAsyncioTestCase):
         for call in noted.await_args_list:
             sent[call.args[0]["response_id"]] = call.args[0]
         self.assertEqual(sent["msg_1"]["output"], 80)
-        self.assertEqual(sent["msg_1"]["calls"], ["Bash", "extras:invoke"])
+        self.assertEqual(sent["msg_1"]["calls"], ["Bash", "extras:upload_file"])
         self.assertEqual(sent["msg_2"]["output"], 40)
 
     async def test_codex_tail_reports_responses_before_the_event_filter(self):

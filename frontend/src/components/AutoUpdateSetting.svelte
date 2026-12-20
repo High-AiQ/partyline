@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { screenApi, type ScreenDevice } from "../lib/screen-api";
+  import { helperApi, type ScreenDevice } from "../lib/helper-api";
   interface Props {
     device: ScreenDevice;
   }
@@ -12,7 +12,7 @@
     saving = true;
     error = "";
     try {
-      await screenApi.autoUpdate(device.id, enabled);
+      await helperApi.autoUpdate(device.id, enabled);
     } catch {
       error = "Could not save automatic updates";
       event.target.checked = device.auto_update ?? false;
@@ -31,5 +31,8 @@
   />
   Install updates automatically
 </label>
-{#if device.updating}<p class="text-sm" role="status">Updating helper; window access paused</p>{/if}
+{#if device.update_available}<p role="status">
+    Helper update available{device.helper_version ? " (running " + device.helper_version + ")" : ""}.
+  </p>{/if}
+{#if device.updating}<p class="text-sm" role="status">Updating helper</p>{/if}
 {#if error}<p role="alert">{error}</p>{/if}

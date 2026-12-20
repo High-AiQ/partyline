@@ -72,13 +72,9 @@ class CapabilityState:
 
     @staticmethod
     def _signature(state):
-        screen_state = ((bool(state.get("screen_read")), bool(state.get("screen_control")),
-                         bool(state.get("screen_windows")), bool(state.get("window_access")))
-                        if state.get("dynamic_screen_tools") else ())
-        screen_state += (bool(state.get("bridge_open")),)
         return (state.get("kind"), state.get("role"), state.get("conv_id"),
                 state.get("attachment_id"), bool(state.get("is_lead")),
-                tuple(sorted(state.get("actions", []))), screen_state)
+                tuple(sorted(state.get("actions", []))), bool(state.get("bridge_open")))
 
     def _refresh_signature(self):
         """Fetch capabilities after the server reports a version change."""

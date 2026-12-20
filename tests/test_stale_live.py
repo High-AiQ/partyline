@@ -256,13 +256,13 @@ class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
         async def invalidate():
             self.db._exec("UPDATE attachments SET runtime_owner=NULL, status='exited' WHERE id='emit'")
 
-        async def prepare(runtime, attachment):
+        def prepare(attachment, runtime, *args):
             self.assertTrue(runtime.resume_locks["emit"].locked())
             if not during_start:
-                await invalidate()
+                self.db._exec("UPDATE attachments SET runtime_owner=NULL WHERE id='emit'")
 
         adapter.start = AsyncMock(side_effect=invalidate)
-        with patch("partyline.screen_workflow_skills.prepare_attachment", prepare), \
+        with patch("partyline.attachment_start.prepare_attachment", prepare), \
              self.assertRaises(HTTPException) as conflict:
             await start_attachment(att, runtime=self.runtime, presence=Presence(),
                                    make_adapter=lambda *args, **kwargs: adapter, hook_url=lambda *_: "hook")
@@ -307,8 +307,7 @@ class StaleLiveTest(unittest.IsolatedAsyncioTestCase):
         with patch("partyline.attachment_start.prepare_attachment"), \
              patch("partyline.attachment_start.attachment_response", new=AsyncMock(return_value={})), \
              patch("partyline.attachment_start.attach_memory_usage", side_effect=lambda r, _u: r), \
-             patch("partyline.context_epoch.start_fresh_context"), \
-             patch("partyline.screen_workflow_skills.prepare_attachment", new=AsyncMock()):
+             patch("partyline.context_epoch.start_fresh_context"):
             await start_attachment(att, runtime=self.runtime, presence=Presence(),
                                    make_adapter=self.make, hook_url=lambda *_args: "hook")
         self.assertNotIn("emit", self.runtime.live)

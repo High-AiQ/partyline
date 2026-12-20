@@ -1,4 +1,4 @@
-"""Helper revocation and explicit delivery of share notices."""
+"""Helper revocation and local tool session notices."""
 
 from fastapi import WebSocketDisconnect
 
@@ -19,7 +19,6 @@ async def revoke(hub, device_id: str) -> None:
             await ws.close(code=4403, reason="device revoked")
         except (RuntimeError, WebSocketDisconnect, OSError):
             pass
-    await hub.window_grants.disconnected(device_id, reason="revoked by the person")
     await hub.tools.end_device(device_id, "computer revoked")
     share = next((s for s in hub.shares.values() if s.device_id == device_id), None)
     if share:
@@ -27,7 +26,6 @@ async def revoke(hub, device_id: str) -> None:
     for take in list(hub.walkthroughs.items.values()):
         if take.device_id == device_id:
             hub.walkthroughs.discard(take.share_id)
-
 
 
 def device_valid(hub, device_id: str) -> bool:

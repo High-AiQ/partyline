@@ -8,6 +8,8 @@ def query(line_count, group):
     for name in ("sub_op", "action", *flags):
         expression = f"json_extract(metrics,'$.{name}')" if group == "sub_op" else (
             "''" if name in ("sub_op", "action") else "0")
+        if name == "action":
+            expression = f"COALESCE({expression}, '')"
         labels.append(f'{expression} AS "{name}"')
     keys = 'tool, sub_op, action, "then", refresh, query, more'
     return f"""WITH samples AS (

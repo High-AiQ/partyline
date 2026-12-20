@@ -108,11 +108,6 @@ class RoleMatrixTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             run(reader, "retire_child", {})
 
-    def test_an_unlisted_screen_tool_without_a_share_is_the_old_refusal(self):
-        state = MATRIX["participant_dynamic_screen_none"]["state"]
-        with self.assertRaises(ApiError):
-            run(state, "screen_click", {})
-
     def test_the_listing_is_a_fraction_of_the_full_catalog(self):
         for role, entry in MATRIX.items():
             state = entry["state"]

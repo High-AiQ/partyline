@@ -15,35 +15,14 @@ def _wgc_image(frame):
 
 
 async def _stop_input(session, request, stopped):
-    changes = session.control.input_changes
     while session.share is request:
-        observed = changes.version
-        if session.control.prompting:
-            await changes.wait_after(observed)
-            continue
-        reading = asyncio.create_task(session.terminal.read(None))
-        session.stop_read = reading
-        changed = asyncio.create_task(changes.wait_after(observed))
-        try:
-            done, _ = await asyncio.wait((reading, changed), return_when=asyncio.FIRST_COMPLETED)
-            if reading not in done or reading.cancelled():
-                changed.result()
-                continue  # a consent prompt now owns terminal input
-            if reading.result() == 's':
-                session.share = None
-                session.accepted = False
-                session.pending_id = None
-                session.control.end('sharing stopped locally')
-                await session.send('share_stopped', share_id=request['share_id'], reason='local')
-                print('Sharing stopped: local', flush=True)
-                stopped.set()
-                return
-        finally:
-            reading.cancel()
-            changed.cancel()
-            await asyncio.gather(reading, changed, return_exceptions=True)
-            if getattr(session, "stop_read", None) is reading:
-                session.stop_read = None
+        if await session.terminal.read(None) == "s":
+            session.share = None
+            session.accepted = False
+            session.pending_id = None
+            await session.send("share_stopped", share_id=request["share_id"], reason="local")
+            stopped.set()
+            return
 
 
 class _UnavailableCapture:

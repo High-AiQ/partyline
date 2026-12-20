@@ -44,7 +44,7 @@ class RouteTests(unittest.TestCase):
         return {"Authorization": "Bearer " + auth_store.ensure_api_token(self.db, name)}
 
     def record(self, tokens=1, **extra):
-        return {"tool": "screen_elements", "result_bytes": tokens * 4, "result_chars": tokens * 4,
+        return {"tool": "read_messages", "result_bytes": tokens * 4, "result_chars": tokens * 4,
                 "estimated_tokens": tokens, "is_error": False, "latency_ms": tokens * 10,
                 "timestamp": self.now, **extra}
 
@@ -56,16 +56,9 @@ class RouteTests(unittest.TestCase):
         return self.client.get("/api/telemetry/tool-calls/summary", params={"conv_id": conv, **query},
                                headers=headers or self.machine())
 
-    def test_phase_timings_persist_without_content_and_reject_unknown_fields(self):
-        timing = {"helper_uia_ms": 14, "helper_barrier_stop": "quiet", "server_total_ms": 40}
-        self.assertEqual(200, self.ingest([self.record(timing=timing)]).status_code)
-        saved = json.loads(self.db._exec("SELECT metrics FROM tool_calls").fetchone()[0])
-        self.assertEqual(timing, saved["timing"])
-        self.assertEqual(422, self.ingest([self.record(timing={"private title": 1})]).status_code)
-
-    def test_screen_metric_rejects_unstructured_content(self):
+    def test_tool_metric_rejects_unstructured_content(self):
         raw = telemetry_record(
-            "screen_element_action", {"window": "grant", "action": "set_value", "value": "Private text"},
+            "read_messages", {"value": "Private text"},
             "completed", {"status": "completed"}, False, time.perf_counter(),
         )
         metric = ToolCall.model_validate(raw)
@@ -78,9 +71,6 @@ class RouteTests(unittest.TestCase):
         columns = {row["name"] for row in self.db._exec("PRAGMA table_info(tool_calls)").fetchall()}
         self.assertNotIn("arguments", columns)
         self.assertNotIn("observation", columns)
-        tables = {row["name"] for row in self.db._exec(
-            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        self.assertNotIn("structured_screen_transcripts", tables)
         self.assertEqual(self.client.post(
             "/api/telemetry/tool-calls",
             json={"records": [metric.model_dump()], "transcripts": [{"arguments": {"x": "y"}}]},
@@ -166,14 +156,14 @@ class RouteTests(unittest.TestCase):
         tool_telemetry.prune(self.db, self.now)
         self.assertEqual(self.db._exec("SELECT COUNT(*) AS n FROM tool_calls").fetchone()["n"], 1)
 
-    def test_nested_action_groups_and_independent_latency_percentile(self):
-        records = [self.record(tokens, tool="extras", sub_op="screen_element_action", action="invoke",
+    def test_nested_operation_groups_and_independent_latency_percentile(self):
+        records = [self.record(tokens, tool="extras", sub_op="upload_file",
                                latency_ms=latency, then=True)
                    for tokens, latency in ((100, 1), (1, 100), (200, 2))]
-        records.append(self.record(50, tool="extras", sub_op="screen_element_action", action="toggle"))
+        records.append(self.record(50, tool="extras", sub_op="tool_usage"))
         self.ingest(records)
         rows = self.summary().json()["rows"]
         self.assertEqual(len(rows), 2)
-        self.assertEqual((rows[0]["action"], rows[0]["p50_estimated_tokens"], rows[0]["p50_latency_ms"]),
-                         ("invoke", 100, 2))
+        self.assertEqual((rows[0]["sub_op"], rows[0]["p50_estimated_tokens"], rows[0]["p50_latency_ms"]),
+                         ("upload_file", 100, 2))
         self.assertEqual(self.summary(group="tool").json()["rows"][0]["calls"], 4)

@@ -14,7 +14,7 @@ from partyline.mcp import catalog, tools_bridge
 from partyline.mcp.client import ApiError
 from partyline.mcp.server import MCPServer
 from partyline.presence import Presence
-from partyline.screen_capabilities import for_attachment
+from partyline.capability_request import for_attachment
 from tests import test_line_bridge as _bridge_tests
 from tests.test_mcp import FakeClient
 
@@ -134,7 +134,7 @@ class BridgeSendTest(unittest.TestCase):
         self.assertEqual(self.adapters["y-amb"].delivered, [])
         self.assertEqual(self.log(bridge), [])
         client = FakeClient()
-        client.state.update(self.state("x-amb"), conv_id="home", dynamic_screen_tools=True)
+        client.state.update(self.state("x-amb"), conv_id="home", dynamic_tools=True)
         self.assertNotIn("bridge_send", {t["name"] for t in catalog.listed(client.state)})
         with self.assertRaisesRegex(ApiError, "no open bridge"):
             catalog.dispatch(client, "bridge_send", {"text": "hi", "client_key": "k"}, client.state)
@@ -192,8 +192,7 @@ class BridgeSendTest(unittest.TestCase):
 class BridgeSendToolTest(unittest.TestCase):
     def client(self, *, dynamic, bridge):
         client = FakeClient(actions=("read", "write"))
-        client.state.update(dynamic_screen_tools=dynamic, bridge_open=bridge, screen_read=False,
-                            screen_control=False, screen_windows=False)
+        client.state.update(dynamic_tools=dynamic, bridge_open=bridge)
         return client
 
     def names(self, client):

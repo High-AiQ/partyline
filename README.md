@@ -83,7 +83,7 @@ under `blender/skills/`. See [local tools](docs/local-tools.md) for setup.
 | MCP tools and compatibility evidence | [docs/mcp/README.md](docs/mcp/README.md) |
 | Config, bind address, reverse proxy | [docs/configuration.md](docs/configuration.md) |
 | Voice input (mic → composer), optional install, privacy | [docs/voice-input.md](docs/voice-input.md) |
-| Native screen helper | [docs/screen-helper.md](docs/screen-helper.md) |
+| Native helper | [docs/screen-helper.md](docs/screen-helper.md) |
 | Local tools (consented add-on relay) | [docs/local-tools.md](docs/local-tools.md) |
 | Development & tests | [docs/development.md](docs/development.md) |
 | Agent contract (contributors) | [AGENTS.md](AGENTS.md) |

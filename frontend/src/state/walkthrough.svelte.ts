@@ -1,4 +1,4 @@
-import type { ScreenRegion } from "../lib/screen-contracts";
+import type { ScreenRegion } from "../lib/walkthrough-capture";
 
 export interface RememberedShare {
   line: string;

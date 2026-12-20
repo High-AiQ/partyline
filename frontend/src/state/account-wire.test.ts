@@ -4,14 +4,13 @@ import ComputersSection from "../components/settings/sections/ComputersSection.s
 import { connectAccountWire } from "./account-wire.svelte.js";
 import { room } from "./room.svelte.js";
 import { voicePresets } from "./voice-presets.svelte.js";
-import { screenStatus } from "./screen-status.svelte.js";
+import { pairedDevices } from "./paired-devices.svelte.js";
 import { wire } from "./wire.svelte.js";
 import { WireEventSchema } from "../lib/events";
 
 afterEach(() => {
   voicePresets.reset();
-  screenStatus.devices = [];
-  screenStatus.indicators = [];
+  pairedDevices.devices = [];
   vi.restoreAllMocks();
 });
 
@@ -27,13 +26,11 @@ it("populates the home page and computer settings without an open line", async (
     WireEventSchema.parse({
       type: "screen_snapshot",
       devices: [{ id: "d", name: "Desk", os: "test", online: true, monitors: [] }],
-      indicators: [{ conv_id: "line", device_name: "Desk", kind: "screen", label: "Desk screen share" }],
       share: null,
     }),
     { wasReady: true, claimRejected: false, rejectClaim: vi.fn() },
   );
-  expect(screenStatus.devices[0]?.id).toBe("d");
-  expect(screenStatus.indicators[0]?.conv_id).toBe("line");
+  expect(pairedDevices.devices[0]?.id).toBe("d");
   await tick();
   expect(document.body.textContent).toContain("Desk (online)");
   await unmount(component);

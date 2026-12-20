@@ -161,7 +161,7 @@ class Tools:
 
     def start_keys(self):
         loop = asyncio.get_running_loop()
-        self.inputs = self.session.control.make_inputs(self.session.desktop)
+        self.inputs = self.session.make_inputs(self.session.desktop)
         self.inputs.listen(lambda *event: loop.call_soon_threadsafe(self.key_event, *event))
 
     def stop_keys(self):

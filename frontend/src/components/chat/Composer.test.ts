@@ -9,7 +9,6 @@ import { draft } from "../../state/draft.svelte.js";
 import { onRoomWireEvent } from "../../state/room-wire-events";
 import type { Attachment } from "../../lib/contracts";
 import { api } from "../../lib/api";
-import { screenApi } from "../../lib/screen-api";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -72,18 +71,8 @@ describe("composer narrow layout", () => {
 });
 
 describe("composer controls", () => {
-  it("keeps hands-free, Show me and the screen-frame toggle as icons in the input row, with no controls row", async () => {
+  it("keeps hands-free and walkthrough as icons in the input row, with no controls row", async () => {
     room.conversation = conversation;
-    room.screenShare = {
-      share_id: "share",
-      handle: "greg",
-      device_name: "Desk",
-      status: "active",
-      region: { x: 0, y: 0, width: 100, height: 100 },
-    };
-    vi.spyOn(screenApi, "devices").mockResolvedValue({
-      devices: [{ id: "desk", name: "Desk", os: "linux", online: true, monitors: [] }],
-    });
     const component = mount(Composer, { target: document.body });
     try {
       await tick();
@@ -94,29 +83,10 @@ describe("composer controls", () => {
       expect(handsFree?.getAttribute("aria-label")).toMatch(/^Hands-free: off — /);
       expect(handsFree?.getAttribute("aria-pressed")).toBe("false");
       expect(handsFree?.textContent.trim()).toBe("");
-      const showMe = box?.querySelector('button[aria-haspopup="menu"]');
-      expect(showMe?.getAttribute("aria-label")).toBe(
-        "Screen: share screen + record voice (Show me), or share screen only",
-      );
+      const showMe = box?.querySelector('button[aria-label="Record a walkthrough"]');
+      expect(showMe?.getAttribute("aria-label")).toBe("Record a walkthrough");
       expect(showMe?.textContent.trim()).toBe("");
-      const frames = box?.querySelector<HTMLButtonElement>('button[aria-label="Attach screen frames"]');
-      expect(frames?.getAttribute("aria-pressed")).toBe("true");
       expect(document.querySelector("#composer")?.lastElementChild?.classList.contains("hint")).toBe(true);
-    } finally {
-      await unmount(component);
-    }
-  });
-
-  it("hides Show me and the screen-frame toggle when they do not apply", async () => {
-    room.conversation = conversation;
-    room.screenShare = null;
-    const component = mount(Composer, { target: document.body });
-    try {
-      await tick();
-      const box = document.querySelector(".box");
-      expect(box?.querySelector('button[aria-label="Attach screen frames"]')).toBeNull();
-      expect(box?.querySelector('button[aria-haspopup="menu"]')).not.toBeNull();
-      expect(box?.querySelector("button.hands-free")).not.toBeNull();
     } finally {
       await unmount(component);
     }
@@ -269,69 +239,6 @@ describe("screen and voice controls", () => {
       await tick();
       expect(say).toHaveBeenCalledWith("hello");
       expect(upload).not.toHaveBeenCalled();
-    } finally {
-      await unmount(component);
-    }
-  });
-
-  it("attaches screen frames to a send only while the toggle is on", async () => {
-    room.conversation = conversation;
-    room.attachments = [liveAttachment];
-    room.screenShare = {
-      share_id: "share",
-      handle: "alice",
-      device_name: "Desk",
-      region: { x: 0, y: 0, width: 100, height: 100 },
-      status: "active",
-    };
-    draft.openLine(conversation.id);
-    draft.text = "look";
-    const say = vi.spyOn(room, "say").mockResolvedValue(true);
-    const upload = vi.spyOn(api, "uploadFiles").mockResolvedValue(undefined as never);
-    vi.spyOn(room, "resync").mockResolvedValue(undefined);
-    const component = mount(Composer, { target: document.body });
-    try {
-      await tick();
-      const toggle = document.querySelector<HTMLButtonElement>('button[aria-label="Attach screen frames"]');
-      toggle?.click();
-      await tick();
-      document.querySelector<HTMLButtonElement>("#send")?.click();
-      await tick();
-      expect(say).toHaveBeenCalledWith("look");
-      expect(upload).not.toHaveBeenCalled();
-      draft.text = "again";
-      toggle?.click();
-      await tick();
-      document.querySelector<HTMLButtonElement>("#send")?.click();
-      await tick();
-      expect(upload).toHaveBeenCalledWith(
-        conversation.id,
-        expect.objectContaining({ body: "again", includeScreen: true }),
-      );
-    } finally {
-      await unmount(component);
-    }
-  });
-
-  it("keeps the microphone and the enabled screen attachment toggle together", async () => {
-    room.conversation = conversation;
-    room.screenShare = {
-      share_id: "share",
-      handle: "alice",
-      device_name: "Desk",
-      region: { x: -100, y: 0, width: 100, height: 100 },
-      status: "active",
-    };
-    const component = mount(Composer, { target: document.body });
-    try {
-      await tick();
-      expect(document.querySelector('[aria-label="record voice message"]')).not.toBeNull();
-      const toggle = document.querySelector<HTMLButtonElement>('button[aria-label="Attach screen frames"]');
-      expect(toggle?.getAttribute("aria-pressed")).toBe("true");
-      toggle?.click();
-      await tick();
-      expect(toggle?.getAttribute("aria-pressed")).toBe("false");
-      expect(toggle?.getAttribute("aria-label")).toBe("Attach screen frames");
     } finally {
       await unmount(component);
     }

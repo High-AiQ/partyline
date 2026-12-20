@@ -56,7 +56,7 @@ from .reports import (
     wake_message,
 )
 from .system_notice import post_system_notice
-from .screen_capabilities import for_request
+from .capability_request import for_request
 from .capability_version_routes import router_for as capability_version_router
 
 

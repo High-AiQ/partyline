@@ -1,5 +1,4 @@
 """The bridge asks the server for capabilities only when something may have changed."""
-import asyncio
 import io
 import json
 import unittest
@@ -7,11 +6,8 @@ from types import SimpleNamespace
 
 from partyline.mcp.client import ApiError, PartylineClient
 from partyline.mcp.server import MCPServer
-from partyline.screen_frames import ShareBuffer
-from partyline.screen_requests import end_share
-from partyline.screen_standing import update_mirror
 from tests.test_mcp import FakeClient
-from tests.window_grant_fixtures import WindowGrantFixture
+from tests.device_fixture import DeviceFixture
 
 
 class Versioned(FakeClient):
@@ -258,7 +254,7 @@ class SnapshotTests(unittest.TestCase):
         from partyline.capability_versions import CapabilityVersions
         from partyline.db import Db
         from partyline.machine_scope import capability_state
-        from partyline.screen_capabilities import for_request
+        from partyline.capability_request import for_request
         with tempfile.TemporaryDirectory() as directory:
             db = Db(f"{directory}/caps.db")
             db.create_conversation("line", "Line")
@@ -288,33 +284,12 @@ class RevisionTests(unittest.TestCase):
             self.assertEqual(versions.current("att") != before, moves, statement)
 
 
-class LineScopedBumpTests(WindowGrantFixture, unittest.IsolatedAsyncioTestCase):
+class LineScopedBumpTests(DeviceFixture, unittest.IsolatedAsyncioTestCase):
     def revisions(self):
         versions = self.runtime.capability_versions
         for ident in ("a", "peer", "b"):
             versions._remember_attachment(ident)
         return {ident: versions.generation(ident) for ident in ("a", "peer", "b")}
-
-    def active_share(self, conv_id):
-        share = ShareBuffer("share-" + conv_id, conv_id, self.device["id"], self.owner["id"], "person",
-                            {"x": 0, "y": 0, "width": 1, "height": 1}, status="active")
-        self.hub.shares[conv_id] = share
-        return share
-
-    async def test_one_screen_event_wakes_only_that_lines_streams(self):
-        versions = self.runtime.capability_versions
-        before = self.revisions()
-        waiting = {ident: asyncio.create_task(versions.wait_for_change(ident, before[ident]))
-                   for ident in before}
-        await asyncio.sleep(0)
-        end_share(self.hub, self.active_share("alpha"))
-        await asyncio.gather(waiting["a"], waiting["peer"])
-        self.assertTrue(waiting["a"].done() and waiting["peer"].done())  # both on line alpha
-        self.assertFalse(waiting["b"].done())  # line beta heard nothing
-        after = self.revisions()
-        self.assertEqual(after["b"], before["b"])
-        self.assertNotEqual(after["a"], before["a"])
-        waiting["b"].cancel()
 
     async def test_attachment_insert_scopes_to_its_line_and_ancestor_lines(self):
         self.db._exec("UPDATE conversations SET parent_id='paired' WHERE id='alpha'")
@@ -375,59 +350,3 @@ class LineScopedBumpTests(WindowGrantFixture, unittest.IsolatedAsyncioTestCase):
         after = self.revisions()
         self.assertNotEqual(after["a"], before["a"])
         self.assertNotEqual(after["b"], before["b"])
-
-    async def test_the_share_is_gone_before_its_revision_is_published(self):
-        from unittest.mock import patch
-        seen = []
-
-        def publish(runtime, conv_ids):
-            seen.append(("alpha" in self.hub.shares, share.status))
-
-        share = self.active_share("alpha")
-        with patch("partyline.capability_scope.bump_lines", publish):
-            end_share(self.hub, share)
-        self.assertEqual(seen, [(False, "stopped")])
-
-    async def test_a_share_that_never_went_active_wakes_nobody(self):
-        before = self.revisions()
-        share = self.active_share("alpha")
-        share.status = "waiting"
-        end_share(self.hub, share)
-        self.assertEqual(self.revisions(), before)
-
-    async def test_an_unchanged_window_access_report_wakes_nobody(self):
-        before = self.revisions()
-        await update_mirror(self.hub, self.device, {"type": "window_access_changed", "enabled": True})
-        self.assertEqual(self.revisions(), before)
-
-    async def test_a_window_access_change_wakes_the_devices_lines_only(self):
-        before = self.revisions()
-        await update_mirror(self.hub, self.device, {"type": "window_access_changed", "enabled": False})
-        after = self.revisions()
-        self.assertNotEqual(after["a"], before["a"])
-        self.assertEqual(after["b"], before["b"])
-
-    async def test_a_reconnect_changing_nothing_wakes_nobody_but_a_connection_wakes_its_lines(self):
-        from partyline.capability_scope import device_moved
-        before = self.revisions()
-        device_moved(self.hub, self.device, dict(self.device))
-        self.assertEqual(self.revisions(), before)
-        device_moved(self.hub, self.device)
-        after = self.revisions()
-        self.assertNotEqual(after["a"], before["a"])
-        self.assertEqual(after["b"], before["b"])
-
-    async def test_revoking_a_standing_computer_wakes_the_lines_it_served(self):
-        from unittest.mock import AsyncMock
-        self.device["socket"].close = AsyncMock()
-        before = self.revisions()
-        response = await self.client.delete(f"/api/screen/devices/{self.device['id']}",
-                                            headers=self.human(self.owner))
-        self.assertEqual(response.status_code, 200, response.text)
-        after = self.revisions()
-        self.assertNotEqual(after["a"], before["a"])  # its scope was read before it was revoked
-        self.assertEqual(after["b"], before["b"])
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 import re
 
 from .screen_frames import BufferedFrame
-from .screen_pointer import captured_pointer, annotate_stationary_pointers, visually_identical
+from .walkthrough_pointer import captured_pointer, annotate_stationary_pointers, visually_identical
 
 
 @dataclass

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from partyline_helper import cli, desktop
-from partyline_helper.border import BORDER_THICKNESS, MODE_COLORS, CaptureBorder, outside_strips
+from partyline_helper.border import BORDER_COLOR, BORDER_THICKNESS, CaptureBorder, outside_strips
 from partyline_helper.border_native import (
     TkBackend, XErrorEvent, cocoa_frame, windows_options, x11_click_through,
 )
@@ -47,16 +47,12 @@ class GeometryTests(unittest.TestCase):
 
 
 class BorderTests(unittest.TestCase):
-    def test_show_hide_and_control_mode(self):
+    def test_show_hide_and_close(self):
         backend = Mock()
         border = CaptureBorder(scale=2, backend_factory=lambda on_error: backend)
         region = dict(x=-100, y=20, width=200, height=100)
         border.show(region)
-        backend.show.assert_called_once_with(outside_strips(region, scale=2), MODE_COLORS["share"])
-        border.set_mode("control")
-        self.assertEqual(backend.show.call_args.args[1], MODE_COLORS["control"])
-        with self.assertRaises(ValueError):
-            border.set_mode("unknown")
+        backend.show.assert_called_once_with(outside_strips(region, scale=2), BORDER_COLOR)
         border.hide()
         backend.hide.assert_called_once_with()
         border.close()

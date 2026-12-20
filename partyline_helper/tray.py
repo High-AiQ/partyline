@@ -10,14 +10,13 @@ import webbrowser
 from PIL import Image, ImageDraw
 
 COLORS = {"offline": (128, 128, 128), "paired": (46, 160, 67), "sharing": (240, 165, 0),
-          "control": (215, 58, 73), "tools": (130, 80, 220), "window_off": (128, 128, 128),
-          "window_on": (46, 160, 67), "window_active": (130, 80, 220)}
+          "tools": (130, 80, 220)}
 TITLE = "Partyline Helper"
 TIP_LIMIT = 127  # szTip holds 127 UTF-16 units and a terminator; pystray raises on more
 
 
 def draw_icon(state, size=64):
-    """A round badge in the state's colour (grey offline, green paired, amber sharing, red control)."""
+    """A round badge in the state's colour (grey offline, green paired, amber sharing, purple local tools)."""
     image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     pad = size // 16
     ImageDraw.Draw(image).ellipse((pad, pad, size - pad, size - pad), fill=COLORS[state] + (255,),
@@ -57,10 +56,7 @@ class Tray:
         self.reported = set()
 
     def sharing(self, item=None):
-        return self.status.state in ("sharing", "control")
-
-    def shared(self, item=None):
-        return self.sharing() or bool(self.status.window_grants or self.status.window_title)
+        return self.status.state == "sharing"
 
     def tools(self, item=None):
         return self.status.tools_active
@@ -77,20 +73,12 @@ class Tray:
 
     def menu(self):
         item = self.backend.MenuItem
-        recent = self.status.window_access_audit.recent() if self.status.window_access_audit else []
         return self.backend.Menu(
             item(lambda _: self.status.label, None, enabled=False),
-            item(lambda _: self.status.chrome or "Chrome: not installed", None, enabled=False),
             *([item(f"Update available ({self.status.update[0]})", self.open_update)]
               if self.status.update else []),
             item("Stop screen sharing", lambda *_: self.status.request_stop_share(),
                  enabled=lambda _: self.sharing()),
-            item("Stop all sharing", lambda *_: self.status.request_stop_all(),
-                 enabled=lambda _: self.shared()),
-            item("Share a window…", lambda *_: self.status.request_choose_window()),
-            *(item(label, self.backend.Menu(item("Stop", lambda *_, key=ident:
-                  self.status.request_stop_window_grant(key))))
-              for ident, label in self.status.window_grants.items()),
             item("End agent session", lambda *_: self.status.request_stop_tools(),
                  enabled=lambda _: self.tools()),
             item("Stop render checks", lambda *_: self.status.request_stop_checks(),
@@ -99,18 +87,7 @@ class Tray:
                  lambda *_: self.status.request_auto_update(not self.status.auto_update),
                  checked=lambda _: self.status.auto_update),
             item("Quit Partyline Helper", lambda *_: self.status.request_quit()),
-            item("Let agents on my lines see and use my windows",
-                 lambda *_: self.status.request_window_access(not self.status.window_access_enabled),
-                 enabled=lambda _: self.status.state != "offline",
-                 checked=lambda _: self.status.window_access_enabled),
-            item("Pause and disconnect", lambda *_: self.status.request_pause_windows(),
-                 enabled=lambda _: self.status.window_access_enabled
-                 or self.status.window_access_active is not None or bool(self.status.window_grants)),
-            item("Recent activity", self.backend.Menu(*(item(
-                f"{row['call_type']}: @{row['agent']} on {row['line']} — "
-                f"{row['app']} / {row['title']} ({row['result']})", None, enabled=False)
-                for row in recent)) if recent else self.backend.Menu(item("No recent activity", None,
-                                                                           enabled=False))))
+        )
 
     def start(self):
         # Listen first: the session may pair in the middle of building the icon.
@@ -136,9 +113,7 @@ class Tray:
             icon = self.icon
             if icon:
                 self.apply("menu", lambda: self.set_menu(icon))
-                state = ("window_active" if self.status.window_access_active else
-                         "window_on" if self.status.window_access_enabled else "window_off")
-                self.apply("icon", lambda: setattr(icon, "icon", draw_icon(state)))
+                self.apply("icon", lambda: setattr(icon, "icon", draw_icon(self.status.state)))
                 self.apply("title", lambda: setattr(icon, "title", tooltip(f"{TITLE}: {self.status.label}")))
 
     def set_menu(self, icon):

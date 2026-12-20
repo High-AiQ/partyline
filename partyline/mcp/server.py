@@ -15,7 +15,7 @@ from .render import render
 from . import catalog
 from .failures import LOCAL_FAILURE, network_failure, tool_failure_message
 from .capability_state import CapabilityState
-from .telemetry import ScreenMedia, Telemetry, record
+from .telemetry import Telemetry, record
 
 logger = logging.getLogger(__name__)
 MAX_LINE = 1_000_000
@@ -30,11 +30,10 @@ class MCPServer(CapabilityState):
         self.output = output or sys.stdout
         self._write_lock = threading.Lock()
         self.telemetry = Telemetry(client)
-        self.screen_media = ScreenMedia()
         self._state_signature = None
         self._last_state = None
         self._revoked = False
-        self._dynamic_screen_tools = None
+        self._dynamic_tools = None
         self._capability_version = None
         self._pushed_version = None  # the newest revision the capability stream delivered
         self._pushed_targets = {}
@@ -120,9 +119,9 @@ class MCPServer(CapabilityState):
         if method == "tools/list":
             try:
                 state = self._state()
-                self._dynamic_screen_tools = bool(state.get("dynamic_screen_tools"))
+                self._dynamic_tools = bool(state.get("dynamic_tools"))
                 self._state_signature = self._signature(state)
-                if self._dynamic_screen_tools:
+                if self._dynamic_tools:
                     self._watch_ready.set()
                 tools = catalog.listed(state)
                 return self.response(ident, {"tools": tools})
@@ -147,7 +146,7 @@ class MCPServer(CapabilityState):
             args = args if isinstance(args, dict) else {}
             self.telemetry.enqueue(record(
                 params.get("name"), args, result["content"][0]["text"],
-                self._telemetry_value, bool(result.get("isError")), started, media=self.screen_media))
+                self._telemetry_value, bool(result.get("isError")), started))
         except Exception:
             logger.debug("dropping invalid tool telemetry", exc_info=True)
         finally:
@@ -172,8 +171,8 @@ class MCPServer(CapabilityState):
                 state = self._last_state
             reached = True
             signature = self._signature(state)
-            self._dynamic_screen_tools = bool(state.get("dynamic_screen_tools"))
-            if self._dynamic_screen_tools:
+            self._dynamic_tools = bool(state.get("dynamic_tools"))
+            if self._dynamic_tools:
                 self._watch_ready.set()
             if signature != self._state_signature:
                 changed = self._state_signature is not None
@@ -182,11 +181,6 @@ class MCPServer(CapabilityState):
                     self.send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
             value = catalog.dispatch(self.client, name, args, state)
             self._telemetry_value = value
-            if name == "screen_window_look" or (name == "extras" and args.get("op") == "screen_window_look"):
-                from .look_content import content
-                result = content(self.client, value)
-                self._telemetry_value = {**value, "inline": True}
-                return {"content": result}
             text = render(value, self.client.connection["api"].rstrip("/"))
             return {"content": [{"type": "text", "text": text}]}
         except (ApiError, ValueError, KeyError, TypeError, OSError, http.client.HTTPException) as exc:

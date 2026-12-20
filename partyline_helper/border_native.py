@@ -6,7 +6,6 @@ import queue
 import sys
 import threading
 
-from .window_zorder import next_command, seat_strips
 
 WINDOWS_CAPTURE_BUILD = 19041  # Windows 10 2004: WDA_EXCLUDEFROMCAPTURE
 WDA_EXCLUDEFROMCAPTURE = 0x11
@@ -63,19 +62,9 @@ class ThreadBackend:
 class TkBackend(ThreadBackend):
     """Four override-redirect strips on X11 or no-activate layered windows on Windows."""
 
-    def __init__(self, on_error, windows=False, above=None, user32=None):
+    def __init__(self, on_error, windows=False):
         super().__init__(on_error)
         self.windows = windows
-        self.above = above  # HWND the strips sit directly above; None keeps them topmost.
-        self.user32 = user32
-
-    def place(self):
-        """Ask the GUI thread to re-seat the strips just above their window."""
-        if self.thread is not None and self.above:
-            self.commands.put(("place",))
-
-    def seat(self, tk_strips):
-        seat_strips(self.user32 or ctypes.windll.user32, self.above, tk_strips)
 
     def run(self):
         import tkinter as tk
@@ -92,19 +81,21 @@ class TkBackend(ThreadBackend):
         failure = None
         try:
             while True:
-                command, reseat = next_command(self.commands, .02)
+                try:
+                    command = self.commands.get(timeout=.02)  # no-poll (a): Tk event pump
+                except queue.Empty:
+                    command = ("idle",)
+                with contextlib.suppress(queue.Empty):
+                    while command[0] not in ("idle", "close"):
+                        command = self.commands.get_nowait()
                 if command[0] == "show":
                     clear()
                     for rectangle in command[1]:
                         strips.append(self.make_window(tk, root, rectangle, command[2]))
-                    if self.above:
-                        self.seat(strips)
                 elif command[0] == "hide":
                     clear()
                 elif command[0] == "close":
                     break
-                if reseat and self.above and strips and command[0] != "show":
-                    self.seat(strips)
                 if self.windows:
                     root.update()
                 else:
@@ -128,14 +119,13 @@ class TkBackend(ThreadBackend):
         window = tk.Toplevel(root)
         window.withdraw()  # Apply Windows capture affinity before the first visible frame.
         window.overrideredirect(True)
-        if not self.above:
-            window.attributes("-topmost", True)  # Tk's topmost sets WS_EX_TOPMOST.
+        window.attributes("-topmost", True)  # Tk's topmost sets WS_EX_TOPMOST.
         window.configure(background=color, borderwidth=0, highlightthickness=0)
         # Plus signs select absolute coordinates; "+-100" preserves a negative desktop origin.
         window.geometry(f"{max(1, width)}x{max(1, height)}+{x}+{y}")
         window.update_idletasks()  # Create Tk's hidden native wrapper before configuring it.
         if self.windows:
-            windows_options(window, topmost=not self.above)
+            windows_options(window, topmost=True)
         else:
             x11_click_through(window)
         window.deiconify()

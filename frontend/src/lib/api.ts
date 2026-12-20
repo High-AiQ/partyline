@@ -66,7 +66,7 @@ export interface AttachmentCommandPayload {
 
 import { presetApi, type PresetApi } from "./preset-api";
 export type { PresetDraft } from "./preset-api";
-import type { FileUpload } from "./screen-upload";
+import type { FileUpload } from "./file-upload";
 
 export interface PartylineApi extends PresetApi {
   register(payload: AuthRegisterRequest): Promise<AuthTokenResponse>;
@@ -211,7 +211,6 @@ export const api: PartylineApi = {
     for (const file of upload.files) form.append("file", file);
     if (upload.body) form.append("body", upload.body);
     if (upload.replyTo !== undefined) form.append("reply_to_message_id", String(upload.replyTo));
-    if (upload.includeScreen) form.append("include_screen", "true");
     if (upload.title) form.append("title", upload.title);
     if (upload.description) form.append("description", upload.description);
     return request(`/api/conversations/${conversationId}/files`, {

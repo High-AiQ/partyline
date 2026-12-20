@@ -14,11 +14,11 @@ from .bridge_schema import MIGRATIONS as BRIDGE
 from .retirement_schema import MIGRATIONS as RETIREMENT
 from .captain_handover_schema import MIGRATIONS as HANDOVER
 from .local_tools_schema import MIGRATIONS as LOCAL_TOOLS_AUDIT
-from .screen_audit_schema import MIGRATIONS as SCREEN_AUDIT
+from .db_schema_audit import MIGRATIONS as SCREEN_AUDIT
 from .screen_schema import MIGRATIONS as SCREEN
 from .screen_account_schema import MIGRATIONS as SCREEN_ACCOUNT
 from .screen_access_schema import MIGRATIONS as SCREEN_ACCESS
-from .screen_grant_schema import MIGRATIONS as SCREEN_GRANTS
+from .db_schema_grant import MIGRATIONS as SCREEN_GRANTS
 from .screen_line_grant_schema import MIGRATIONS as SCREEN_LINE_GRANTS
 from .write_set_schema import MIGRATIONS as WRITE_SET
 from .request_outcome_schema import MIGRATIONS as REQUEST_OUTCOMES

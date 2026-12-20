@@ -11,8 +11,8 @@ from .turn_usage_schema import MIGRATIONS as TURN_USAGE
 from .reviewer_progress_schema import MIGRATIONS as REVIEWER_PROGRESS
 from .db_schema_helper_updates import HELPER_UPDATES
 from .review_hold_schema import MIGRATIONS as REVIEW_HOLD
-from .screen_audit_schema import READ_LOG_MIGRATIONS
-from .screen_workflow_schema import (WORKFLOW_LEARNING_MIGRATIONS, WORKFLOW_MIGRATIONS,
+from .db_schema_audit import READ_LOG_MIGRATIONS
+from .db_schema_workflow import (WORKFLOW_LEARNING_MIGRATIONS, WORKFLOW_MIGRATIONS,
                                      WORKFLOW_RESUME_MIGRATIONS)
 SCHEMA = BASE_SCHEMA + MEDIA_SCHEMA
 MIGRATIONS = [

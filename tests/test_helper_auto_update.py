@@ -14,8 +14,6 @@ from urllib.request import Request
 from partyline_helper import update_download as downloads, update_preferences as preferences
 from partyline_helper import update_signature, update_supervisor as supervisor
 from partyline_helper.update_release import installer_info
-from partyline_helper.native_host import hello
-from partyline_helper.version import helper_version
 
 
 class ReleaseTests(unittest.TestCase):
@@ -132,35 +130,21 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(update_signature.verify(self.root / "setup.exe", library))
         self.assertEqual(call.call_count, 2)
 
-    def test_setting_defaults_off_keeps_credentials_and_is_audited(self):
+    def test_setting_defaults_off_keeps_credentials_and_is_idempotent(self):
         path = self.root / "helper.json"
         with patch.object(preferences, "config_path", return_value=path), \
-                patch.object(preferences, "ScreenAccessAudit") as audit:
+                patch.object(preferences, "save_config", wraps=preferences.save_config) as save:
             self.assertFalse(preferences.enabled())
             path.write_text('{"token":"private","server":"https://example.test"}')
             self.assertTrue(preferences.set_enabled(True))
             self.assertTrue(preferences.enabled())
             self.assertEqual(preferences.read()["token"], "private")
             self.assertTrue(preferences.set_enabled(True))
-            audit.return_value.append.assert_called_once()
+            save.assert_called_once()
             preferences.failed_version("1.7.0")
             self.assertEqual(preferences.read()["failed_update"], "1.7.0")
             path.write_text("bad")
             self.assertFalse(preferences.set_enabled(False))
-
-    def test_native_hello_reads_installed_manifest_and_opt_in(self):
-        path = self.root / "helper.json"
-        extension = self.root / "chrome-extension"
-        extension.mkdir()
-        (extension / "manifest.json").write_text('{"version":"1.7.0"}')
-        with patch("partyline_helper.native_host.config_path", return_value=path), \
-                patch("partyline_helper.native_host.enabled", return_value=True):
-            self.assertEqual(hello(), {"method": "Partyline.hello", "extension_version": "1.7.0",
-                                      "auto_update": True, "helper_connected": False})
-            self.assertEqual(hello(helper=True)["helper_version"], helper_version())
-            (extension / "manifest.json").unlink()
-            self.assertIsNone(hello()["extension_version"])
-
 
 class SupervisorTests(unittest.TestCase):
     def test_success_and_each_failure_restore_the_previous_version(self):
@@ -320,25 +304,10 @@ class UpdateCleanupTests(unittest.TestCase):
             root = Path(directory) / "versions"
             for version in ("1.4.0", "1.5.0", "1.6.0", "1.7.0", "notes"):
                 (root / version).mkdir(parents=True)
-            cleanup.versions([str(root / "1.6.0" / "helper.exe")], "1.7.0", active=lambda: None)
+            cleanup.versions([str(root / "1.6.0" / "helper.exe")], "1.7.0")
             self.assertEqual(sorted(path.name for path in root.iterdir()), ["1.6.0", "1.7.0", "notes"])
             cleanup.versions(["python", "-m", "helper"], "1.8.0")
             self.assertTrue((root / "1.6.0").exists())
-
-    def test_cleanup_protects_a_live_native_host_and_keeps_future_installations(self):
-        from partyline_helper import update_cleanup as cleanup
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory) / "versions"
-            for version in ("1.3.0", "1.4.0", "1.6.0", "1.7.0", "1.8.0"):
-                (root / version).mkdir(parents=True)
-            previous = [str(root / "1.6.0" / "helper.exe")]
-            cleanup.versions(previous, "1.7.0", active=lambda: "unknown")
-            self.assertTrue((root / "1.3.0").exists())
-            cleanup.versions(previous, "1.7.0", active=lambda: "1.4.0")
-            self.assertFalse((root / "1.3.0").exists())
-            self.assertTrue((root / "1.4.0").exists())
-            self.assertTrue((root / "1.8.0").exists())
-
 
 class WindowsShortcutTests(unittest.TestCase):
     def test_rollback_install_repairs_the_start_menu_and_uninstall_icon(self):

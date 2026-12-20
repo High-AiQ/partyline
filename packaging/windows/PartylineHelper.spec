@@ -4,7 +4,6 @@
 # start, including every consent dialog, and trips antivirus heuristics more often).
 import os
 import sys
-from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules
 
@@ -25,10 +24,6 @@ hidden = (collect_submodules("partyline_helper") + collect_submodules("pynput")
 a = Analysis(
     [os.path.join(ROOT, "packaging", "windows", "entry.py")],
     pathex=[ROOT],
-    datas=[(str(path), "partyline_helper/chrome_extension")
-           for path in sorted(Path(ROOT, "partyline_chrome").glob("*.js"))
-           if not path.name.endswith(".test.js")]
-          + [(os.path.join(ROOT, "partyline_chrome", "manifest.json"), "partyline_helper/chrome_extension")],
     hiddenimports=hidden,
     excludes=["pytest"],
 )
@@ -43,9 +38,4 @@ exe = EXE(
     version=VERSION_FILE,
     uac_admin=False,
 )
-# Native messaging needs real binary stdin/stdout, unlike the tray executable.
-host = Analysis([os.path.join(ROOT, "packaging", "windows", "native_entry.py")], pathex=[ROOT])
-host_pyz = PYZ(host.pure)
-host_exe = EXE(host_pyz, host.scripts, exclude_binaries=True, name="PartylineChromeHost",
-               console=True, version=VERSION_FILE, uac_admin=False)
-coll = COLLECT(exe, host_exe, a.binaries, a.datas, host.binaries, host.datas, name="PartylineHelper")
+coll = COLLECT(exe, a.binaries, a.datas, name="PartylineHelper")

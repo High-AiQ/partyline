@@ -40,28 +40,12 @@ codes are single-use and expire after five minutes. Issuance is limited per acco
 claims are limited per client address and globally, with repeated failed codes locked
 for the five-minute window. Limits reset on server restart. A claimed computer receives a
 random device token; Partyline stores only its SHA-256 hash and the owner can revoke
-the device. The helper asks for local consent for every share. Capture is limited to
+the device. The helper asks for local consent for walkthroughs unless started with --yes.
+Capture is limited to
 the selected OS-coordinate region and frames are size-capped. The WebSocket transport
 rejects messages above 4 MiB for all sockets; the server keeps only
-the latest 20 frames per active share in memory. A frame is written to media storage
-only when attached to a message or fetched through `screen_frame`, where normal media
-records provide the audit trail. Revocation or socket loss ends the share and drops
-its buffered frames.
-
-Windows window element access is a separate local, default-off grant, independent
-of pixel sharing. From the helper tray a person selects one visible window by title
-and process name and explicitly allows agents to read it. The helper records grants
-and revocations in its local audit log, and the tray can revoke access. Access ends
-when the window closes or the helper disconnects. UI Automation can expose text and
-values from that window, including content not currently visible; password values
-are excluded. Access pauses while a secure desktop is active and resumes when the
-normal desktop returns. No input or window activation is performed by the reader.
-
-Walkthroughs use the same per-share local consent. While recording, a line-wide
-indicator identifies the person recording. Candidate frames and microphone
-audio stay in memory: only the final message and selected image uploads are
-saved. Ordinary frame attachment and `screen_frame` are unavailable during a
-walkthrough. Cancel discards the take; a disconnected helper stops capture while the
+candidate frames in memory. Only the final walkthrough message and selected images
+are saved. Cancel discards the take. Disconnecting stops capture while the
 owner can still send or discard the frames already received. Abandoned takes
 expire automatically. Per-take limits are configurable with
 `PARTYLINE_WALKTHROUGH_SECONDS` (default 600), `PARTYLINE_WALKTHROUGH_FRAMES`

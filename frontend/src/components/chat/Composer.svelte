@@ -19,7 +19,6 @@
   import ComposerHint from "./ComposerHint.svelte";
   import type { VoiceStatus } from "../../lib/voice";
   import { handsFree } from "../../state/hands-free.svelte.js";
-  import ScreenFramesToggle from "./ScreenFramesToggle.svelte";
   import WalkthroughControl from "./WalkthroughControl.svelte";
   import { walkthrough } from "../../state/walkthrough.svelte.js";
   import { room } from "../../state/room.svelte.js";
@@ -53,10 +52,6 @@
     if (live === wasLive) return;
     wasLive = live;
     settleFocus(row, live, handsFree.value.enabled);
-  });
-  let includeScreen = $state(true);
-  $effect(() => {
-    if (room.screenShare?.share_id) includeScreen = true;
   });
   function queueFiles(files: File[]): void {
     fileIntake = { generation: fileIntake.generation + 1, files };
@@ -118,9 +113,7 @@
   async function send(): Promise<void> {
     if (uploading) return;
     if (!hasLiveProcess && draft.text.trim()) return;
-    const attachScreen =
-      includeScreen && room.screenShare?.status === "active" && !room.screenShare.walkthrough;
-    if (!pendingFiles.files.length && !attachScreen) {
+    if (!pendingFiles.files.length) {
       if (!hasLiveProcess) return;
       const conversation = room.conversation;
       const text = draft.text;
@@ -141,7 +134,6 @@
         body: draft.text.trim(),
         title: pendingFiles.title.trim() || null,
         description: pendingFiles.description.trim() || null,
-        includeScreen: attachScreen,
         replyTo: target?.id,
       });
       if (room.replyTarget === target) room.replyTarget = null;
@@ -256,9 +248,6 @@
       />
     {/if}
     <WalkthroughControl />
-    {#if room.screenShare?.status === "active" && !room.screenShare.walkthrough}
-      <ScreenFramesToggle bind:pressed={includeScreen} />
-    {/if}
     <div class="flex min-w-[10rem] flex-1 items-end gap-2 min-[900px]:gap-3">
       <textarea
         id="input"

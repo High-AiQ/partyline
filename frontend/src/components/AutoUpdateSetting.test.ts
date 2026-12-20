@@ -1,14 +1,14 @@
 import { mount, tick, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
 import AutoUpdateSetting from "./AutoUpdateSetting.svelte";
-import { screenApi } from "../lib/screen-api";
+import { helperApi } from "../lib/helper-api";
 
 afterEach(() => {
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
 it("defaults off, saves the person's choice and restores the confirmed value on failure", async () => {
-  const save = vi.spyOn(screenApi, "autoUpdate").mockResolvedValue({ ok: true });
+  const save = vi.spyOn(helperApi, "autoUpdate").mockResolvedValue({ ok: true });
   const component = mount(AutoUpdateSetting, {
     target: document.body,
     props: { device: { id: "computer", name: "Desk", os: "Windows", online: false, monitors: [] } },

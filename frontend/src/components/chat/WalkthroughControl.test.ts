@@ -1,14 +1,14 @@
 import { mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WalkthroughControl from "./WalkthroughControl.svelte";
-import ScreenControls from "./ScreenControls.svelte";
-import { screenApi } from "../../lib/screen-api";
+import WalkthroughPicker from "./WalkthroughPicker.svelte";
+import { helperApi } from "../../lib/helper-api";
 import { walkthroughApi } from "../../lib/walkthrough-api";
 import type { RecorderSources } from "../../lib/voice-recorder";
 import { FakeAudioContext, fakeAudioContext } from "../../lib/mic-fakes";
 import { layout } from "../../state/layout.svelte.js";
 import { room } from "../../state/room.svelte.js";
-import { screenStatus } from "../../state/screen-status.svelte.js";
+import { pairedDevices } from "../../state/paired-devices.svelte.js";
 import { draft } from "../../state/draft.svelte.js";
 import { voicePresets } from "../../state/voice-presets.svelte.js";
 import { walkthrough } from "../../state/walkthrough.svelte.js";
@@ -28,10 +28,8 @@ function button(text: string): HTMLButtonElement | undefined {
     (item) => item.textContent.includes(text) || item.getAttribute("aria-label")?.startsWith(text),
   );
 }
-async function startWalkthrough(): Promise<void> {
-  button("Screen:")?.click();
-  await tick();
-  button("Share screen + record voice")?.click();
+function startWalkthrough(): void {
+  button("Record a walkthrough")?.click();
 }
 function sources(): RecorderSources {
   const stream = { getTracks: () => [{ stop: vi.fn(), label: "Headset (Jabra)" }] } as unknown as MediaStream;
@@ -64,9 +62,9 @@ function setup(extra: Partial<RecorderSources> = {}) {
   draft.openLine(line.id);
   draft.clear();
   walkthrough.last = { line: "l", device: "d", region };
-  screenStatus.devices = [{ id: "d", name: "Desk", os: "test", online: true, monitors: [] }];
-  vi.spyOn(screenApi, "start").mockResolvedValue({ share_id: "s", status: "waiting" });
-  vi.spyOn(screenApi, "current").mockResolvedValue({ share });
+  pairedDevices.devices = [{ id: "d", name: "Desk", os: "test", online: true, monitors: [] }];
+  vi.spyOn(helperApi, "start").mockResolvedValue({ share_id: "s", status: "waiting" });
+  vi.spyOn(helperApi, "current").mockResolvedValue({ share });
   vi.spyOn(walkthroughApi, "arm").mockResolvedValue({ ok: true });
   vi.spyOn(walkthroughApi, "stop").mockResolvedValue({ ok: true });
   vi.spyOn(walkthroughApi, "cancel").mockResolvedValue({ ok: true });
@@ -87,7 +85,7 @@ afterEach(() => {
   layout.narrow = false;
   voicePresets.reset();
   vi.restoreAllMocks();
-  screenStatus.devices = [];
+  pairedDevices.devices = [];
   room.leave({ clearRoute: false });
   sendFailures.discard("l");
   sendFailures.discard("b");
@@ -101,18 +99,18 @@ describe("walkthrough control on a phone", () => {
     layout.narrow = true;
     const component = setup();
     await settle();
-    expect(button("Screen:")).toBeUndefined();
+    expect(button("Record a walkthrough")).toBeUndefined();
     expect(document.querySelector('[aria-label="Walkthrough"]')).toBeNull();
     layout.narrow = false;
     await settle();
-    expect(button("Screen:")).toBeDefined();
+    expect(button("Record a walkthrough")).toBeDefined();
     await unmount(component);
   });
 
   it("keeps the controls of a take already under way so it can be cancelled", async () => {
     const component = setup();
     await settle();
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
     layout.narrow = true;
     await settle();
@@ -129,8 +127,8 @@ describe("walkthrough control", () => {
     const finish = vi.spyOn(walkthroughApi, "finish").mockResolvedValue({ message: { id: 3 } });
     const component = setup();
     walkthrough.last = null;
-    vi.mocked(screenApi.current).mockResolvedValue({ share: null });
-    screenStatus.devices = [
+    vi.mocked(helperApi.current).mockResolvedValue({ share: null });
+    pairedDevices.devices = [
       {
         id: "d",
         name: "Desk",
@@ -139,26 +137,25 @@ describe("walkthrough control", () => {
         monitors: [{ id: 1, ...region, scale: 1, primary: true }],
       },
     ];
-    vi.spyOn(screenApi, "preview").mockResolvedValue({
-      out_width: 100,
-      out_height: 100,
-      mime: "image/png",
-      data: "preview",
-    });
-    const picker = mount(ScreenControls, { target: document.body });
+    const picker = mount(WalkthroughPicker, { target: document.body });
     await settle();
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
     expect(walkthrough.selecting).toBe(true);
-    expect(screenApi.start).not.toHaveBeenCalled();
+    expect(helperApi.start).not.toHaveBeenCalled();
     button("Desk (online)")?.click();
     await settle();
     button("1 (100 × 100)")?.click();
     await settle();
-    vi.mocked(screenApi.current).mockResolvedValue({ share });
-    button("Share screen")?.click();
+    vi.mocked(helperApi.current).mockResolvedValue({ share });
+    const width = document.querySelectorAll<HTMLInputElement>('input[type="number"]')[2];
+    if (!width) throw new Error("Missing recording width");
+    width.value = "80";
+    width.dispatchEvent(new Event("input", { bubbles: true }));
     await settle();
-    expect(screenApi.start).toHaveBeenCalledExactlyOnceWith("l", "d", region, true);
+    button("Record area")?.click();
+    await settle();
+    expect(helperApi.start).toHaveBeenCalledExactlyOnceWith("l", "d", { ...region, width: 80 });
     expect(walkthroughApi.arm).toHaveBeenCalledExactlyOnceWith("l", "s");
     button("Stop and send")?.click();
     await settle();
@@ -181,7 +178,7 @@ describe("walkthrough control", () => {
       FakeAudioContext.made = [];
       const component = setup({ createAudioContext: fakeAudioContext });
       await settle();
-      await startWalkthrough();
+      startWalkthrough();
       await settle();
       const context = FakeAudioContext.last();
       context.analyser.amplitude = 0.05;
@@ -204,20 +201,18 @@ describe("walkthrough control", () => {
     }
   });
 
-  it("allows a walkthrough after an ordinary share is declined", async () => {
+  it("allows a walkthrough after an earlier request is declined", async () => {
     const component = setup();
     await settle();
     room.screenShare = { ...share, share_id: "previous", status: "waiting" };
     await tick();
-    button("Screen:")?.click();
-    await tick();
-    expect(button("Share screen + record voice")?.getAttribute("aria-disabled")).toBe("true");
+    expect(button("Record a walkthrough")?.getAttribute("aria-disabled")).toBe("true");
     room.screenShare = { ...share, share_id: "previous", status: "declined" };
     await tick();
-    expect(button("Share screen + record voice")?.getAttribute("aria-disabled")).toBe("false");
-    button("Share screen + record voice")?.click();
+    expect(button("Record a walkthrough")?.getAttribute("aria-disabled")).toBe("false");
+    button("Record a walkthrough")?.click();
     await settle();
-    expect(screenApi.start).toHaveBeenCalledWith("l", "d", region, true);
+    expect(helperApi.start).toHaveBeenCalledWith("l", "d", region);
     expect(button("Stop and send")).toBeDefined();
     await unmount(component);
   });
@@ -226,10 +221,10 @@ describe("walkthrough control", () => {
     const finish = vi.spyOn(walkthroughApi, "finish").mockResolvedValue({ message: { id: 1 } });
     const component = setup();
     await settle();
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
     expect(button("Stop and send")).toBeDefined();
-    expect(screenApi.start).toHaveBeenCalledWith("l", "d", region, true);
+    expect(helperApi.start).toHaveBeenCalledWith("l", "d", region);
     expect(walkthroughApi.arm).toHaveBeenCalledOnce();
     draft.text = "notes";
     button("Stop and send")?.click();
@@ -260,7 +255,7 @@ describe("walkthrough control", () => {
       ],
     });
     await settle();
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
     button("Stop and send")?.click();
     await settle();
@@ -284,7 +279,7 @@ describe("walkthrough control", () => {
     const component = setup();
     await settle();
     draft.text = "existing";
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
     draft.text = "private notes";
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -300,7 +295,7 @@ describe("walkthrough control", () => {
     const component = setup();
     vi.mocked(walkthroughApi.transcribe).mockRejectedValue(new Error("recognizer failed"));
     await settle();
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
     button("Stop and send")?.click();
     await settle();
@@ -318,9 +313,9 @@ describe("walkthrough control", () => {
 
   it("releases a take when the helper disconnects before recording starts", async () => {
     const component = setup();
-    vi.mocked(screenApi.current).mockResolvedValue({ share: null });
+    vi.mocked(helperApi.current).mockResolvedValue({ share: null });
     await settle();
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
     expect(walkthroughApi.cancel).toHaveBeenCalledWith("l", "s");
     expect(document.body.textContent).toContain("Screen sharing ended before recording began.");
@@ -339,20 +334,20 @@ describe("a take in flight belongs to its own line", () => {
       }),
     );
     await settle();
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
     button("Stop and send")?.click();
     await settle();
     expect(walkthroughApi.transcribe).toHaveBeenCalledOnce();
     walkthrough.last = { line: "b", device: "d", region };
-    vi.mocked(screenApi.start).mockResolvedValue({ share_id: "s2", status: "waiting" });
-    vi.mocked(screenApi.current).mockResolvedValue({ share: { ...share, share_id: "s2" } });
+    vi.mocked(helperApi.start).mockResolvedValue({ share_id: "s2", status: "waiting" });
+    vi.mocked(helperApi.current).mockResolvedValue({ share: { ...share, share_id: "s2" } });
     room.conversation = other;
     room.screenShare = null;
     await settle();
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
-    expect(screenApi.start).toHaveBeenLastCalledWith("b", "d", region, true);
+    expect(helperApi.start).toHaveBeenLastCalledWith("b", "d", region);
     return resolve;
   }
 
@@ -406,7 +401,7 @@ describe("a take in flight belongs to its own line", () => {
       }),
     );
     await settle();
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
     button("Stop and send")?.click();
     await settle();
@@ -430,7 +425,7 @@ describe("a take in flight belongs to its own line", () => {
     );
     const component = setup();
     await settle();
-    await startWalkthrough();
+    startWalkthrough();
     await settle();
     button("Stop and send")?.click();
     await settle();

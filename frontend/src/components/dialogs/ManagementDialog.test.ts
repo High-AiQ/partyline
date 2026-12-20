@@ -6,11 +6,9 @@ import { orchestratorApi } from "../../lib/orchestrator-api";
 import { hierarchyApi } from "../../lib/hierarchy-api";
 import { ConversationDetailSchema } from "../../lib/contracts";
 import { room } from "../../state/room.svelte";
-import * as usage from "../../lib/computer-usage-api";
 
 beforeEach(() => {
   vi.spyOn(api, "presets").mockResolvedValue([]);
-  vi.spyOn(usage, "computerUsage").mockReturnValue(new Promise<usage.ComputerUseSummary>(() => undefined));
 });
 
 function detailWith(parentId: string | null) {
@@ -26,26 +24,6 @@ function detailWith(parentId: string | null) {
     attachments: [],
   });
 }
-
-describe("management dialog metrics", () => {
-  it("offers only the compact computer-use section", async () => {
-    vi.spyOn(api, "conversation").mockResolvedValue(detailWith("parent"));
-    vi.spyOn(hierarchyApi, "lead").mockResolvedValue({ attachment_id: null });
-    const dialog = mount(ManagementDialog, {
-      target: document.body,
-      props: { conversation: detailWith("parent").conversation, close: vi.fn() },
-    });
-    try {
-      await vi.waitFor(() => {
-        expect(document.querySelector("[data-computer-usage]")).not.toBeNull();
-      });
-      expect(document.querySelector('[aria-label="Model usage"]')).toBeNull();
-      expect(document.querySelector('[aria-label="Usage"]')).toBeNull();
-    } finally {
-      await unmount(dialog);
-    }
-  });
-});
 
 describe("management dialog captain control", () => {
   it("shows the saved captain mode on mount and after reopening", async () => {

@@ -1,7 +1,6 @@
 <script lang="ts">
   import Modal from "../Modal.svelte";
   import CaptainStyleSection from "./CaptainStyleSection.svelte";
-  import ComputerUseSection from "./ComputerUseSection.svelte";
   import BridgeSection from "./BridgeSection.svelte";
   import { ApiError, api } from "../../lib/api";
   import { hierarchyApi } from "../../lib/hierarchy-api";
@@ -193,6 +192,5 @@
   {/if}
   {#if ready}
     <BridgeSection {conversation} />
-    <ComputerUseSection convId={conversation.id} />
   {/if}
 </Modal>

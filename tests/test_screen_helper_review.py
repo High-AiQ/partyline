@@ -2,21 +2,18 @@
 import asyncio
 import contextlib
 import io
-import json
 import os
 import ssl
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.error import URLError
 
-from PIL import Image
 
 from partyline_helper import cli, config, desktop, terminal
 from partyline_helper.client import Session
 from partyline_helper.transport import CertificateError, certificate_failure
 from tests.screen_helper_fakes import (
     FakeDesktop, FakeSocket, FakeTerminal, ManualTime, REGION, checkpoint, request, serve,
-    fake_capture_factory,
 )
 
 
@@ -55,7 +52,7 @@ class CertificateReviewTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(cli, "load_config", return_value={}), \
                 patch("partyline_helper.terminal.Terminal"), \
                 patch("partyline_helper.links.claim_run", return_value=True), \
-                patch("partyline_helper.consent_dialog.notify"), \
+                patch("partyline_helper.prompts.notify"), \
                 patch("partyline_helper.client.serve",
                       new=AsyncMock(side_effect=CertificateError(message))), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
@@ -71,154 +68,6 @@ class CertificateReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("certificate has expired", certificate_failure(error, "screen.example"))
         error.__cause__ = error
         self.assertIsNone(certificate_failure(error, "screen.example"))
-
-
-class CaptureReviewTests(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.desktop = FakeDesktop()
-        self.socket = FakeSocket()
-        self.clock, self.term = ManualTime(), FakeTerminal()
-        self.session = Session(self.socket, self.desktop, self.term, "desktop",
-                               clock=self.clock, sleep=self.clock.sleep,
-                               capture_factory=fake_capture_factory(self.desktop))
-
-    async def asyncTearDown(self):
-        await self.session.stop(notify=False)
-
-    async def test_preview_size_and_rate_are_bounded_per_monitor_across_reconnects(self):
-        self.desktop.image = Image.new("RGB", (2000, 1000), "white")
-        monitors = [dict(id=1, **REGION), dict(id=2, **REGION)]
-        self.desktop.monitors = lambda: monitors
-        preview = dict(type="get_preview", request_id="first", monitor_id=1, long_edge=1280)
-        await self.session.dispatch(preview)
-        self.assertEqual(self.socket.sent[0]["out_width"], 480)
-        self.assertEqual(self.socket.sent[0]["out_height"], 240)
-        await self.session.dispatch(dict(preview, request_id="blocked"))
-        self.assertEqual(len(self.desktop.grabs), 1)
-        self.assertEqual(self.socket.sent[-1]["type"], "error")
-        self.assertEqual(self.socket.sent[-1]["request_id"], "blocked")
-        await self.session.dispatch(dict(preview, monitor_id=2))
-        self.assertEqual(len(self.desktop.grabs), 2)
-        reconnected = Session(self.socket, self.desktop, FakeTerminal(), "desktop",
-                              preview_times=self.session.preview_times,
-                              clock=self.clock, sleep=self.clock.sleep)
-        await reconnected.dispatch(preview)
-        self.assertEqual(len(self.desktop.grabs), 2)
-        self.clock.advance(3)
-        await reconnected.dispatch(preview)
-        self.assertEqual(len(self.desktop.grabs), 3)
-        self.assertEqual(self.socket.sent[-2]["type"], "preview")
-
-    async def test_unknown_monitor_is_answered_with_the_request_id(self):
-        await self.session.dispatch(dict(type="get_preview", request_id="gone", monitor_id=99))
-        self.assertEqual(self.socket.sent, [dict(type="error", request_id="gone",
-                                                 message="monitor 99 is not connected to this computer")])
-        self.assertEqual(self.desktop.grabs, [])
-
-    async def test_failed_grab_or_encode_is_answered_and_does_not_lock_out_the_retry(self):
-        preview = dict(type="get_preview", request_id="p", monitor_id=1, long_edge=80)
-        for failure in (RuntimeError("capture did not start"), LookupError(), MemoryError("4K")):
-            with self.subTest(failure=repr(failure)):
-                self.socket.sent.clear()
-                with patch.object(self.desktop, "grab", side_effect=failure):
-                    await self.session.dispatch(preview)
-                reply = self.socket.sent[-1]
-                self.assertEqual((reply["type"], reply["request_id"]), ("error", "p"))
-                self.assertIn("could not capture monitor 1", reply["message"])
-                self.assertNotIn(1, self.session.preview_times)
-        await self.session.dispatch(preview)  # same clock: only the cleared rate limit lets this through
-        self.assertEqual(self.socket.sent[-2]["type"], "preview")
-        with patch("partyline_helper.preview.encode", side_effect=ValueError("too big")):
-            self.clock.advance(3)
-            await self.session.dispatch(dict(preview, request_id="e"))
-        self.assertEqual(self.socket.sent[-1]["request_id"], "e")
-        self.assertIn("too big", self.socket.sent[-1]["message"])
-
-    async def test_a_capture_that_never_returns_is_reported_and_later_requests_still_work(self):
-        import threading
-        gate = threading.Event()
-        self.addCleanup(gate.set)
-        preview = dict(type="get_preview", request_id="stuck", monitor_id=1, long_edge=80)
-        def stuck(_monitor):
-            gate.wait()
-            return self.desktop.image
-
-        with patch.object(self.desktop, "grab", side_effect=stuck), \
-                patch("partyline_helper.preview.GRAB_SECONDS", 0):
-            await self.session.dispatch(preview)
-            self.assertEqual(self.socket.sent[-1]["request_id"], "stuck")
-            self.assertIn("did not finish", self.socket.sent[-1]["message"])
-            await self.session.dispatch(dict(preview, request_id="second"))
-            self.assertEqual(self.socket.sent[-1]["request_id"], "second")
-            self.assertIn("has not finished", self.socket.sent[-1]["message"])
-            await self.session.dispatch(dict(type="ping"))  # the message loop is not stuck behind it
-            self.assertEqual(self.socket.sent[-1]["type"], "pong")
-            self.session.share, self.session.accepted, self.session.started = request(long_edge=80), True, 0
-            self.session.last_capture_image = Image.new("RGB", (200, 100), "white")
-            await self.session.dispatch(dict(type="snap", share_id="share", request_id="snap"))
-            self.assertEqual(self.socket.sent[-2]["type"], "frame")  # snaps use the share's own capture
-        gate.set()
-        await self.session.grab_task
-        await self.session.dispatch(dict(preview, request_id="third"))
-        self.assertEqual(self.socket.sent[-2]["type"], "preview")
-        self.assertEqual(self.socket.sent[-2]["request_id"], "third")
-
-    async def test_a_closed_socket_is_not_answered_twice(self):
-        from websockets.exceptions import ConnectionClosed
-        with patch.object(self.session, "send", side_effect=ConnectionClosed(None, None)):
-            with self.assertRaises(ConnectionClosed):
-                await self.session.dispatch(dict(type="get_preview", request_id="p", monitor_id=1))
-
-    async def test_snap_refusal_precedes_capture_and_serializes_concurrent_requests(self):
-        req = request()
-        req["max_fps"] = 1
-        await self.session.dispatch(req)
-        await self.socket.next("frame")
-        await self.term.waiting.get()
-        async with self.session.frame_lock:
-            pass
-        first_grabs = len(self.desktop.grabs)
-        first_time = self.session.last_frame_at
-        await self.session.dispatch(dict(type="snap", share_id="share", request_id="too-soon"))
-        self.assertEqual(len(self.desktop.grabs), first_grabs)
-        self.assertEqual(self.socket.sent[-1]["type"], "error")
-        self.assertEqual(self.socket.sent[-1]["request_id"], "too-soon")
-        self.assertEqual(self.session.last_frame_at, first_time)
-        self.clock.advance(1)
-        await asyncio.gather(*(self.session.dispatch(dict(type="snap", share_id="share", request_id=str(i)))
-                               for i in range(5)))
-        frames = [m for m in self.socket.sent if isinstance(m, dict) and m["type"] == "frame"]
-        self.assertEqual(len(frames), 2)
-        self.assertEqual(frames[-1]["request_id"], "0")
-        self.assertEqual(frames[-1]["ts_ms"], 1000)
-        self.assertEqual(len(self.desktop.grabs), first_grabs)
-
-    async def test_snap_during_acceptance_has_initialized_timestamp_and_does_not_capture(self):
-        paused, resume = asyncio.Event(), asyncio.Event()
-        class Socket(FakeSocket):
-            async def send(self, value):
-                if isinstance(value, str) and json.loads(value)["type"] == "share_accepted":
-                    paused.set()
-                    await resume.wait()
-                await super().send(value)
-        socket = Socket()
-        term = FakeTerminal()
-        session = Session(socket, self.desktop, term, "desktop",
-                          clock=self.clock, sleep=self.clock.sleep)
-        await session.dispatch(request())
-        try:
-            await paused.wait()
-            self.assertLessEqual(session.started, self.clock())
-            await session.dispatch(dict(type="snap", share_id="share", request_id="early"))
-            self.assertFalse(self.desktop.grabs)
-            self.assertFalse(session.accepted)
-            resume.set()
-            await socket.next("frame")
-            await term.waiting.get()
-            self.assertEqual(socket.sent[0]["type"], "share_accepted")
-            self.assertGreaterEqual(socket.sent[1]["ts_ms"], 0)
-        finally:
-            await session.stop(notify=False)
 
 
 class ConsentReviewTests(unittest.IsolatedAsyncioTestCase):
@@ -315,7 +164,7 @@ class PlatformReviewTests(unittest.TestCase):
     def test_missing_extra_is_actionable(self):
         with patch.object(desktop, "Desktop", side_effect=ModuleNotFoundError("pynput")), \
                 patch("partyline_helper.links.claim_run", return_value=True), \
-                patch("partyline_helper.consent_dialog.notify"), \
+                patch("partyline_helper.prompts.notify"), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             with self.assertRaises(SystemExit):
                 cli.main(["run"])

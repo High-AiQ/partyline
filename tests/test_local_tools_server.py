@@ -25,7 +25,7 @@ from partyline_helper.client import Session
 from partyline_helper.tools_audit import ToolAudit
 from tests.screen_helper_fakes import FakeDesktop, FakeInputs, FakeTerminal
 from tests.test_local_tools_helper import FakeAddon
-from tests.test_screen_control_server import Pipe, SmallStepTime, until
+from tests.helper_socket import Pipe, SmallStepTime, until
 
 REQUEST = "/api/conversations/line/local-tools/request"
 CALL = "/api/conversations/line/local-tools/call"

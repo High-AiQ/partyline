@@ -52,7 +52,7 @@ def launch(installer, version, popen=subprocess.Popen, command=None, readiness=C
     plan = root / "install-plan.json"
     save_config({"installer": str(installer), "previous": command, "pid": os.getpid(),
                  "event": name, "version": version}, plan)
-    # Versioned installer folders keep this supervisor and the old native host's files intact.
+    # Versioned installer folders keep this supervisor and rollback files intact.
     ready = readiness(name + "-ready")
     try:
         child = popen([*command, "update-install", str(plan)], creationflags=0x08000000,

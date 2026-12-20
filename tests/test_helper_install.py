@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import warnings
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -263,8 +264,65 @@ class InstallTests(TempHome):
         self.assertEqual(snapshot, registry.values)
         out = installer.uninstall()
         self.assertEqual(registry.values, {})
-        self.assertEqual(len(out), 4)
+        self.assertEqual(len(out), 2)
         installer.uninstall()
+
+    def test_upgrade_and_uninstall_retire_only_the_old_browser_integration(self):
+        registry = FakeRegistry()
+        installer = self.installer("Windows", registry=registry)
+        key = r"Software\Google\Chrome\NativeMessagingHosts\io.partyline.chrome"
+        registry.set(r"Software\Google\Chrome\NativeMessagingHosts\other", "", "other")
+        config.save_config({"device_id": "paired", "auto_update": True})
+        root = config.config_path().parent
+        rollback = self.home / "versions" / "1.0.0" / "PartylineChromeHost.exe"
+        rollback.parent.mkdir(parents=True)
+        rollback.write_text("previous installation")
+        for operation in (partial(installer.install, LAUNCH), installer.uninstall):
+            manifest = root / "chrome-native-host.json"
+            manifest.write_text(json.dumps({"path": str(rollback)}))
+            registry.set(key, "", str(manifest))
+            extension = root / "chrome-extension"
+            extension.mkdir()
+            (extension / "manifest.json").write_text("{}")
+            (extension / "worker.js").touch()
+            (root / "chrome-native.lock").touch()
+            operation()
+            operation()
+            self.assertNotIn((key, ""), registry.values)
+            self.assertIn("other", registry.values.values())
+            self.assertFalse(manifest.exists())
+            self.assertFalse(extension.exists())
+            self.assertFalse((root / "chrome-native.lock").exists())
+            self.assertTrue(rollback.is_file())
+            self.assertEqual(json.loads(config.config_path().read_text()),
+                             {"device_id": "paired", "auto_update": True})
+
+    def test_retire_browser_manifests_from_the_platform_specific_locations(self):
+        for system, path in (("Linux", ".config/google-chrome"),
+                             ("Darwin", "Library/Application Support/Google/Chrome")):
+            with self.subTest(system=system):
+                installer = self.installer(system, run=FakeRun())
+                manifest = installer.home / path / "NativeMessagingHosts/io.partyline.chrome.json"
+                manifest.parent.mkdir(parents=True)
+                for operation in (partial(installer.install, LAUNCH), installer.uninstall):
+                    manifest.write_text("{}")
+                    operation()
+                    self.assertFalse(manifest.exists())
+
+    def test_retiring_a_linked_extension_does_not_remove_its_target(self):
+        root = config.config_path().parent
+        root.mkdir(parents=True)
+        target = self.home / "other"
+        target.mkdir()
+        (target / "data").touch()
+        extension = root / "chrome-extension"
+        try:
+            extension.symlink_to(target, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f"directory symlinks unavailable: {exc}")
+        self.installer("Linux", run=FakeRun()).uninstall()
+        self.assertFalse(extension.is_symlink())
+        self.assertTrue((target / "data").exists())
 
     def test_macos_install_writes_a_launch_agent_and_says_no_url_handler(self):
         run = FakeRun()

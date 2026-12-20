@@ -140,20 +140,11 @@ Object-shaped values that cross a function, component, store, REST, or wire
 boundary need a named interface, type, or schema. Local object literals are
 normal implementation code; anonymous object *contracts* are what is banned.
 
-## Screen sharing
+## Walkthroughs
 
-Pair the native screen helper from a line's Computers panel. The helper reports
-monitors in OS virtual-desktop coordinates; the browser uses its monitor preview
-to select a crop and asks the helper to start. The helper requests local consent
-before capture. Frames arrive as bounded still images at about one frame per
-second and stay in server memory until attached to a message or requested by
-`screen_frame`. The line composer can attach up to three recent distinct frames.
-
-The composer’s **Screen** menu puts **Share screen + record voice** first, with a
-**Frames + transcript on stop** explanation and a **Show me** tooltip alias. **Share screen only**
-is explicitly a **Live view · no voice**. Recording is available when a paired
-computer is online and uses the same computer, monitor, crop, and local consent flow; a subsequent
-take reuses the last selected region on that line while its computer is online.
+Pair a helper in **Settings → Computers**. On a wide screen, choose **Record a walkthrough**
+in the composer and select a computer, monitor and recording area. The helper asks for local consent.
+A subsequent take reuses the last selection on the same line while the computer is online.
 After consent, the browser opens the microphone and the line shows a recording
 indicator. Stop transcribes the take and sends one message with timestamped
 speech and selected frames. Notes typed in the composer accompany it; the
@@ -162,21 +153,9 @@ ends the share and discards the take. A disconnected helper ends capture and
 the frames already received can still be sent. A failed recognizer leaves a
 note in the message alongside those frames.
 
-On a narrow screen (`layout.narrow`, the same breakpoint as the drawers) the **Screen** menu is not offered: a phone cannot run the helper or
-share its own screen. A share another device started still shows as status with its **Stop**,
-and a walkthrough already under way keeps its Cancel. While an agent holds control
-(`share.control.status === "active"`) `ControlBadge` draws a pink pulsing dot and a monitor
-icon, with a "Controlling <computer> (N actions)" tooltip, beside the share status and on the
-holder's process card and mention row. `lib/screen-control.ts` decides when it shows: pending
-or revoked control, another agent's grant, or no share at all draws nothing, and a line-wide
-grant (no named holder) badges the share status only. The pulse stops under
-`prefers-reduced-motion`; the colour is the `--color-pink` token, tuned for both themes.
+On narrow screens an ongoing walkthrough can still be cancelled.
 
-The management dialog's only metrics panel is `ComputerUseSection`: one compact response/token/action/read
-summary with a disclosure for image, model-token and timing details. It offers last hour, today and since-line-started
-periods plus include-sublines, and disappears when the selected scope has no computer use. The older per-tool and
-per-response browser tables were removed to keep management uncluttered; their collection and REST read APIs remain
-for agents. `lib/computer-usage-api.ts` owns the Zod response contract and local-day period calculation.
+## Line management and settings
 
 Orchestrator controls live in `CaptainStyleSection` (root-line management only): people set
 captain editing mode, default review and verification policy, minimum floors, and whether new
@@ -231,7 +210,7 @@ search or a tab switch never discards an unsaved draft. A hidden tab must stop a
 `components/settings/section-shown.ts` tells a tab whether it is on screen, and a hidden Voice tab
 closes its test panels, which cancels a test take. The Voice tab refetches its listing on
 `voicePresets.revision` (a live event, a reconnect, or recovery after a failed load), retries its
-own failed listing with backoff, and retries at once when shown again. A tab that grows — Computers, when screen pairing lands — replaces only its own
+own failed listing with backoff, and retries at once when shown again. A tab that grows replaces only its own
 component in `components/settings/sections/`. Settings shows only settings that exist and do
 something on this server.
 

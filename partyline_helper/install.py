@@ -1,11 +1,13 @@
 """One-time `partyline-helper install` / `uninstall`: URL handler and start-at-login for this user."""
+import contextlib
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from . import install_windows, native_install
+from . import install_windows
 from .instance import lock_dir
 from .launch import record_path, resolve_launch, save_record
 
@@ -53,13 +55,33 @@ class Installer:
     def mac_plist(self):
         return self.home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
+    def _remove_legacy_browser(self, registry):
+        """Retire the old per-user registration without touching versioned rollback binaries."""
+        root = lock_dir()
+        if self.system == "Windows":
+            registry.delete_tree(r"Software\Google\Chrome\NativeMessagingHosts\io.partyline.chrome")
+            manifest = root / "chrome-native-host.json"
+        else:
+            profile = ("Library/Application Support/Google/Chrome" if self.system == "Darwin"
+                       else ".config/google-chrome")
+            manifest = self.home / profile / "NativeMessagingHosts/io.partyline.chrome.json"
+        manifest.unlink(missing_ok=True)
+        extension = root / "chrome-extension"
+        if extension.is_symlink():
+            extension.unlink()
+        elif extension.is_dir():
+            shutil.rmtree(extension)
+        # A browser that is still open can hold the old lock on Windows.
+        with contextlib.suppress(PermissionError):
+            (root / "chrome-native.lock").unlink(missing_ok=True)
+
     def install(self, launch):
         registry = self.registry or (install_windows.Registry() if self.system == "Windows" else None)
-        native = native_install.install(self.system, self.home, launch, registry)
+        self._remove_legacy_browser(registry)
         if self.system == "Windows":
-            return install_windows.install(registry, launch, self.log) + native
+            return install_windows.install(registry, launch, self.log)
         if self.system == "Darwin":
-            return self._install_mac(launch) + native
+            return self._install_mac(launch)
         handler, autostart = self.linux_paths()
         for path, args, extra in (
                 (handler, launch + ["open", "--", "%u"],
@@ -75,7 +97,7 @@ class Installer:
         else:
             lines.append(f"ran: xdg-mime default {DESKTOP_NAME} {MIME}")
         self._tool("update-desktop-database", str(handler.parent))  # best effort cache refresh
-        return lines + native
+        return lines
 
     def _install_mac(self, launch):
         plist = self.mac_plist()
@@ -94,9 +116,9 @@ class Installer:
 
     def uninstall(self):
         registry = self.registry or (install_windows.Registry() if self.system == "Windows" else None)
-        native = native_install.uninstall(self.system, self.home, registry)
+        self._remove_legacy_browser(registry)
         if self.system == "Windows":
-            return install_windows.uninstall(registry) + native
+            return install_windows.uninstall(registry)
         paths = [self.mac_plist()] if self.system == "Darwin" else list(self.linux_paths())
         if self.system == "Darwin":
             self._tool("launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}")
@@ -107,7 +129,7 @@ class Installer:
             lines.append(f"{'removed' if existed else 'not present'}: {path}")
         if self.system == "Linux":
             self._tool("update-desktop-database", str(paths[0].parent))
-        return lines + native
+        return lines
 
 
 def install_command(installer=None, **kwargs):

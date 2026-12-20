@@ -13,7 +13,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from partyline_helper import consent_dialog, dialog_proc
+from partyline_helper import prompts, dialog_proc
 from partyline_helper.terminal import Terminal
 from tests.screen_helper_fakes import ManualTime, checkpoint, request
 
@@ -51,7 +51,7 @@ class DialogTests(unittest.IsolatedAsyncioTestCase):
         return start
 
     async def run_confirm(self, backend, timeout=60):
-        task = asyncio.create_task(consent_dialog.confirm("T", "M", timeout, backend, self.clock.sleep))
+        task = asyncio.create_task(prompts.confirm("T", "M", timeout, backend, self.clock.sleep))
         self.assertEqual(await self.clock.sleep_calls.get(), 1)  # input guard
         self.clock.advance(1)
         return task
@@ -63,7 +63,7 @@ class DialogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(FakeHandle.live[0].closed, 1)
 
     async def test_nothing_is_shown_during_the_input_guard(self):
-        task = asyncio.create_task(consent_dialog.confirm("T", "M", 60, self.backend(True), self.clock.sleep))
+        task = asyncio.create_task(prompts.confirm("T", "M", 60, self.backend(True), self.clock.sleep))
         await self.clock.sleep_calls.get()
         await checkpoint()
         self.assertEqual(self.calls, [])
@@ -95,8 +95,8 @@ class DialogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([h.closed for h in FakeHandle.live], [1, 1])
 
     async def test_missing_backend_declines(self):
-        with patch.object(consent_dialog, "default_backend", return_value=None):
-            self.assertFalse(await consent_dialog.confirm("T", "M"))
+        with patch.object(prompts, "default_backend", return_value=None):
+            self.assertFalse(await prompts.confirm("T", "M"))
 
     async def test_terminal_without_a_tty_uses_the_dialog_with_sanitised_text(self):
         seen = []
@@ -122,7 +122,7 @@ class DialogTests(unittest.IsolatedAsyncioTestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertFalse(await term.consent(request()))
         silent = Terminal(clock=self.clock, sleep=self.clock.sleep, read_stdin=False,
-                          dialog=lambda *a, **k: consent_dialog.confirm(
+                          dialog=lambda *a, **k: prompts.confirm(
                               *a[:2], timeout=k["timeout"], backend=self.backend(), sleep=k["sleep"]))
         pending = asyncio.create_task(silent.consent(request(), timeout=60))
         await self.clock.sleep_calls.get()
@@ -136,33 +136,33 @@ class DialogTests(unittest.IsolatedAsyncioTestCase):
         for stdin, expected in ((None, False), (SimpleNamespace(isatty=lambda: True), True),
                                 (SimpleNamespace(isatty=lambda: False), False)):
             with patch.object(sys, "stdin", stdin):
-                self.assertIs(consent_dialog.interactive(), expected)
-                self.assertIs(consent_dialog.auto_dialog() is None, expected)
+                self.assertIs(prompts.interactive(), expected)
+                self.assertIs(prompts.auto_dialog() is None, expected)
 
         def closed():
             raise ValueError("closed")
         with patch.object(sys, "stdin", SimpleNamespace(isatty=closed)):
-            self.assertFalse(consent_dialog.interactive())
+            self.assertFalse(prompts.interactive())
 
     def test_windows_nul_stdin_is_not_a_terminal(self):
         """A detached process gets NUL as stdin: a character device, so isatty() is True, nobody can type."""
         nul = SimpleNamespace(isatty=lambda: True)
         real_console = SimpleNamespace(isatty=lambda: True)
         console = lambda stream: stream is real_console  # noqa: E731 - fakes GetConsoleMode
-        self.assertFalse(consent_dialog.interactive(nul, windows=True, console=console))
-        self.assertTrue(consent_dialog.interactive(real_console, windows=True, console=console))
-        self.assertFalse(consent_dialog.interactive(SimpleNamespace(isatty=lambda: False), windows=True,
+        self.assertFalse(prompts.interactive(nul, windows=True, console=console))
+        self.assertTrue(prompts.interactive(real_console, windows=True, console=console))
+        self.assertFalse(prompts.interactive(SimpleNamespace(isatty=lambda: False), windows=True,
                                                     console=lambda stream: True))  # a pipe
-        self.assertTrue(consent_dialog.interactive(nul, windows=False, console=lambda stream: False))  # POSIX
+        self.assertTrue(prompts.interactive(nul, windows=False, console=lambda stream: False))  # POSIX
         def broken(stream):
             raise OSError("no handle")
-        self.assertFalse(consent_dialog.interactive(real_console, windows=True, console=broken))
+        self.assertFalse(prompts.interactive(real_console, windows=True, console=broken))
 
     def test_a_background_run_always_uses_the_dialog(self):
-        self.assertIs(consent_dialog.auto_dialog(True, terminal=lambda: True), consent_dialog.confirm)
-        self.assertIs(consent_dialog.auto_dialog(True, terminal=lambda: False), consent_dialog.confirm)
-        self.assertIsNone(consent_dialog.auto_dialog(False, terminal=lambda: True))
-        self.assertIs(consent_dialog.auto_dialog(False, terminal=lambda: False), consent_dialog.confirm)
+        self.assertIs(prompts.auto_dialog(True, terminal=lambda: True), prompts.confirm)
+        self.assertIs(prompts.auto_dialog(True, terminal=lambda: False), prompts.confirm)
+        self.assertIsNone(prompts.auto_dialog(False, terminal=lambda: True))
+        self.assertIs(prompts.auto_dialog(False, terminal=lambda: False), prompts.confirm)
 
 
 class FakePopen:
@@ -191,7 +191,7 @@ class ProcessDialogTests(unittest.TestCase):
         def popen(command, **options):
             made.append(FakePopen(command, **kwargs, **options))
             return made[0]
-        return consent_dialog.ProcessDialog("Title", "Message ' $(x)", 12, popen, kind), made[0]
+        return prompts.ProcessDialog("Title", "Message ' $(x)", 12, popen, kind), made[0]
 
     def test_dialog_request_travels_in_argv_not_stdin_and_names_this_process(self):
         handle, proc = self.start()
@@ -203,10 +203,10 @@ class ProcessDialogTests(unittest.TestCase):
         self.assertTrue(handle.wait())
 
     def test_frozen_exe_runs_its_own_dialog_subcommand(self):
-        self.assertEqual(consent_dialog.dialog_command("req", frozen=True, executable="C:/h/Helper.exe"),
+        self.assertEqual(prompts.dialog_command("req", frozen=True, executable="C:/h/Helper.exe"),
                          ["C:/h/Helper.exe", "dialog", "req"])
         with patch.object(sys, "frozen", True, create=True):
-            self.assertEqual(consent_dialog.dialog_command("req", executable="x")[1], "dialog")
+            self.assertEqual(prompts.dialog_command("req", executable="x")[1], "dialog")
 
     def test_notices_use_the_info_kind(self):
         _, proc = self.start(kind="info")
@@ -229,10 +229,10 @@ class ProcessDialogTests(unittest.TestCase):
         handle.close()
 
     def test_default_backend(self):
-        with patch("partyline_helper.consent_dialog.importlib.util.find_spec", return_value=object()):
-            self.assertIs(consent_dialog.default_backend(), consent_dialog.ProcessDialog)
-        with patch("partyline_helper.consent_dialog.importlib.util.find_spec", return_value=None):
-            self.assertIsNone(consent_dialog.default_backend())
+        with patch("partyline_helper.prompts.importlib.util.find_spec", return_value=object()):
+            self.assertIs(prompts.default_backend(), prompts.ProcessDialog)
+        with patch("partyline_helper.prompts.importlib.util.find_spec", return_value=None):
+            self.assertIsNone(prompts.default_backend())
 
 
 class TkDialogProcessTests(unittest.TestCase):
@@ -319,12 +319,12 @@ class TkDialogProcessTests(unittest.TestCase):
 
     def test_notify_never_raises_and_shows_a_notice_dialog(self):
         shown = []
-        consent_dialog.notify("T", "M", lambda t, m: shown.append((t, m)))
+        prompts.notify("T", "M", lambda t, m: shown.append((t, m)))
         self.assertEqual(shown, [("T", "M")])
 
         def boom(*a):
             raise RuntimeError
-        consent_dialog.notify("T", "M", boom)
+        prompts.notify("T", "M", boom)
         made = []
 
         class Fake:
@@ -333,8 +333,8 @@ class TkDialogProcessTests(unittest.TestCase):
 
             def wait(self):
                 made.append("waited")
-        with patch.object(consent_dialog, "ProcessDialog", Fake):
-            consent_dialog.notify("T", "M")
+        with patch.object(prompts, "ProcessDialog", Fake):
+            prompts.notify("T", "M")
         self.assertEqual(made, [("T", "M", "info"), "waited"])
 
 

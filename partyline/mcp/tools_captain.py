@@ -44,8 +44,8 @@ DOORS = {
                "an object with that operation's arguments; the listed ops are in the captain "
                "tool's description, and guide(topic=<op>) gives one op's schema.",
     "extras": "extras(op, args) runs a specialist tool that is not listed (Blender, render_check, "
-              "upload_3d_model, upload_file, the handover tools, and screen control on clients that "
-              "never re-list): the op is the tool name, args its arguments; guide(topic=<op>) "
+              "upload_3d_model, upload_file and the handover tools). "
+              "The op is the tool name, args its arguments; guide(topic=<op>) "
               "gives its text and schema.",
 }
 

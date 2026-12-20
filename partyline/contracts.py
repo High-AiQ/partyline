@@ -19,7 +19,6 @@ from .resource_contracts import ResourceSnapshotEvent
 from .storage_cleanup_contracts import StorageCleanupStatusEvent
 from .asr_contracts import AsrPresetsChangedEvent
 from .retirement_contracts import RetirementRecovery
-from .screen_workflow_events import WorkflowRunsChanged
 
 RestartPlanMode = Literal["offer", "automatic"]
 RestartPlanScope = Literal["line", "all"]
@@ -286,7 +285,6 @@ Event = (
     | ReattachOfferEvent | ReattachDecisionEvent
     | RestartRequestEvent | WriteSetGrantRequestEvent | MemoryEvent | ReactionEvent | PinsChangedEvent
     | ResourceSnapshotEvent | AsrPresetsChangedEvent | StorageCleanupStatusEvent
-    | WorkflowRunsChanged
 )
 class HookEventRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
