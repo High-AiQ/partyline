@@ -668,6 +668,168 @@ class AttachmentResumeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("cleared", clear_msg["body"].lower())
         self.assertGreaterEqual(self.db.get_attachment("one")["last_seen"], clear_msg["id"])
 
+    async def test_clear_during_rendering_preserves_positional_prompt_and_connection_hint(self):
+        import threading
+        from partyline.adapters.bundled.antigravity.adapter import PartylineAdapter
+        from partyline.global_prose_delivery import push_global_prose
+        from partyline.resume_continuation import drain, resume_with_backlog
+
+        self.db._exec("UPDATE attachments SET status='starting' WHERE id='one'")
+        self.db.set_cli_session("one", "conv-1", None)
+        self.db.set_setting("global_prose", "Old render guidance.")
+        await push_global_prose(self.runtime, None, "Old render guidance.")
+        human = self.db.add_message("line", "greg", "human", "@luna keep working")
+        self.db._exec("UPDATE attachments SET status='exited' WHERE id='one'")
+
+        entered = threading.Event()
+        release = threading.Event()
+        first_call = [True]
+        captured_argv = []
+        receipt = asyncio.Event()
+
+        def make(_kind, att, post, _on_status, on_cli_session=None):
+            status_cb = self.runtime.status_callback(
+                att["id"], att["conv_id"], att["runtime_owner"]
+            )
+            adapter = PartylineAdapter(att, post, status_cb, on_cli_session)
+            orig_format = adapter.format_digest
+
+            def paused_format(messages):
+                if first_call[0]:
+                    first_call[0] = False
+                    entered.set()
+                    release.wait(timeout=2)
+                return orig_format(messages)
+
+            async def stub_start():
+                captured_argv.extend(adapter.build_command())
+                await self.db.set_attachment_status_async(
+                    "one", "running", adapter.att["runtime_owner"]
+                )
+
+            adapter.format_digest = paused_format
+            adapter.start = stub_start
+            adapter.wait_startup_delivery_received = receipt.wait
+            return adapter
+
+        async def resume(ident, pending):
+            args = self.resume_arguments(make)
+            args["adapter_metadata"] = {"fake": {"capabilities": {"resume": True}}}
+            return await resume_adapter(ident, pending, **args)
+
+        task = asyncio.create_task(resume_with_backlog(self.runtime, "one", resume))
+        await asyncio.to_thread(entered.wait, 2)
+        prev = self.db.get_setting("global_prose")
+        upd = self.db.set_setting("global_prose", None)
+        await push_global_prose(self.runtime, prev, upd)
+        release.set()
+
+        resumed = await asyncio.wait_for(task, 2)
+        self.assertTrue(resumed.startup_delivery_staged)
+        self.assertIn("--prompt-interactive", captured_argv)
+        prompt = captured_argv[captured_argv.index("--prompt-interactive") + 1]
+        self.assertIn(human["body"], prompt)
+        self.assertIn(resumed.adapter.att["agent_command"], prompt)
+        self.assertNotIn("Old render guidance.", prompt)
+        self.assertIsNone(resumed.adapter.att["global_prose"])
+
+        # Cancel background settle cleanly after confirming receipt path.
+        resumed.adapter.deliver = AsyncMock(return_value=None)
+        receipt.set()
+        await asyncio.wait_for(drain(), 1)
+        resumed.adapter.deliver.assert_awaited_once()
+        flushed = resumed.adapter.deliver.await_args.args[0]
+        self.assertIn("cleared", flushed[0]["body"].lower())
+
+    async def test_clear_during_antigravity_pre_spawn_log_prep_revalidates_launch_command(self):
+        import threading
+        from partyline.adapters.bundled.antigravity.adapter import PartylineAdapter
+        from partyline.global_prose_delivery import push_global_prose
+        from partyline.resume_continuation import drain, resume_with_backlog
+
+        self.db._exec("UPDATE attachments SET status='starting' WHERE id='one'")
+        self.db.set_cli_session("one", "conv-2", None)
+        self.db.set_setting("global_prose", "Old pre-spawn guidance.")
+        await push_global_prose(self.runtime, None, "Old pre-spawn guidance.")
+        human = self.db.add_message("line", "greg", "human", "@luna ship it")
+        self.db._exec("UPDATE attachments SET status='exited' WHERE id='one'")
+
+        prep_entered = threading.Event()
+        prep_release = threading.Event()
+        spawned_argvs = []
+        receipt = asyncio.Event()
+
+        class FakeProc:
+            pid = 99999
+
+            def poll(self):
+                return None
+
+        def make(_kind, att, post, _on_status, on_cli_session=None):
+            status_cb = self.runtime.status_callback(
+                att["id"], att["conv_id"], att["runtime_owner"]
+            )
+            adapter = PartylineAdapter(att, post, status_cb, on_cli_session)
+
+            def paused_log_mark():
+                prep_entered.set()
+                prep_release.wait(timeout=2)
+                adapter._log_mark = (0, 0)
+
+            adapter._remember_log_mark = paused_log_mark
+            adapter._drain = AsyncMock()
+            adapter._watch_exit = AsyncMock()
+            adapter._run = AsyncMock()
+            adapter.wait_startup_delivery_received = receipt.wait
+            return adapter
+
+        async def resume(ident, pending):
+            args = self.resume_arguments(make)
+            args["adapter_metadata"] = {"fake": {"capabilities": {"resume": True}}}
+            return await resume_adapter(ident, pending, **args)
+
+        import subprocess as _subprocess
+
+        real_popen = _subprocess.Popen
+
+        def fake_popen(argv, **kwargs):
+            if argv and argv[0] == "git":
+                return real_popen(argv, **kwargs)
+            spawned_argvs.append(list(argv))
+            return FakeProc()
+
+        with patch("partyline.fence.features.enabled", return_value=False), \
+             patch("partyline.process_exit.new_scope", return_value=None), \
+             patch("partyline.process_memory.scope_argv", side_effect=lambda argv, *a, **k: argv), \
+             patch("partyline.adapters.base.subprocess.Popen", side_effect=fake_popen):
+            task = asyncio.create_task(resume_with_backlog(self.runtime, "one", resume))
+            await asyncio.to_thread(prep_entered.wait, 2)
+            prev = self.db.get_setting("global_prose")
+            upd = self.db.set_setting("global_prose", None)
+            await push_global_prose(self.runtime, prev, upd)
+            prep_release.set()
+            resumed = await asyncio.wait_for(task, 2)
+
+        if resumed.adapter.master is not None:
+            os.close(resumed.adapter.master)
+            resumed.adapter.master = None
+
+        self.assertEqual(len(spawned_argvs), 1)
+        argv = spawned_argvs[0]
+        self.assertIn("--prompt-interactive", argv)
+        prompt = argv[argv.index("--prompt-interactive") + 1]
+        self.assertIn(human["body"], prompt)
+        self.assertIn(resumed.adapter.att["agent_command"], prompt)
+        self.assertNotIn("Old pre-spawn guidance.", prompt)
+        self.assertTrue(resumed.startup_delivery_staged)
+        self.assertIsNone(resumed.adapter.att["global_prose"])
+
+        resumed.adapter.deliver = AsyncMock(return_value=None)
+        receipt.set()
+        await asyncio.wait_for(drain(), 1)
+        for bg in resumed.adapter._tasks:
+            bg.cancel()
+
     @patch("partyline.attachment_wiring.bind_role_delivery")
     @patch("partyline.attachment_wiring.bind_connection_hint")
     @patch("partyline.attachment_wiring.provision_connection")

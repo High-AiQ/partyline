@@ -100,4 +100,11 @@ def bind_connection_hint(att: dict) -> None:
             return "\n".join(part for part in (text, connection_hint(att)) if part)
         return text
 
+    def reset() -> None:
+        nonlocal pending
+        pending = True
+        if callable(reset_original := getattr(original, "reset_one_shot", None)):
+            reset_original()
+
+    rider.reset_one_shot = reset  # type: ignore[attr-defined]
     att["digest_rider"] = rider

@@ -47,7 +47,39 @@ def bind_resume_global_prose(att: dict, db=None) -> None:
             return "\n".join(part for part in (text, resume_global_prose_hint(att, db)) if part)
         return text
 
+    def reset() -> None:
+        nonlocal pending
+        pending = True
+        if callable(reset_original := getattr(original, "reset_one_shot", None)):
+            reset_original()
+
+    rider.reset_one_shot = reset  # type: ignore[attr-defined]
     att["digest_rider"] = rider
+
+
+def reset_one_shot_riders(att: dict, adapter=None) -> None:
+    """Restore undelivered one-shot resume riders after discarding a staged prompt."""
+    seen: set[int] = set()
+    for target in (getattr(adapter, "att", None), att):
+        if not isinstance(target, dict):
+            continue
+        rider = target.get("digest_rider")
+        if rider is None or id(rider) in seen:
+            continue
+        seen.add(id(rider))
+        if callable(reset := getattr(rider, "reset_one_shot", None)):
+            reset()
+
+
+def _discard_staged_prompt(adapter) -> None:
+    if hasattr(adapter, "_startup_prompt"):
+        adapter._startup_prompt = ""
+    if hasattr(adapter, "_silent_until_wake"):
+        adapter._silent_until_wake = bool(getattr(adapter, "resume", False))
+
+
+def _current_prose(db) -> str | None:
+    return db.get_setting("global_prose") if hasattr(db, "get_setting") else None
 
 
 def revalidate_resume_messages(
@@ -99,30 +131,67 @@ def sync_published_global_prose(runtime, att: dict, adapter) -> None:
 
 async def stage_resume_delivery(
     runtime, att: dict, adapter, startup_messages: list[dict] | None
-) -> tuple[list[dict], bool]:
-    """Stage startup mail and discard stale prompts if ``global_prose`` changed mid-render."""
+) -> tuple[list[dict], bool, dict]:
+    """Stage startup mail, rebuild on mid-render changes, and validate again at launch."""
     att_id, owner = att["id"], att.get("runtime_owner")
-    prose_before = (
-        runtime.db.get_setting("global_prose") if hasattr(runtime.db, "get_setting") else None
-    )
-    gen_before = getattr(runtime, "_global_prose_generation", 0)
-    sync_published_global_prose(runtime, att, adapter)
-    messages = revalidate_resume_messages(runtime, att_id, owner, startup_messages)
-    staged = await asyncio.to_thread(adapter.stage_startup_delivery, messages)
-    prose_after = (
-        runtime.db.get_setting("global_prose") if hasattr(runtime.db, "get_setting") else None
-    )
+    prose_after = _current_prose(runtime.db)
     gen_after = getattr(runtime, "_global_prose_generation", 0)
-    if prose_after != prose_before or gen_after != gen_before:
+    messages: list[dict] = []
+    staged = False
+    for _ in range(3):
+        prose_before = _current_prose(runtime.db)
+        gen_before = getattr(runtime, "_global_prose_generation", 0)
+        sync_published_global_prose(runtime, att, adapter)
+        messages = revalidate_resume_messages(runtime, att_id, owner, startup_messages)
+        staged = bool(await asyncio.to_thread(adapter.stage_startup_delivery, messages))
+        prose_after = _current_prose(runtime.db)
+        gen_after = getattr(runtime, "_global_prose_generation", 0)
+        if prose_after == prose_before and gen_after == gen_before:
+            break
         sync_published_global_prose(runtime, att, adapter)
         messages = revalidate_resume_messages(runtime, att_id, owner, startup_messages)
         if staged:
-            if hasattr(adapter, "_startup_prompt"):
-                adapter._startup_prompt = ""
-            if hasattr(adapter, "_silent_until_wake"):
-                adapter._silent_until_wake = bool(getattr(adapter, "resume", False))
+            _discard_staged_prompt(adapter)
+            reset_one_shot_riders(att, adapter)
             staged = False
-    return messages, staged
+        if not messages:
+            break
+
+    state = {"prose": prose_after, "gen": gen_after, "messages": messages, "staged": staged}
+
+    def revalidate_at_launch() -> None:
+        prose_now = _current_prose(runtime.db)
+        gen_now = getattr(runtime, "_global_prose_generation", 0)
+        if prose_now == state["prose"] and gen_now == state["gen"]:
+            return
+        state["prose"], state["gen"] = prose_now, gen_now
+        sync_published_global_prose(runtime, att, adapter)
+        current_messages = revalidate_resume_messages(runtime, att_id, owner, startup_messages)
+        state["messages"] = current_messages
+        if state["staged"]:
+            _discard_staged_prompt(adapter)
+            reset_one_shot_riders(att, adapter)
+            state["staged"] = (
+                bool(adapter.stage_startup_delivery(current_messages))
+                if current_messages
+                else False
+            )
+
+    try:
+        adapter._revalidate_before_launch = revalidate_at_launch
+    except AttributeError:
+        pass
+    return messages, staged, state
+
+
+def finish_resume_launch(adapter, state: dict) -> tuple[list[dict], bool]:
+    """Clear the pre-launch validator and return the final staged state."""
+    if hasattr(adapter, "_revalidate_before_launch"):
+        try:
+            adapter._revalidate_before_launch = None
+        except AttributeError:
+            pass
+    return state["messages"], state["staged"]
 
 
 async def _deliver_pending_safe(runtime, att_id: str, adapter, *, wait_ready: bool = False) -> None:

@@ -19,7 +19,7 @@ from .captain_handover_completion import ensure_handover_detached
 from .adapter_capabilities import adapter_completion
 from .activation_diagnostics import activation_context, line_name
 from .fence import FenceUnavailable
-from .global_prose_resume import on_resume_published, stage_resume_delivery
+from .global_prose_resume import finish_resume_launch, on_resume_published, stage_resume_delivery
 from .hierarchy import tree_live_name_conflict
 from .reattach import ResumedAttachment
 from .resume_folder import ensure_resume_folder
@@ -258,13 +258,14 @@ async def _resume_adapter_locked(
                 att_id, session, runtime_owner
             ),
         )
-        startup_messages, startup_staged = await stage_resume_delivery(
+        startup_messages, startup_staged, launch_state = await stage_resume_delivery(
             runtime, att, adapter, startup_messages
         )
         if startup_messages:
             runtime._live_uncredited(att_id, runtime_owner)
             runtime._record_unproved(att, adapter, startup_messages)
         await adapter.start()
+        startup_messages, startup_staged = finish_resume_launch(adapter, launch_state)
     except FenceUnavailable as exc:
         await runtime.db.set_attachment_status_async(att_id, "exited", runtime_owner)
         raise HTTPException(409, f"write fence unavailable: {exc}") from exc
