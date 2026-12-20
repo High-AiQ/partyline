@@ -83,6 +83,36 @@ class InstallerScriptTests(unittest.TestCase):
         self.assertIn("Result := HelperStopped;", uninstall)  # ... and the uninstall
         self.assertIn("CloseApplications=no", ISS)
 
+    def test_legacy_host_must_release_shared_files_before_setup_copies_them(self):
+        code = section("Code")
+        probe = code[code.index("function LegacyHostIdle"):code.index("function ReleaseLegacyHost")]
+        self.assertIn(r"{localappdata}\Partyline\chrome-native.lock", probe)
+        self.assertIn("TFileStream.Create(LockPath, $0010)", probe)
+        self.assertIn("Probe.Free;", probe)
+        release = code[code.index("function ReleaseLegacyHost"):code.index("function PrepareToInstall")]
+        self.assertIn("if not LegacyHostIdle then", release)
+        self.assertIn("Exe := HelperExe;", release)
+        self.assertIn("Exec(Exe, 'suspend-chrome', '', SW_HIDE, ewWaitUntilTerminated, Code)", release)
+        self.assertIn("Code <> 0", release)
+        self.assertIn("RegDeleteKeyIncludingSubkeys(HKCU", release)
+        unregister = release.index("RegDeleteKeyIncludingSubkeys")
+        self.assertLess(release.index("'suspend-chrome'"), unregister)
+        self.assertLess(unregister, release.index("Result := LegacyHostIdle"))
+        prepare = code[code.index("function PrepareToInstall"):code.index("function InitializeUninstall")]
+        self.assertNotIn("AUTOUPDATE", release + prepare)
+        self.assertLess(prepare.index("HelperStopped"), prepare.index("if not ReleaseLegacyHost"))
+        self.assertIn("Result := LegacyHostError", prepare)
+        self.assertIn("close Chrome completely", code)
+
+    def test_uninstall_releases_legacy_host_after_confirmation_and_aborts_on_failure(self):
+        code = section("Code")
+        confirmed = code.index("procedure CurUninstallStepChanged")
+        initialize = code[code.index("function InitializeUninstall"):confirmed]
+        self.assertNotIn("ReleaseLegacyHost", initialize)
+        step = code[confirmed:code.index("function ShouldStartHelper")]
+        self.assertLess(step.index("usUninstall"), step.index("if not ReleaseLegacyHost"))
+        self.assertLess(step.index("LegacyHostError"), step.index("Abort;"))
+
     def test_it_has_a_start_menu_entry_and_an_uninstaller(self):
         self.assertIn("{autoprograms}", section("Icons"))
         self.assertIn("UninstallDisplayIcon", ISS)  # the Apps list entry comes from Inno's own uninstaller
