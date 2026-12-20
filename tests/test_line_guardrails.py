@@ -92,18 +92,38 @@ class GuardrailTest(unittest.TestCase):
     # -- depth ---------------------------------------------------------------
 
     def test_a_machine_stops_creating_children_at_the_cap_and_a_person_does_not(self):
-        mid = self.child("root", "mid", self.machine("root-lead"))
-        leaf = self.child(mid["id"], "leaf", self.captain(mid["id"], "sol"))
-        deeper = self.client.post(f"/api/conversations/{leaf['id']}/children",
-                                  json={"name": "too-deep"},
-                                  headers=self.captain(leaf["id"], "luna"))
-        self.assertEqual(deeper.status_code, 403, deeper.text)
-        self.assertEqual(self.child(leaf["id"], "by-a-person")["parent_id"], leaf["id"])
-        caps = self.client.get("/api/capabilities", headers=self.machine(f"{leaf['id']}-lead"))
-        self.assertEqual((caps.json()["depth"], caps.json()["max_depth"]), (2, 2))
-        self.assertNotIn("create_child", caps.json()["actions"])
-        self.assertEqual(goal_rider(self.db, leaf["id"]), "")
-        self.assertEqual(goal_rider(self.db, mid["id"]), "")
+        root = self.machine("root-lead")
+        caps = self.client.get("/api/capabilities", headers=root).json()
+        self.assertEqual((caps["depth"], caps["max_depth"]), (0, 1))
+        self.assertTrue({"create_child", "create_task"} <= set(caps["actions"]))
+        child = self.child("root", "child", root)
+        for depth in (1, 2):
+            with self.subTest(depth=depth):
+                line = child["id"]
+                captain = self.captain(line, f"lead{depth}")
+                caps = self.client.get("/api/capabilities", headers=captain).json()
+                self.assertEqual((caps["depth"], caps["max_depth"]), (depth, 1))
+                self.assertFalse({"create_child", "create_task"}.intersection(caps["actions"]))
+                refused = self.client.post(f"/api/conversations/{line}/children",
+                                           json={"name": "too-deep"}, headers=captain)
+                self.assertEqual(refused.status_code, 403, refused.text)
+                child = self.child(line, f"human-child-{depth}")
+                self.assertEqual(child["parent_id"], line)
+
+    def test_linking_the_parent_during_preparation_rechecks_depth_before_creation(self):
+        from partyline.hierarchy import set_parent
+
+        self.db.create_conversation("above", "Above")
+
+        def link_parent(repository):
+            set_parent(self.db, "root", "above")
+            return None, None
+
+        with patch("partyline.child_create.placement_root", link_parent):
+            response = self.client.post("/api/conversations/root/children",
+                                        json={"name": "too-deep"}, headers=self.machine("root-lead"))
+        self.assertEqual(response.status_code, 403, response.text)
+        self.assertEqual(self.client.get("/api/conversations/root/children").json(), [])
 
     def test_role_traits_refuse_agent_staffing_but_allow_person_attach(self):
         child = self.child('root', 'roles')
@@ -294,12 +314,12 @@ class GuardrailTest(unittest.TestCase):
         self.assertNotIn("create_child", caps["actions"])
         self.assertIn("assign", caps["actions"])
         self.assertEqual(goal_rider(self.db, mid["id"]), "")
-        # A person may still split it, and once the worker is gone so may the captain.
+        # A person may split it. Losing the worker does not lift the depth cap.
         self.assertEqual(self.child(mid["id"], "by-a-person")["parent_id"], mid["id"])
         self.db._exec("UPDATE attachments SET status='exited' WHERE name='gemini-flash'")
         self.assertEqual(goal_rider(self.db, mid["id"]), "")
-        self.assertIn("create_child",
-                      self.client.get("/api/capabilities", headers=sol).json()["actions"])
+        self.assertNotIn("create_child",
+                         self.client.get("/api/capabilities", headers=sol).json()["actions"])
 
     # -- worktrees ---------------------------------------------------------------
 
@@ -385,7 +405,7 @@ class GuardrailTest(unittest.TestCase):
         self.db._exec("UPDATE attachments SET cwd=? WHERE id='root-lead'", (repo,))
         mid = self.child("root", "mid", self.machine("root-lead"))
         self.assertEqual(mid["cwd"], os.path.join(repo, WORKTREES_DIR, "mid"))
-        leaf = self.child(mid["id"], "leaf", self.captain(mid["id"], "sol"))
+        leaf = self.child(mid["id"], "leaf")
         self.assertEqual(leaf["cwd"], os.path.join(repo, WORKTREES_DIR, "leaf"))
         self.assertEqual(_git("rev-parse", "--abbrev-ref", "HEAD", cwd=leaf["cwd"]).stdout.strip(),
                          "line/leaf")
@@ -443,11 +463,11 @@ class GuardrailTest(unittest.TestCase):
         self.assertEqual(child["cwd"], self.directory.name)
 
     def test_a_leaf_captain_may_record_its_own_goal(self):
-        mid = self.child("root", "mid", self.machine("root-lead"))
-        leaf = self.child(mid["id"], "leaf", self.captain(mid["id"], "sol"))
+        leaf = self.child("root", "leaf", self.machine("root-lead"))
         put = self.client.put(f"/api/conversations/{leaf['id']}/goal", json={"goal": "prove it"},
                               headers=self.captain(leaf["id"], "luna"))
         self.assertEqual(put.status_code, 200, put.text)
+        self.assertIn("leaf captain", goal_rider(self.db, leaf["id"]))
         self.assertNotIn("goal", put.json())
         self.assertEqual(put.json()["goal_chars"], len("prove it"))
         self.assertEqual(self.db.get_conversation(leaf["id"])["goal"], "prove it")

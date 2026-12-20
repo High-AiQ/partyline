@@ -1,11 +1,8 @@
 """How deep a line sits in its tree, and what that permits.
 
-Every captain used to receive the same pack — "spin up a sub-line with a
-captain" — so a child captain spun up a grandchild, whose captain would have
-spun up another. Depth is the ancestor count: a root line is depth 0. A
-machine may create children only above ``MAX_CAPTAIN_DEPTH``; a line at the
-cap is a leaf, whose captain staffs workers on the line itself. People are
-never boxed by the cap: the recursion is model-driven.
+Depth counts ancestors. A root captain may create direct children and tasks.
+The cap applies only to machine creation. People may build deeper trees,
+and captains at any depth may finish work already in their care.
 
 Work goes down, not sideways. A captain whose line already has a child may
 not attach workers to its own line: the root captain who cannot staff a
@@ -24,7 +21,7 @@ from __future__ import annotations
 from .hierarchy import ancestors, child_ids
 from .preset_traits import is_emitter
 
-MAX_CAPTAIN_DEPTH = 2
+MAX_CAPTAIN_DEPTH = 1
 
 
 def depth(db, conv_id: str) -> int:

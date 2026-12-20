@@ -94,13 +94,16 @@ def allows(db: Db, principal: Principal, conv_id: str, capability: Capability) -
         return capability in task_actions(db, principal, conv_id)
     if capability == "resume_work" and capability in task_actions(db, principal, conv_id):
         return True
-    if capability in ("create_task", "tasks", "restart_reviewer", "restart_implementer", "reopen_task",
+    # Depth limits new lines only. Existing trees keep their management actions.
+    if capability in ("create_child", "create_task"):
+        return conv_id == home and principal.is_lead and not task_row and may_split(db, home)
+    if capability in ("tasks", "restart_reviewer", "restart_implementer", "reopen_task",
                       "message_task", "set_task_goal", "resume_work"):
         return conv_id == home and principal.is_lead and not task_row
     if task_row and capability == "archive" and not (
             principal.is_lead and home == task_row["root_id"] and conv_id != home):
         return False
-    if task_row and capability in ("attach", "appoint_lead", "create_child", "chapter", "report", "notify"):
+    if task_row and capability in ("attach", "appoint_lead", "chapter", "report", "notify"):
         return False
     if capability == "archive":
         # A captain may retire a descendant line it accepted, never itself or
@@ -125,10 +128,6 @@ def allows(db: Db, principal: Principal, conv_id: str, capability: Capability) -
     if capability == "chapter":
         # A captain continues its own line only; the new line is born outside its tree.
         return principal.is_lead and conv_id == home
-    if capability == "create_child":
-        # People are never boxed by the depth cap; machines stop at it, and a
-        # machine whose line already carries workers assigns them instead.
-        return principal.is_lead and conv_id == home and may_split(db, home)
     if capability in ("report", "notify"):
         return principal.is_lead and conv_id == home and bool(parent_id_of(conv))
     if capability == "read_reports":

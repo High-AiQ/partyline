@@ -22,6 +22,16 @@ class CaptainPackTest(unittest.TestCase):
             self.assertIn(phrase, pack)
         self.assertEqual(ORCHESTRATOR, pack)
 
+    def test_only_the_root_delegates_directly_to_depth_one(self):
+        self.assertIn('direct children at depth 1', ORCHESTRATOR)
+        self.assertIn('Delegate directly via create_task', ORCHESTRATOR)
+        self.assertNotIn('create_child', ORCHESTRATOR)
+        self.assertNotIn('sub-captain', ORCHESTRATOR)
+        pack = build_orchestrator_pack({'parent_id': 'root'})
+        self.assertNotIn('create_task', pack)
+        self.assertIn('Manage existing children', pack)
+        self.assertIn('reopen_task', pack)
+
     def test_legacy_review_floor_and_targeted_follow_up_fit_in_pack(self):
         pack = build_orchestrator_pack({
             'min_review_policy': 'former-reviewer', 'default_review_policy': 'reviewer' * 15,

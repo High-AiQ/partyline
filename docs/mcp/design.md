@@ -4,12 +4,14 @@
 
 | Goal decision | MCP operation |
 | --- | --- |
-| New task | `create_task(name, goal, implementer, review)` |
+| Delegate a task from the root | `create_task(name, goal, implementer, review)` |
 | Change active task direction | `set_task_goal(conv_id, goal)` |
 | New work on an approved or done task | `reopen_task(conv_id, goal)` |
-| New sub-captain | `create_child(parent_conv_id, name, goal)`; later `set_goal(child_conv_id, goal)` |
+| Direct child of the root outside the task workflow | `create_child(parent_conv_id, name, goal)`, then `set_goal(child_conv_id, goal)` for later changes |
 
-The task or child ID is distinct from the captain's parent ID; creation returns the child ID.
+Only a root captain (depth 0) can use either creation tool. Both return the
+direct child's ID (depth 1). Captains deeper in an existing tree can still
+manage their current tasks.
 The task implementer and reviewer see the stored goal in their joining pack and on
 wakes until transcript claim and cursor proof confirm delivery. After proof, an
 unchanged goal is omitted; a goal change or the first wake after restart sends it

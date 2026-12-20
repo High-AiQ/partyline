@@ -348,18 +348,78 @@ class ApiTest(TaskFixture):
                                       FreshAttachmentRequest())
         self.assertEqual(refused.exception.status_code, 409)
 
-    async def test_leaf_subcaptain_can_create_a_task(self):
+    async def test_only_people_can_create_tasks_below_depth_one(self):
         from partyline.hierarchy import create_child_conversation
-        create_child_conversation(self.db, 'root', 'mid', 'Mid')
-        create_child_conversation(self.db, 'mid', 'leaf', 'Leaf')
-        self.db.add_attachment('leaf-lead', 'leaf', 'leaf-lead', 'fake', ['fake'], self.repo, 'owner')
-        self.db._exec("UPDATE attachments SET is_lead=1,status='running' WHERE id='leaf-lead'")
-        self.actor = Principal(kind='machine', name='leaf-lead', conv_id='leaf',
-                               attachment_id='leaf-lead', is_lead=True)
-        response = self.client.post('/api/conversations/leaf/tasks', json={
-            'name': 'leaf task', 'goal': 'implement', 'implementer': 'builder'})
-        self.assertEqual(response.status_code, 201, response.text)
-        self.assertEqual(response.json()['root_id'], 'leaf')
+
+        parent = 'root'
+        for depth in (1, 2):
+            with self.subTest(depth=depth):
+                line = f'level-{depth}'
+                create_child_conversation(self.db, parent, line, line)
+                lead = f'lead-{depth}'
+                self.db.add_attachment(lead, line, lead, 'fake', ['fake'], self.repo, 'owner')
+                self.db._exec("UPDATE attachments SET is_lead=1,status='running' WHERE id=?", (lead,))
+                path = f'/api/conversations/{line}/tasks'
+                body = {'name': f'task-{depth}', 'goal': 'implement', 'implementer': 'builder'}
+                self.actor = self.principal(lead)
+                refused = self.client.post(path, json=body)
+                self.assertEqual(refused.status_code, 403, refused.text)
+                self.assertEqual(self.client.get(path).json(), [])
+                self.actor = self.human
+                created = self.client.post(path, json=body)
+                self.assertEqual(created.status_code, 201, created.text)
+                self.assertEqual(created.json()['root_id'], line)
+                self.actor = self.principal(lead)
+                retry = self.client.post(path, json=body)
+                self.assertEqual(retry.status_code, 403, retry.text)
+                parent = line
+
+    async def test_depth_one_captain_can_finish_an_existing_task(self):
+        await self.finish_nested_task(1)
+
+    async def test_depth_two_captain_can_finish_an_existing_task(self):
+        await self.finish_nested_task(2)
+
+    async def finish_nested_task(self, level):
+        from partyline.accept_sha import register_accept_route
+        from partyline.hierarchy import set_parent
+        from partyline.line_depth import depth
+
+        register_accept_route(self.app, self.runtime)
+        await self.shipped()
+        self.assertEqual(depth(self.db, self.conv_id), 1)
+        # Move the whole running tree below the creation limit.
+        child = 'root'
+        for index in range(level):
+            parent = f'above-{index}'
+            self.db.create_conversation(parent, parent)
+            set_parent(self.db, child, parent)
+            child = parent
+
+        self.actor = self.captain
+        path = f'/api/conversations/{self.conv_id}'
+        caps = self.client.get('/api/capabilities').json()
+        self.assertEqual(caps['depth'], level)
+        self.assertTrue({'tasks', 'message_task', 'reopen_task', 'restart_implementer',
+                         'restart_reviewer', 'set_task_goal', 'resume_work', 'read_reports'}
+                        <= set(caps['actions']))
+        listed = self.client.get('/api/conversations/root/tasks')
+        self.assertEqual([item['conv_id'] for item in listed.json()], [self.conv_id])
+        reopened = self.client.post(path + '/task/reopen', json={'goal': 'follow up'})
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        sent = self.client.post(path + '/task/message', json={'text': 'check progress'})
+        self.assertEqual(sent.status_code, 200, sent.text)
+        sha = self.commit('follow up')
+        await request_review(self.runtime, self.worker, self.conv_id,
+                             ReviewRequestIn(sha=sha, what='done', where='code'))
+        accepted = self.client.post(path + '/accept', json={'sha': sha})
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertIn('archive', self.client.get('/api/capabilities', params={
+            'conv_id': self.conv_id}).json()['actions'])
+        git(self.repo, 'merge', '--ff-only', sha)
+        await tick(self.runtime)
+        archived = self.client.delete(path + '?clear_goal=true')
+        self.assertEqual(archived.status_code, 200, archived.text)
 
     async def test_implementer_spawn_refusal_is_loud(self):
         self.actor = self.captain

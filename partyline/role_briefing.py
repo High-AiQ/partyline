@@ -2,7 +2,7 @@
 
 from collections.abc import Collection
 
-from .pack_blocks import ORCHESTRATOR
+from .orchestrator_captain_pack import orchestrator_pack_for
 from .worker_pack import WORKER_REMINDER, worker_instructions  # noqa: F401
 
 
@@ -13,5 +13,4 @@ def role_instructions(
     """Give every appointed captain the effective orchestrator pack."""
     if 'assign' not in actions:
         return ''
-    from .orchestrator_captain_pack import orchestrator_pack_for
-    return '\n\n' + orchestrator_pack_for(policy) if policy is not None else '\n\n' + ORCHESTRATOR
+    return '\n\n' + orchestrator_pack_for({'parent_id': parent_id, **(policy or {})})

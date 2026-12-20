@@ -117,7 +117,7 @@ class RoleDeliveryTests(unittest.TestCase):
         self.assertIn("Your current role is ordinary participant, not captain", rider)
 
     def test_resumed_manager_learns_tools_without_a_new_joining_briefing(self):
-        manager = RoleState("lead", "line", "parent", ("assign", "create_child", "report"))
+        manager = RoleState("lead", "line", "parent", ("assign", "tasks", "report"))
         att = {"id": "worker", "resume": True, "digest_rider": lambda: "helper command"}
         with patch("partyline.role_delivery.current_role", return_value=manager):
             bind_role_delivery(NO_GOAL, att)

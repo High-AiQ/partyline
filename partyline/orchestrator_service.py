@@ -39,7 +39,7 @@ async def create_task(runtime, actor, root_id, body):
 
 async def _create_task(runtime, actor, root_id, body):
     db = runtime.db
-    root = require_root(db, actor, root_id)
+    root = require_root(db, actor, root_id, creating=True)
     from .preset_roles import require_named_role
     from .preset_overrides import rewrite, record_task_overrides
     selected = require_named_role(db, body.implementer, 'implementer')

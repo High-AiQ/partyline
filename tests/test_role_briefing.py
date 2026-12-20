@@ -70,6 +70,11 @@ class RoleBriefingTests(unittest.TestCase):
         self.assertIn("edit only on your captain's @mention", WORKER_REMINDER)
         self.assertIn("the goal above is context, not your assignment", WORKER_REMINDER)
 
+    def test_child_captain_gets_management_guidance_without_creation_even_without_policy(self):
+        text = role_instructions(["assign", "tasks", "report"], "line", "parent", 1)
+        self.assertIn("Manage existing children", text)
+        self.assertNotIn("create_task", text)
+
     def test_orchestrator_captain_receives_environment_gap_guidance(self):
         text = role_instructions(['assign'], 'root', None)
         self.assertIn('review_env', text)

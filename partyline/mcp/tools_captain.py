@@ -52,14 +52,21 @@ DOORS = {
 
 def guide(state):
     operations = permitted(state)
-    decisions = [
-        {"need": "New task",
-         "operation": "create_task(name, goal, implementer, mode=full|express|suite, repository?, batch?)"},
+    decisions = []
+    if "create_task" in state.get("actions", []):
+        decisions.append({
+            "need": "Delegate directly from the root to a depth 1 task",
+            "operation": "create_task(name, goal, implementer, mode=full|express|suite, repository?, batch?)",
+        })
+    decisions.extend([
         {"need": "Change active task goal", "operation": "set_task_goal(conv_id, goal)"},
         {"need": "New work on approved/done task", "operation": "reopen_task(conv_id, goal)"},
-        {"need": "Sub-captain line", "operation": "create_child(parent_conv_id, name, goal); "
-                      "later set_goal(child_conv_id, goal)"},
-    ]
+    ])
+    if "create_child" in operations:
+        decisions.append({
+            "need": "Direct child of the root outside the task workflow",
+            "operation": "create_child(parent_conv_id, name, goal), later set_goal(child_conv_id, goal)",
+        })
     if "attach_worker" in operations and "resume_worker" in operations:
         decisions.append({
             "need": "Auxiliary process on this line or a managed line",
@@ -94,12 +101,12 @@ def tool_list(state: dict) -> list[dict]:
             continue  # only through captain(op, args)
         descriptions = {
             "review_hold": "Release a captain message hold on a task review with hold=false.",
-            "create_child": "Create a child line; its captain requires Can manage a line checked.",
+            "create_child": "Create a direct child of the root at depth 1. Use create_task for delegation.",
             "new_chapter": "Start a fresh line that continues your own line (same parent, folder, topic, "
                 "goal, notes and captain style; nothing moves or is deleted). A person appoints its captain.",
             "attach_worker": "Staff an implementer with Fast implementer checked; model and effort may "
                 "override an Antigravity, Claude or Codex preset. "
-                "For visual work prefer Reads images. Set staffing_role=captain for a sub-captain. "
+                "For visual work prefer Reads images. Use staffing_role=captain to appoint a line captain. "
                 "Use staffing_role=emitter with an Emitter preset on your own or a managed line, "
                 "including task lines and lines with active workers or children. "
                 "For handover, attach on your own line with successor=true, "

@@ -77,7 +77,7 @@ class EmitterAttachmentsTest(TaskFixture):
         next_task = await self.create()
         self.assertIsNotNone(next_task["implementer_id"])
 
-    async def test_emitters_do_not_prevent_managed_line_splitting_and_leave_scope_intact(self):
+    async def test_emitters_leave_worker_count_and_descendant_scope_intact(self):
         self.actor = self.captain
         child = self.client.post("/api/conversations/root/children", json={"name": "subline"}).json()
         conv = child["conversation"]["id"]
@@ -87,9 +87,11 @@ class EmitterAttachmentsTest(TaskFixture):
         attach = self.attach(conv, name="monitor", adapter="raw", command="run", counts_toward_total=True)
         self.assertEqual(attach.status_code, 200, attach.text)
         self.assertTrue(attach.json()["counts_toward_total"])
-        self.actor = self.principal(captain.json()["id"])
+        self.assertEqual(live_workers(self.db, conv), [])
+        self.actor = self.human
         nested = self.client.post(f"/api/conversations/{conv}/children", json={"name": "nested"})
         self.assertEqual(nested.status_code, 201, nested.text)
+        self.actor = self.principal(captain.json()["id"])
         again = self.attach(conv, name="aux", adapter="fake", preset_name="events")
         self.assertEqual(again.status_code, 200, again.text)
         descendant = self.attach(nested.json()["conversation"]["id"], name="aux", adapter="raw",

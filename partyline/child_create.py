@@ -24,7 +24,8 @@ async def create_child(runtime, principal, conv_id, body, workspace=False, reser
     if task(db, conv_id):
         raise HTTPException(409, "task lines cannot create child lines")
     deny_staffed_split(db, principal, conv_id)  # the loud reason first
-    deny_unless(db, principal, conv_id, "create_task" if workspace else "create_child")
+    capability = "create_task" if workspace else "create_child"
+    deny_unless(db, principal, conv_id, capability)
     cwd = line_cwd(db, conv_id)
     target, target_error = await asyncio.to_thread(placement_root, body.repository)
     if target_error:
@@ -51,8 +52,11 @@ async def create_child(runtime, principal, conv_id, body, workspace=False, reser
         raise HTTPException(409, str(exc)) from exc
     name = body.name.strip() or "untitled"
     try:
-        conv = create_child_conversation(db, conv_id, str(uuid.uuid4()), name,
-                                         goal=body.goal.strip(), topic=body.topic.strip())
+        # A person can link the parent into another tree during workspace preparation.
+        async with db._runtime_serialized_async():
+            deny_unless(db, principal, conv_id, capability)
+            conv = create_child_conversation(db, conv_id, str(uuid.uuid4()), name,
+                                             goal=body.goal.strip(), topic=body.topic.strip())
     except HierarchyError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
     placed = None
