@@ -36,8 +36,6 @@ async def _end_live_line(runtime, conv_id: str) -> None:
     await close_for_line(runtime, conv_id, "line deleted")
     await runtime.broadcast(conv_id, ConversationDeletedEvent(conversation_id=conv_id))
     await docker_relay.stop(conv_id)
-    if hub := getattr(runtime, "screen_hub", None):
-        await hub.window_grants.expire()  # consent given to a line ends with the line
 
 
 def preflight(db, convs: list[dict]) -> None:

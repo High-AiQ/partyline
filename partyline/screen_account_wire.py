@@ -4,7 +4,7 @@ from fastapi import WebSocketDisconnect
 from starlette.websockets import WebSocketState
 
 from .browser_snapshots import hello_payload
-from .screen_snapshot import send_snapshot
+from .device_events import send_snapshot
 from .op_timing import pushed
 
 ACCOUNT_WIRE = "~account"

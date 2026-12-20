@@ -1,8 +1,7 @@
-"""Helper-owned opt-in, shared with the native host; setting changes are locally audited."""
+"""Persist the helper update preference alongside its pairing credentials."""
 import json
 
 from .config import config_path, save_config
-from .screen_access_audit import ScreenAccessAudit
 
 
 def read(path=None):
@@ -21,7 +20,6 @@ def set_enabled(value):
     data = read()
     value = bool(value)
     if data.get("auto_update", False) != value:
-        ScreenAccessAudit().append("", "local", "auto_update", "helper", "", str(value))
         data["auto_update"] = value
         save_config(data, config_path())
     return value

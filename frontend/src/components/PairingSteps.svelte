@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** How to pair and run the native screen helper; shared by the share dialog and Settings. */
+  /** How to pair and run the native helper from Settings. */
   import { copyText } from "../lib/clipboard";
   import { onWindows } from "../lib/helper-installer";
   import { helperInstaller } from "../state/helper-installer.svelte.js";
@@ -79,8 +79,8 @@
     </div>
   {/if}
   <p>
-    <strong>Run these commands in a terminal on the computer whose screen you want to share</strong>, not on
-    the Partyline server. That computer needs Python 3.11+ and
+    <strong>Run these commands in a terminal on the computer you want to pair</strong>, not on the Partyline
+    server. That computer needs Python 3.11+ and
     <a href="https://docs.astral.sh/uv/" target="_blank" rel="noopener noreferrer">uv</a>. Pick one option.
   </p>
   <div class="space-y-1" data-testid="installed-helper">
@@ -132,10 +132,10 @@
     </div>
   {/each}
   <p>
-    Keep the <code>run</code> terminal open and answer <code>y</code> to each share prompt it shows.
+    Keep the <code>run</code> terminal open and answer <code>y</code> only for requests you approve.
   </p>
   <p class="dialog-note">
-    macOS: allow Screen Recording for your terminal. Linux: use an X11 session, not Wayland. Details:
+    Walkthrough capture requires Windows. On Linux, use an X11 session, not Wayland. Details:
     docs/screen-helper.md.
   </p>
 </div>

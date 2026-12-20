@@ -3,11 +3,11 @@ import asyncio
 import importlib
 import os
 
-from . import consent_dialog
+from . import prompts
 from .stopping import watch_stop
 
-NOT_PAIRED = ("Partyline Helper is installed but not paired yet.\n\nIn Partyline, open “Computers / Share "
-              "screen”, choose “Pair a computer”, then click “Pair with installed helper”.")
+NOT_PAIRED = ("Partyline Helper is installed but not paired yet.\n\nIn Partyline, open Settings, "
+              "choose Computers and pair this computer, then click “Pair with installed helper”.")
 RUNNING = "Partyline Helper is already running. Look for its round icon in the system tray (near the clock)."
 
 
@@ -19,8 +19,8 @@ def tray_wanted(no_tray, windows=None):
 def fail(message, interactive=None, tell=None):
     """Print for a terminal; show a dialog when there is none (windowed exe, login autostart)."""
     print(message)
-    if not (interactive or consent_dialog.interactive)():
-        (tell or consent_dialog.notify)("Partyline Helper", message)
+    if not (interactive or prompts.interactive)():
+        (tell or prompts.notify)("Partyline Helper", message)
 
 
 async def guarded(work, status, watch=watch_stop):
@@ -41,7 +41,7 @@ async def guarded(work, status, watch=watch_stop):
 
 def start_helper(paired, ensure, tell=None):
     """Double-click / Start menu: start the helper if needed, and say so when there is nothing to start."""
-    tell = tell or consent_dialog.notify
+    tell = tell or prompts.notify
     if not paired():
         tell("Partyline Helper", NOT_PAIRED)
         return NOT_PAIRED
@@ -51,24 +51,17 @@ def start_helper(paired, ensure, tell=None):
     return result
 
 
-CHECKED = ("partyline_helper.extension_transport", "partyline_helper.native_host",
-           "partyline_helper.client", "partyline_helper.desktop", "partyline_helper.inputs",
+CHECKED = ("partyline_helper.client", "partyline_helper.desktop", "partyline_helper.inputs",
            "partyline_helper.border", "partyline_helper.tray", "partyline_helper.dialog_proc",
            "partyline_helper.capture_loop", "partyline_helper.windows_capture",
            "websockets.asyncio.client", "pynput.keyboard", "pynput.mouse", "pystray", "PIL.ImageDraw")
-WINDOWS_CHECKED = ("comtypes.client", "comtypes.gen.UIAutomationClient", "windows_capture")
+WINDOWS_CHECKED = ("windows_capture",)
 
 
-def selfcheck(modules=CHECKED, load=importlib.import_module, windows=None, initialize=None):
+def selfcheck(modules=CHECKED, load=importlib.import_module, windows=None):
     """Problems that would break a frozen build: missing modules, Tcl/Tk files, WebP. [] when all is well."""
     problems = []
     if modules is CHECKED and (os.name == "nt" if windows is None else windows):
-        try:
-            if initialize is None:
-                from .uia_process import initialize
-            initialize()
-        except Exception as exc:  # noqa: BLE001 - report broken type library generation
-            problems.append(f"UIAutomationClient: {exc.__class__.__name__}: {exc}")
         modules += WINDOWS_CHECKED
     for name in modules:
         try:

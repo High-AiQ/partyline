@@ -1,7 +1,7 @@
 import { mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PairingSteps from "./PairingSteps.svelte";
-import { screenApi } from "../lib/screen-api";
+import { helperApi } from "../lib/helper-api";
 import { helperInstaller } from "../state/helper-installer.svelte.js";
 
 const INSTALLER = {
@@ -45,7 +45,7 @@ describe("PairingSteps", () => {
     });
     await tick();
     const text = document.body.textContent.replace(/\s+/g, " ");
-    expect(text).toContain("on the computer whose screen you want to share");
+    expect(text).toContain("on the computer you want to pair");
     expect(text).toContain("not on the Partyline server");
     expect(text).toContain("Python 3.11+");
     expect(text).toContain("Without a checkout (recommended)");
@@ -55,7 +55,7 @@ describe("PairingSteps", () => {
     expect(text).toContain(`${CHECKOUT} pair http://192.168.1.5:8642 ABC-123`);
     expect(text).toContain(`${CHECKOUT} run`);
     expect(text).toContain("Keep the run terminal open");
-    expect(text).toContain("Screen Recording");
+    expect(text).toContain("Walkthrough capture requires Windows");
     expect(text).toContain("not Wayland");
     expect(document.querySelectorAll("button")).toHaveLength(6);
     await unmount(component);
@@ -167,7 +167,7 @@ describe("PairingSteps", () => {
     const agent = vi.spyOn(navigator, "userAgent", "get");
     agent.mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130");
     let answer: (info: typeof INSTALLER) => void = () => undefined;
-    const installer = vi.spyOn(screenApi, "installer").mockReturnValue(
+    const installer = vi.spyOn(helperApi, "installer").mockReturnValue(
       new Promise((resolve) => {
         answer = resolve;
       }),

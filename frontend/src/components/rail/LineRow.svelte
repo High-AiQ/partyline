@@ -9,8 +9,6 @@
    * depends on the star state. Its hit area is padded beyond the 13px glyph
    * without widening the row.
    */
-  import { screenStatus } from "../../state/screen-status.svelte";
-  import ShareIcon from "./ShareIcon.svelte";
   import TaskStatusChip from "./TaskStatusChip.svelte";
   import TaskModeIcon from "./TaskModeIcon.svelte";
   import ChapterMark from "./ChapterMark.svelte";
@@ -39,7 +37,6 @@
 
   const conversation = $derived(row.line);
   const depth = $derived(row.depth);
-  const indicators = $derived(screenStatus.indicators.filter((item) => item.conv_id === conversation.id));
   const chain = $derived(chapterMarker(conversation, room.conversations));
   const active = $derived(room.conversation?.id === conversation.id);
   const starrable = $derived(!conversation.parent_id);
@@ -80,7 +77,7 @@
     {#if starrable}<span class="star-slot w-3 flex-none" aria-hidden="true"></span>{/if}
     <span class="min-w-0 flex flex-col items-start gap-1">
       <span class="conv-name flex w-full min-w-0 items-center gap-1"
-        ><TaskModeIcon line={conversation} /><ShareIcon {indicators} /><span
+        ><TaskModeIcon line={conversation} /><span
           class="min-w-0 flex-1 truncate"
           use:tooltip={{ label: conversation.name }}>{conversation.name}</span
         >{#if chain.label ?? chain.continuedIn}<ChapterMark {chain} />{/if}</span

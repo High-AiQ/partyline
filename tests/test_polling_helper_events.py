@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 from partyline.file_events import Changes
 from partyline import retention_events
@@ -20,7 +20,6 @@ class HelperEventsTests(unittest.IsolatedAsyncioTestCase):
         request = {'share_id': 'share', 'max_fps': 30}
         inputs = asyncio.Queue()
         reading = asyncio.Event()
-        changes = Changes()
 
         class Capture:
             def start(self, on_frame, on_closed):
@@ -36,19 +35,15 @@ class HelperEventsTests(unittest.IsolatedAsyncioTestCase):
 
         session = SimpleNamespace(
             share=request, accepted=True, pending_id='share',
-            control=SimpleNamespace(input_changes=changes, prompting=False, end=Mock()),
             terminal=SimpleNamespace(read=read), frame_from_capture=AsyncMock(), send=AsyncMock(),
             sleep=lambda _: asyncio.Event().wait())
         task = asyncio.create_task(capture(session, request, lambda _: source))
         try:
             await reading.wait()
-            # A prompt's completed notification may coincide with an already-read line.
             inputs.put_nowait('s')
-            changes.notify()
             await task
             self.assertIsNone(session.share)
             self.assertIsNone(session.pending_id)
-            session.control.end.assert_called_once()
             session.send.assert_awaited_once_with('share_stopped', share_id='share', reason='local')
             session.frame_from_capture.assert_not_awaited()
             self.assertTrue(source.stopped)

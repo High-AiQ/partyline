@@ -22,7 +22,7 @@ def _tests_for(path: str, root: Path) -> list[str]:
     """Direct test modules and importers, excluding browser/e2e suites."""
     dotted = path.removesuffix('.py').replace('/', '.')
     if path.startswith('tests/') and Path(path).name.startswith('test_'):
-        return [dotted] if not path.startswith('tests/ui/') else []
+        return [dotted] if (root / path).is_file() and not path.startswith('tests/ui/') else []
     stem = Path(path).stem
     names = {item.stem for item in (root / 'tests').glob(f'test_{stem}*.py')}
     if path.startswith('partyline_helper/'):
@@ -37,16 +37,6 @@ def _tests_for(path: str, root: Path) -> list[str]:
                 or f"from {dotted.rsplit('.', 1)[0]} import {stem}" in source):
             names.add(item.stem)
     return [f'tests.{name}' for name in sorted(names)]
-
-
-def _chrome_tests(path: str, root: Path) -> list[str]:
-    stem = Path(path).stem.removesuffix('.test')
-    found = set()
-    for item in (root / 'partyline_chrome').glob('*.test.js'):
-        if item.stem == f'{stem}.test' or item.stem.startswith(f'{stem}_') or (
-                Path(path).name in item.read_text(encoding='utf-8')):
-            found.add(item.relative_to(root).as_posix())
-    return sorted(found)
 
 
 def frontend_gates(paths: list[str], root: Path | str = '.') -> list[str]:
@@ -67,7 +57,7 @@ def frontend_gates(paths: list[str], root: Path | str = '.') -> list[str]:
 def gates_for(paths: list[str], root: Path | str = '.') -> list[str]:
     """Union of commands reaching this diff; an unknown path never widens tests."""
     root = Path(root)
-    modules, javascript, frontend = [], [], []
+    modules, frontend = [], []
     lint = missing = False
     for path in dict.fromkeys(paths):
         if path.endswith('.md') or path.startswith(('docs/', 'skills/')):
@@ -78,18 +68,12 @@ def gates_for(paths: list[str], root: Path | str = '.') -> list[str]:
         lint = True
         if path == VERSION:
             continue
-        if path.startswith('partyline_chrome/'):
-            found = _chrome_tests(path, root)
-            javascript.extend(found)
-        else:
-            found = _tests_for(path, root)
-            modules.extend(found)
+        found = _tests_for(path, root)
+        modules.extend(found)
         missing |= not found
     gates = [RUFF] if lint else []
     if modules:
         gates.append(f'{TESTS} {shlex.join(list(dict.fromkeys(modules)))}')
-    if javascript:
-        gates.append(f'node --test {shlex.join(list(dict.fromkeys(javascript)))}')
     if missing:
         gates.append(NO_DIRECT)
     return gates + (frontend_gates(frontend, root) if frontend else [])

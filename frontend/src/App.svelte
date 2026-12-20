@@ -9,7 +9,6 @@
   import InstanceBanner from "./components/InstanceBanner.svelte";
   import Rail from "./components/rail/Rail.svelte";
   import TopBar from "./components/chat/TopBar.svelte";
-  import WorkflowRunCards from "./components/chat/WorkflowRunCards.svelte";
   import Feed from "./components/chat/Feed.svelte";
   import Composer from "./components/chat/Composer.svelte";
   import Board from "./components/board/Board.svelte";
@@ -151,9 +150,6 @@
       {#if room.conversation}
         <!-- Pending decisions take flow space above the composer at every width. -->
         <ApprovalsBanner />
-        {#key room.conversation.id}
-          <WorkflowRunCards line={room.conversation.id} />
-        {/key}
         <Composer />
       {/if}
     </main>

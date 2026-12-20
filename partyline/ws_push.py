@@ -24,9 +24,5 @@ async def push_event(runtime, conv_id: str, payload: dict) -> None:
 
 
 async def push_all(runtime, event):
-    """Chat delivery and screen refresh have independent failure handling."""
     for conv_id in list(runtime.sockets):
         await runtime.broadcast(conv_id, event)
-    if event.type == "conversations_changed":
-        from .screen_snapshot import refresh_snapshots
-        await refresh_snapshots(runtime)

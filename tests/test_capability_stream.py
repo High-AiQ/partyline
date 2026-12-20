@@ -103,8 +103,7 @@ class StreamFollowerTests(unittest.TestCase):
             return len(self.delays) >= self.waits
 
     def server(self, client):
-        client.state.update(dynamic_screen_tools=True, screen_read=False,
-                            screen_control=False, screen_windows=False)
+        client.state.update(dynamic_tools=True)
         output = io.StringIO()
         server = MCPServer(client, output)
         server._state_signature = server._signature(client.state)
@@ -121,7 +120,7 @@ class StreamFollowerTests(unittest.TestCase):
             if len(streams) == 1:
                 raise ConnectionRefusedError("temporary outage")
             yield "epoch:1"  # what the listing already recorded: nothing to fetch
-            client.state.update(screen_read=True, capability_version="epoch:2")
+            client.state.update(bridge_open=True, capability_version="epoch:2")
             yield "epoch:2"
             yield "epoch:2"
 
@@ -524,7 +523,7 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
     async def test_target_line_permission_change_reaches_home_stream(self):
         from partyline.auth_guard import Principal
         from partyline.orchestrator_handles import capabilities_for
-        from partyline.screen_capabilities import for_request
+        from partyline.capability_request import for_request
         request = SimpleNamespace(state=SimpleNamespace(principal=Principal(
             kind="machine", name="root-captain", conv_id="root",
             attachment_id="root-captain", is_lead=True)))
@@ -545,7 +544,7 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
         from partyline.mcp.client import PartylineClient
         from partyline.mcp.server import MCPServer
         from partyline.orchestrator_handles import capabilities_for
-        from partyline.screen_capabilities import for_request
+        from partyline.capability_request import for_request
         from urllib.parse import parse_qs, urlsplit
         import partyline.capability_version_routes as routes
 
@@ -619,7 +618,7 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
     async def test_noop_bump_between_push_and_fetch_keeps_the_pushed_token(self):
         from partyline.auth_guard import Principal
         from partyline.orchestrator_handles import capabilities_for
-        from partyline.screen_capabilities import for_request
+        from partyline.capability_request import for_request
         first = await self.open_stream("captain", "alpha")
         self.db._exec("UPDATE conversations SET parent_id=NULL WHERE id='alpha'")
         pushed = json.loads(await asyncio.wait_for(anext(self.streams["captain"]), 5))["version"]
@@ -694,7 +693,7 @@ class CapabilityStreamDedupeTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_target_deleted_during_snapshot_is_reported_as_a_change(self):
         from partyline.auth_guard import Principal
         from partyline.orchestrator_handles import capabilities_for
-        from partyline.screen_capabilities import for_request
+        from partyline.capability_request import for_request
         import partyline.capability_version_routes as routes
 
         request = SimpleNamespace(state=SimpleNamespace(principal=Principal(

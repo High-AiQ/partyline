@@ -27,14 +27,14 @@ class GatesTest(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as root:
                     self.assertEqual(gates_for([path], root), [RUFF, NO_DIRECT])
 
-    def test_direct_tests_for_helpers_packaging_and_chrome(self):
+    def test_deleted_test_modules_are_skipped(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(gates_for(["tests/test_removed.py"], root), [RUFF, NO_DIRECT])
+
+    def test_direct_tests_for_helpers_packaging(self):
         helper = gates_for(['partyline_helper/windows.py'])
         self.assertIn('tests.test_helper_windows', ' '.join(helper))
         self.assertIn('tests.test_windows_packaging', ' '.join(gates_for(['packaging/windows/entry.py'])))
-        chrome = gates_for(['partyline_chrome/wire.js'])
-        self.assertIn('node --test partyline_chrome/wire.test.js', chrome)
-        self.assertNotIn('./scripts/capped-test', chrome)
-        self.assertIn('partyline_chrome/wire.test.js', ' '.join(gates_for(['partyline_chrome/wire.test.js'])))
 
     def test_frontend_never_runs_whole_vitest_or_verify(self):
         paths = ['frontend/src/a.ts', 'frontend/src/b.svelte']
@@ -84,13 +84,6 @@ class GatesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn("tests.test_tool_names_in_texts", " ".join(gates_for([path])))
 
-    def test_chrome_tests_importing_changed_files_are_included(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            (root / 'partyline_chrome').mkdir()
-            (root / 'partyline_chrome/flow.test.js').write_text("import './shared.js';")
-            self.assertEqual(gates_for(['partyline_chrome/shared.js'], root),
-                             [RUFF, 'node --test partyline_chrome/flow.test.js'])
 
     def test_cli_and_git_diff(self):
         with patch('builtins.print') as output, patch('partyline.task_gates._tests_for', return_value=[]):

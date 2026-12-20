@@ -1,31 +1,15 @@
-"""Person settings, release publication and audited paused responses for helper updates."""
+"""Preferences and release publication for helper updates."""
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
 
 from partyline_helper import __version__
 from .auth_guard import request_principal
 from .machine_scope import is_human
-from .screen_audit import record_window_access
 from .op_timing import pushed
-from .screen_helper_updates import AutoUpdate, PublishedRelease, HelperUpdating, PAUSED
+from .screen_helper_updates import AutoUpdate, PublishedRelease
 
-def router_for(runtime, hub, app):
+
+def router_for(runtime, hub):
     router = APIRouter()
-
-    @app.exception_handler(HelperUpdating)
-    async def paused(request, exc):
-        principal = request_principal(request)
-        conv_id = request.path_params.get("conv_id")
-        if conv_id:
-            kind = request.url.path.rsplit("/", 1)[-1]
-            call = {"screen-elements": "uia_read", "element-action": "uia_action",
-                    "screen-eval": "uia_action",
-                    "screen-window-snapshot": "screenshot", "window-click": "point_click",
-                    "screen-windows": "list", "screen-attach-window": "attach"}.get(kind, kind)
-            await record_window_access(runtime, conv_id, principal.name, call,
-                                       exc.grant.get("process", ""), exc.grant.get("title", ""),
-                                       "paused: helper updating")
-        return JSONResponse(PAUSED)
 
     @router.put("/api/screen/devices/{device_id}/auto-update")
     async def setting(device_id: str, body: AutoUpdate, request: Request):

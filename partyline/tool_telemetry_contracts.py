@@ -4,8 +4,6 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .screen_timing_contract import TimingKey, TimingValue
-
 
 class ImageUsage(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -19,7 +17,6 @@ class ToolCall(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     tool: str = Field(max_length=80, pattern=r"^[a-z][a-z0-9_]*$")
     sub_op: str = Field(default="", max_length=80, pattern=r"^[a-z0-9_]*$")
-    action: str = Field(default="", max_length=40, pattern=r"^[a-z_]*$")
     then: bool = False
     refresh: bool = False
     query: bool = False
@@ -29,10 +26,8 @@ class ToolCall(BaseModel):
     estimated_tokens: int = Field(ge=0, le=10000000)
     is_error: bool
     outcome: Literal["ok", "failed", "unconfirmed", "error", "unknown"] = "unknown"
-    media_source: Literal["screen", "other"] = "other"
     latency_ms: float = Field(ge=0, le=86400000)
     timestamp: float = Field(ge=0)
-    timing: dict[TimingKey, TimingValue] = Field(default_factory=dict, max_length=64)
     images: list[ImageUsage] = Field(default_factory=list, max_length=32)
 
 

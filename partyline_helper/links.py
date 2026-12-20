@@ -3,7 +3,7 @@ import asyncio
 import socket
 import sys
 
-from . import consent_dialog
+from . import prompts
 from .config import config_path, load_config, pair
 from .instance import InstanceLock, spawn_detached
 from .launch import recorded_launch
@@ -30,7 +30,7 @@ def ensure_running(restart=False, spawn=spawn_detached, stop=stop_helper, launch
     return "Restarted the helper with the new pairing." if holder else "Started the helper in the background."
 
 
-def confirm_pair(origin, name, ask=consent_dialog.confirm):
+def confirm_pair(origin, name, ask=prompts.confirm):
     try:
         previous = load_config().get("server")
     except (OSError, ValueError):
@@ -42,7 +42,7 @@ def confirm_pair(origin, name, ask=consent_dialog.confirm):
     return asyncio.run(ask("Partyline", text))
 
 
-def open_link(url, ask=consent_dialog.confirm, tell=consent_dialog.notify, pairing=pair, lock=InstanceLock,
+def open_link(url, ask=prompts.confirm, tell=prompts.notify, pairing=pair, lock=InstanceLock,
               ensure=ensure_running, hostname=socket.gethostname):
     """Returns a one-line result. Only a confirmed `pair` link changes credentials."""
     try:

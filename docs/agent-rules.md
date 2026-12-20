@@ -54,7 +54,7 @@ uv run --locked ruff check .
 ./scripts/check-no-media
 ```
 
-The mapper selects affected Python/helper/packaging tests and matching Chrome Node tests.
+The mapper selects affected Python/helper/packaging tests.
 Unknown paths get lint and “no direct tests; covered by the suite run”, never a full-suite
 fallback. Frontend changes get format/lint on changed files, check, related Vitest tests
 and build; commit the generated bundle.
@@ -66,7 +66,6 @@ creating its PR. Only that line (or a person outside Partyline) runs full gates:
 ./scripts/capped-test                           # parallel full suite, 4 GB memory cap
 uv run --locked coverage report                 # ≥90% combined statements + branches
 cd frontend && npm run verify && npm run build
-node --test partyline_chrome/*.test.js
 # Run all repository e2e suites too (partyline: tests/ui/).
 ```
 

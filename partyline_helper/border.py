@@ -1,11 +1,11 @@
-"""Fail-open capture-zone border with a small mode API for future input control."""
+"""Fail-open capture-zone border for walkthroughs."""
 import math
 import threading
 
 from .border_native import native_backend
 
 BORDER_THICKNESS = 4
-MODE_COLORS = {"share": "#f6c344", "control": "#ef4444", "window": "#38bdf8"}
+BORDER_COLOR = "#f6c344"
 
 
 def outside_strips(region, thickness=BORDER_THICKNESS, scale=1.0):
@@ -35,7 +35,6 @@ class CaptureBorder:
         if not math.isfinite(scale) or scale <= 0:
             raise ValueError("Border scale must be positive")
         self.scale = scale
-        self.mode = "share"
         self.region = None
         self.backend = None
         self.backend_factory = backend_factory or native_backend
@@ -63,17 +62,9 @@ class CaptureBorder:
         self.region = {key: region[key] for key in ("x", "y", "width", "height")}
         try:
             strips = outside_strips(self.region, scale=self.scale)
-            self.get_backend().show(strips, MODE_COLORS[self.mode])
+            self.get_backend().show(strips, BORDER_COLOR)
         except Exception as exc:
             self.fail(exc)
-
-    def set_mode(self, mode):
-        """Switch between the sharing amber and future agent-control red."""
-        if mode not in MODE_COLORS:
-            raise ValueError("Border mode must be 'share' or 'control'")
-        self.mode = mode
-        if self.region is not None:
-            self.show(self.region)
 
     def hide(self):
         self.region = None

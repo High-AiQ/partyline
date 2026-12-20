@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from partyline_helper import consent_dialog, dialog_proc, tools_consent
+from partyline_helper import prompts, dialog_proc, tools_consent
 from partyline_helper.status import Status
 from partyline_helper.terminal import Terminal
 from partyline_helper.tools_addon import SPECS, AddonClient, AddonError, spec_for
@@ -214,7 +214,7 @@ class CheckboxTests(unittest.IsolatedAsyncioTestCase):
         for code, answer, ticked in ((0, True, False), (4, True, True), (1, False, False)):
             def popen(command, code=code, **options):
                 return FakePopen(command, code, **options)
-            handle = consent_dialog.ProcessDialog("T", "M", 5, popen, box="x")
+            handle = prompts.ProcessDialog("T", "M", 5, popen, box="x")
             self.assertIs(handle.wait(), answer)
             self.assertIs(handle.checked, ticked)
 
@@ -259,7 +259,7 @@ class CheckboxTests(unittest.IsolatedAsyncioTestCase):
     async def run_box(self, handle_factory, box="Tick", timeout=60):
         def backend(title, message, remaining, box=None):
             return handle_factory()
-        task = asyncio.create_task(consent_dialog.confirm_with_box("T", "M", box, timeout, backend,
+        task = asyncio.create_task(prompts.confirm_with_box("T", "M", box, timeout, backend,
                                                                    self.clock.sleep))
         await self.clock.sleep_calls.get()
         self.clock.advance(1)
@@ -280,12 +280,12 @@ class CheckboxTests(unittest.IsolatedAsyncioTestCase):
                                       (False, True, (False, False))):
             task = await self.run_box(lambda yes=yes, ticked=ticked: Handle(yes, ticked))
             self.assertEqual(await task, expected)
-        with patch.object(consent_dialog, "default_backend", return_value=None):
-            self.assertEqual(await consent_dialog.confirm_with_box("T", "M", "b"), (False, False))
+        with patch.object(prompts, "default_backend", return_value=None):
+            self.assertEqual(await prompts.confirm_with_box("T", "M", "b"), (False, False))
 
         def broken(*args, **kwargs):
             raise OSError("no display")
-        self.assertEqual(await consent_dialog.confirm_with_box("T", "M", "b", 5, broken, _instant),
+        self.assertEqual(await prompts.confirm_with_box("T", "M", "b", 5, broken, _instant),
                          (False, False))
 
     async def test_silence_declines_with_the_box_unticked(self):

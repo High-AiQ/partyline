@@ -100,14 +100,6 @@ class ChatRuntime(DeliveryCreditMixin):
     async def post_message(self, conv_id: str, sender: str, sender_type: str, body: str,
                            reply_to_message_id: int | None = None):
         msg = self.db.add_message(conv_id, sender, sender_type, body, reply_to_message_id)
-        if sender_type == "human":
-            hub = getattr(self, "screen_hub", None)
-            share = hub.shares.get(conv_id) if hub else None
-            if share and share.frames:
-                user = self.db._exec(
-                    "SELECT id FROM users WHERE lower(handle)=lower(?)", (sender,)).fetchone()
-                key = f"user:{user['id']}" if user else sender
-                share.last_message_ts[key] = share.frames[-1].ts_ms
         await self.broadcast(conv_id, MessageEvent(message=MessageResponse.model_validate(msg)))
         await self.route_mentions(conv_id, msg)
         return msg
@@ -280,7 +272,7 @@ class ChatRuntime(DeliveryCreditMixin):
                     await pushed("chat", ws.send_json(await hello_payload(
                         self, conv_id, handle, frontend_build, server_version, instance_name
                     )))
-                    from .screen_snapshot import send_snapshot
+                    from .device_events import send_snapshot
                     await send_snapshot(self, ws, conv_id)
                     from .docker_workloads import inventory  # after hello: its push never precedes it
                     inventory.kick(self)

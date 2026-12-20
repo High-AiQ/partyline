@@ -1,6 +1,5 @@
 """Durable update pauses and event-driven release/setting pushes."""
 import asyncio
-import json
 import time
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -9,18 +8,7 @@ from typing import Literal
 from partyline_helper import __version__
 from partyline_helper.update_timing import SERVER_DEADLINE
 from .helper_release import installer_info, parse, update_available
-from .screen_audit import record
 from .op_timing import pushed
-from .screen_connections import notice
-from .screen_grants import device_grants
-
-PAUSED = {"status": "paused", "reason": "helper updating",
-          "retry_hint": "Wait for window access resumed, then read fresh state before retrying actions."}
-
-
-class HelperUpdating(Exception):
-    def __init__(self, grant=None):
-        self.grant = grant or {}
 
 
 class AutoUpdate(BaseModel):
@@ -40,7 +28,6 @@ class UpdateStarted(BaseModel):
 
 class UpdateRestored(BaseModel):
     type: Literal["helper_update_restored"]
-    grants: list[str] = Field(max_length=1000)
     failed: bool = False
 
 
@@ -72,17 +59,12 @@ class HelperUpdates:
         # no-poll (b): one deadline for this update; failure never schedules a retry.
         self.timers[ident] = asyncio.get_running_loop().call_later(
             max(0, deadline - time.time()),
-            lambda: asyncio.create_task(self.finish(ident, failed=True, expired=True)))
+            lambda: asyncio.create_task(self.finish(ident, failed=True)))
 
     def begin(self, device, version, previous):
-        from .hierarchy import descendants
-        from .screen_device_access import standing_lines
-        lines = set(standing_lines(self.db, device))
-        for grant in device_grants(self.db, device["id"]):
-            lines.update({grant["conv_id"], *descendants(self.db, grant["conv_id"], include_archived=False)})
         deadline = time.time() + SERVER_DEADLINE
         self.db._exec("INSERT OR REPLACE INTO screen_helper_updates VALUES(?,?,?,?,?)",
-                      (device["id"], version, previous, deadline, json.dumps(sorted(lines))))
+                      (device["id"], version, previous, deadline, "[]"))
         self.arm(device["id"], deadline)
 
     async def connected(self, device, hello):
@@ -100,14 +82,9 @@ class HelperUpdates:
             pause = self.paused(ident)
             if pause:
                 self.arm(ident, pause["deadline"])
-            from .screen_window_grants import share_targets
-            from .screen_device_access import standing_lines
-            lines = share_targets(self.db, device["owner_id"], standing_lines=standing_lines(self.db, device))
-            allowed = {row["line_id"]: row for row in lines}
-            grants = [row for row in device_grants(self.db, ident) if pause and row["conv_id"] in allowed and
-                      (not row["standing_access"] or allowed[row["conv_id"]]["standing_access"])]
+            # Older protocol v1 helpers expect an empty list on recovery.
             await pushed("screen",
-                device["socket"].send_json({"type": "helper_update_restore", "grants": grants}))
+                device["socket"].send_json({"type": "helper_update_restore", "grants": []}))
 
     def preference(self, ident, enabled, actor):
         old = self.db._exec("SELECT enabled FROM screen_helper_preferences WHERE device_id=?",
@@ -135,24 +112,9 @@ class HelperUpdates:
                 raise ValueError("invalid update version")
             self.begin(device, version, device["helper_version"])
             self.audit(ident, "helper", f"updating to {version}")
-            waiting = [*self.hub.elements.waiters.values(), *self.hub.standing_windows.waiters.values()]
-            for device_id, future in waiting:
-                if device_id == ident and not future.done():
-                    future.set_exception(HelperUpdating())
             await pushed("screen", device["socket"].send_json({"type": "helper_update_paused"}))
         elif kind == "helper_update_restored":
             restored = UpdateRestored.model_validate(message)
-            kept = restored.grants
-            from .screen_window_grants import share_targets
-            from .screen_device_access import standing_lines
-            allowed = {row["line_id"]: row for row in share_targets(self.db, device["owner_id"],
-                        standing_lines=standing_lines(self.db, device))}
-            for row in device_grants(self.db, ident):
-                if (row["id"] not in kept or row["conv_id"] not in allowed or
-                        (row["standing_access"] and not allowed[row["conv_id"]]["standing_access"])):
-                    await self.hub.window_grants.revoke(row["id"], reason="window closed")
-                else:
-                    self.hub.window_grants.known[row["id"]] = row
             pause = self.paused(ident)
             failed = (restored.failed or
                       (pause is not None and device["helper_version"] != pause["version"]))
@@ -162,26 +124,16 @@ class HelperUpdates:
             await self.finish(ident, failed=True)
         await self.hub._device_event(device, True)
 
-    async def finish(self, ident, failed=False, expired=False):
+    async def finish(self, ident, failed=False):
         pause = self.paused(ident)
         if not pause:
             return
-        ended = expired or ident not in self.hub.devices
-        if failed and ended:
-            known = {key for key, row in self.hub.window_grants.known.items() if row["device_id"] == ident}
-            for key in known | {row["id"] for row in device_grants(self.db, ident)}:
-                await self.hub.window_grants.revoke(key, tell_helper=True, reason="helper update failed")
         self.db._exec("DELETE FROM screen_helper_updates WHERE device_id=?", (ident,))
         timer = self.timers.pop(ident, None)
         if timer:
             timer.cancel()
-        text = (("helper update failed; window access ended" if ended else
-                 "helper update failed; window access resumed where available") if failed else
-                f"helper updated to {pause['version']}; window access resumed")
+        text = "helper update failed" if failed else f"helper updated to {pause['version']}"
         self.audit(ident, "helper", text)
-        for line in json.loads(pause["lines"]):
-            record(self.db, "helper-update:" + ident, line, "system", text)
-            await notice(self.hub, line, text)
         device = self.hub.devices.get(ident)
         if device:
             await self.hub._device_event(device, True)
@@ -189,15 +141,6 @@ class HelperUpdates:
             row = self.db._exec("SELECT id,owner_id FROM screen_devices WHERE id=?", (ident,)).fetchone()
             if row:
                 await self.hub._device_event(dict(row), False)
-
-    def standing_pause(self, conv_id):
-        from .screen_device_access import standing_lines
-        rows = self.db._exec("SELECT d.* FROM screen_devices d JOIN screen_helper_updates u "
-                            "ON u.device_id=d.id JOIN screen_device_window_access a ON a.device_id=d.id "
-                            "WHERE d.revoked_at IS NULL AND a.enabled=1").fetchall()
-        for row in rows:
-            if conv_id in standing_lines(self.db, dict(row)):
-                raise HelperUpdating({"device_id": row["id"]})
 
     async def published(self):
         sent = 0
@@ -210,11 +153,6 @@ class HelperUpdates:
             except (OSError, RuntimeError):
                 pass
         return sent
-
-
-def router_for(runtime, hub, app):
-    from .screen_helper_update_routes import router_for as build
-    return build(runtime, hub, app)
 
 
 MESSAGES = {"auto_update_changed", "helper_updating", "helper_update_restored", "helper_update_failed"}

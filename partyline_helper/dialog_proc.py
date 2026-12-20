@@ -11,7 +11,6 @@ import os
 import sys
 import threading
 
-from . import foreground
 
 
 def encode_request(title, message, timeout, kind="ask", parent=None, box=None, labels=None):
@@ -29,7 +28,6 @@ def tk_ask(title, message, timeout, kind="ask", box=None, ticked=None, labels=No
 
     With `box`, an unchecked checkbox is shown and its value is appended to `ticked` on Yes."""
     import tkinter
-    foreground.make_dpi_aware()
     root = tkinter.Tk()
     root.title(title)
     answer = []
@@ -52,8 +50,8 @@ def tk_ask(title, message, timeout, kind="ask", box=None, ticked=None, labels=No
             side="left", padx=6)
     root.protocol("WM_DELETE_WINDOW", root.destroy)
     root.after(int(timeout * 1000), root.destroy)
-    foreground.center(root)
-    foreground.keep_raising(root)
+    root.attributes("-topmost", True)
+    root.after(0, root.lift)
     root.mainloop()
     return answer == [True]
 

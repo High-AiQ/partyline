@@ -61,7 +61,7 @@ def tool_list(state):
                                               "floating check (gravity is -Z)."}}, []),
         _tool("blender_render",
               "Render the open scene and store the image as line media: returns a file reference (like "
-              "screen_frame; fetch the pixels with get_media) plus the settings actually used. Sizes and "
+              "other media; fetch the pixels with get_media) plus the settings actually used. Sizes and "
               "samples are clamped and every clamp is listed in `adjusted`. Workbench is fast; eevee needs "
               "the person's GPU. With reference, store a transparent render composited over that line image "
               "at its exact resolution (16..2048 per side); aspect conflicts are refused. A render cannot be "
@@ -87,7 +87,7 @@ def tool_list(state):
                                 "description": "Deadline in seconds; default 60."}}, []),
         _tool("blender_screenshot",
               "Capture the 3D viewport the person is looking at, off screen, as line media (fetch it with "
-              "get_media). Only Blender's viewport; for the whole window use screen_frame." + NOTE, {
+              "get_media). Only the viewport is captured." + NOTE, {
                   "max_size": {"type": "integer", "minimum": 1, "maximum": 100000,
                                "description": "Long edge, clamped to 64..1600; default 1024."}}, []),
         _tool("blender_end", "End your Blender session now; the person must approve any later one.", {}, []),

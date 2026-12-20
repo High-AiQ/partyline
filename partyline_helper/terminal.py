@@ -30,7 +30,7 @@ class Terminal:
         self._loop = None
         self._input = asyncio.Event()
         self.lines = InputQueue(self._received)
-        # `dialog` (see consent_dialog.auto_dialog) replaces the y/N prompt when there is no terminal.
+        # `dialog` (see prompts.auto_dialog) replaces the y/N prompt when there is no terminal.
         self.dialog = dialog
         if read_stdin and dialog is None:
             threading.Thread(target=self._read, daemon=True).start()
@@ -38,7 +38,6 @@ class Terminal:
     def _read(self):
         for line in sys.stdin:
             self.lines.put(line.strip().lower())
-
 
     def _received(self):
         if self._loop is not None and not self._loop.is_closed():
@@ -100,7 +99,7 @@ class Terminal:
         return await self.ask("Share this region? [y/N] ", timeout)
 
     async def ask(self, question, timeout=60, dialog=None):
-        """The guarded y/N prompt; agent control uses it directly so --yes never applies.
+        """The guarded y/N prompt; local tools use it directly so --yes never applies.
 
         Without a terminal, `dialog` = (title, message) is asked in the native dialog instead,
         which has the same 1 s guard and timeout.

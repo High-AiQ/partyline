@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from "svelte";
-  import { screenApi } from "../../lib/screen-api";
-  import { useScreenDevices } from "../../state/screen-devices.svelte.js";
+  import { helperApi } from "../../lib/helper-api";
+  import { useScreenDevices } from "../../state/use-devices.svelte.js";
   import { walkthroughApi, walkthroughResult } from "../../lib/walkthrough-api";
   import { newTake, cancelTake, transcribeTake, type Take } from "../../lib/walkthrough-take";
   import { VoiceRecorder, browserSources, type RecorderSources } from "../../lib/voice-recorder";
@@ -13,7 +13,7 @@
   import { voicePresets } from "../../state/voice-presets.svelte.js";
   import { walkthrough } from "../../state/walkthrough.svelte.js";
   import { sendFailures, type HeldTake } from "../../state/send-failures.svelte.js";
-  import ScreenMenuButton from "./ScreenMenuButton.svelte";
+  import WalkthroughButton from "./WalkthroughButton.svelte";
   import SendFailureBubble from "./SendFailureBubble.svelte";
   import WalkthroughGroup from "./WalkthroughGroup.svelte";
   let { sources = browserSources() }: { sources?: RecorderSources } = $props();
@@ -97,7 +97,7 @@
       const line = walkthrough.line;
       const shareId = walkthrough.shareId;
       if (line)
-        void screenApi
+        void helperApi
           .current(line)
           .then((result) => {
             if (walkthrough.line !== line || walkthrough.shareId !== shareId || stage !== "waiting") return;
@@ -143,7 +143,7 @@
       return;
     }
     try {
-      const share = await screenApi.start(line, last.device, last.region, true);
+      const share = await helperApi.start(line, last.device, last.region);
       if (id !== generation) {
         await walkthroughApi.cancel(line, share.share_id);
         return;
@@ -288,7 +288,7 @@
 
 <svelte:window onkeydown={keydown} />
 {#if stage === "idle" && room.conversation && !layout.narrow}
-  <ScreenMenuButton {online} onbegin={() => void begin()} />
+  <WalkthroughButton {online} onbegin={() => void begin()} />
 {:else if stage !== "idle"}
   <WalkthroughGroup {stage} {elapsed} {mic} bind:mark onstop={stop} oncancel={discard} />
 {/if}

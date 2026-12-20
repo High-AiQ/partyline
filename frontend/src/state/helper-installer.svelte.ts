@@ -1,4 +1,4 @@
-import { screenApi, type HelperInstaller } from "../lib/screen-api";
+import { helperApi, type HelperInstaller } from "../lib/helper-api";
 
 /** The exact-version Windows installer link, asked of the server once; the web UI never builds the URL itself. */
 class HelperInstallerState {
@@ -8,7 +8,7 @@ class HelperInstallerState {
   /** Loads the link on first use; a failed load is retried by the next caller. */
   ensure(): Promise<void> {
     if (this.info) return Promise.resolve();
-    this.pending ??= screenApi
+    this.pending ??= helperApi
       .installer()
       .then((info) => {
         this.info = info;

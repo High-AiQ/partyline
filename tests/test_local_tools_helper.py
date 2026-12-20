@@ -152,12 +152,12 @@ class ToolsHelperTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.terminal.dialogs, [])
 
     async def test_kill_switch_listener_failure_refuses_the_session(self):
-        self.session.control.make_inputs = FakeInputs(self.desktop, "init")
+        self.session.make_inputs = FakeInputs(self.desktop, "init")
         await self.session.dispatch(ASK)
         self.assertIn("kill switch unavailable", (await self.socket.next("tools_revoked"))["reason"])
         self.assertEqual(self.addon.opened, [])
         self.addon.open_error = AddonError("session already active")
-        self.session.control.make_inputs = self.inputs
+        self.session.make_inputs = self.inputs
         await self.session.dispatch(dict(ASK, session_id="s2"))
         self.assertIn("already active", (await self.socket.next("tools_revoked"))["reason"])
         self.assertTrue(self.inputs.stopped)

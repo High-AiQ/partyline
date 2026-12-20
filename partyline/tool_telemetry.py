@@ -18,16 +18,12 @@ def prune(db, now=None):
 def store(db, attachment, records):
     now = time.time()
     names = operation_names()
-    from .mcp.tools_control import ELEMENT_ACTION_PROPERTIES
-    sub_ops = names | set(ELEMENT_ACTION_PROPERTIES["action"]["enum"]) | {""}
     rows = []
     for record in records:
         item = record.model_dump()
         # Even invalid calls cannot smuggle arbitrary text through operation labels.
         item["tool"] = item["tool"] if item["tool"] in names else "unknown"
-        item["sub_op"] = item["sub_op"] if item["sub_op"] in sub_ops else ""
-        item["action"] = (item["action"] if item["action"] in
-                          ELEMENT_ACTION_PROPERTIES["action"]["enum"] else "")
+        item["sub_op"] = item["sub_op"] if item["sub_op"] in names else ""
         item["images"] = [estimate_image(i.width, i.height, attachment["adapter"])
                           for i in record.images]
         item["timestamp"] = min(now, item["timestamp"])

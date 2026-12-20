@@ -263,7 +263,7 @@ class InstallTests(TempHome):
         self.assertEqual(snapshot, registry.values)
         out = installer.uninstall()
         self.assertEqual(registry.values, {})
-        self.assertEqual(len(out), 4)
+        self.assertEqual(len(out), 2)
         installer.uninstall()
 
     def test_macos_install_writes_a_launch_agent_and_says_no_url_handler(self):

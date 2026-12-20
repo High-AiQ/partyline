@@ -133,11 +133,10 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await self.session.stop(notify=False)
         self.session.share = request()
         self.session.accepted = True
-        self.session.last_frame_at = None
         self.session.validate(self.session.share)
         self.socket.sent.clear()
         with patch("partyline_helper.desktop.cursor_hidden", return_value=True):
-            await self.session.frame()
+            await self.session.frame_from_capture(self.session.share, Image.new("RGB", (200, 100)))
         self.assertTrue(self.socket.sent[0]["pointer"]["captured"])
         self.assertEqual(self.socket.sent[0]["pointer"]["x"], -20)
 
@@ -153,31 +152,23 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await self.session.dispatch(dict(type="stop_share", share_id="share"))
         self.assertFalse(self.desktop.grabs)
 
-    async def test_change_pointer_snap_preview(self):
+    async def test_change_pointer(self):
         await self.accepted()
         await self.session.stop(notify=False)
         self.session.share = request()
         self.session.accepted = True
-        self.session.last_frame_at = None
         self.session.validate(self.session.share)
         self.socket.sent.clear()
-        await self.session.frame()
+        await self.session.frame_from_capture(self.session.share, Image.new("RGB", (200, 100)))
         self.assertEqual(self.socket.sent[0]["type"], "frame")
         self.desktop.position = (300, 10)
         self.clock.advance(.04)
-        await self.session.frame()
+        await self.session.frame_from_capture(self.session.share, Image.new("RGB", (200, 100)))
         self.assertFalse(self.socket.sent[2]["pointer"]["visible"])
         self.socket.sent.clear()
         await self.session.frame_from_capture(self.session.share, Image.new("RGB", (200, 100), "black"))
         self.assertEqual(self.socket.sent[0]["type"], "frame")
         self.socket.sent.clear()
-        self.session.last_frame_at = None
-        await self.session.dispatch(dict(type="snap", share_id="share", request_id="snap"))
-        self.assertEqual(self.socket.sent[0]["request_id"], "snap")
-        await self.session.dispatch(dict(type="get_preview", request_id="pick", monitor_id=1, long_edge=80))
-        self.assertEqual(self.socket.sent[-2]["type"], "preview")
-        self.assertEqual(self.socket.sent[-2]["out_width"], 80)
-        self.assertIsInstance(self.socket.sent[-1], bytes)
         await self.session.dispatch(dict(type="ping"))
         self.assertEqual(self.socket.sent[-1]["type"], "pong")
 
@@ -215,7 +206,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         finally:
             self.session.capture_factory = fake_capture_factory(self.desktop)
         self.assertEqual(self.socket.sent[-1]["type"], "share_stopped")
-        await self.session.frame()  # no accepted share
+        await self.session.frame_from_capture(self.session.share, Image.new("RGB", (200, 100)))
 
     async def test_heartbeat(self):
         heartbeat = asyncio.create_task(self.session.heartbeat())
@@ -260,7 +251,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
 
 
 class IntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_pair_hello_preview_consent_frames_snap_stop(self):
+    async def test_pair_hello_consent_frames_stop(self):
         fake_desktop = FakeDesktop()
         term = FakeTerminal()
         clock, prompt_clock = ManualTime(), ManualTime()
@@ -286,7 +277,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 data = json.loads(raw)
                 seen.append(data)
                 if data["type"] == kind:
-                    if kind in ("frame", "preview"):
+                    if kind == "frame":
                         self.assertIsInstance(await ws.recv(), bytes)
                     return data
 
@@ -326,22 +317,13 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
                 hello = await receive(ws, "hello")
                 self.assertEqual(hello["monitors"], [MONITOR])
                 self.assertEqual(hello["protocol"], 1)
-                self.assertEqual(hello["windows"], 5)  # shared windows, screenshots, point input and looks
-                self.assertEqual(hello["press"], 1)
-                self.assertEqual(hello["chrome"]["state"], "not_enabled")
-                self.assertIn("chrome://inspect", hello["chrome"]["detail"])
-                await ws.send(json.dumps(dict(type="get_preview", request_id="pick",
-                                              monitor_id=1, long_edge=64)))
-                await receive(ws, "preview")
+                self.assertEqual(hello["tools"], 1)
                 await ws.send(json.dumps(request()))
                 await receive(ws, "share_accepted")
                 frame = await receive(ws, "frame")
                 self.assertEqual(frame["pointer"]["x"], -20)
                 await term.waiting.get()
                 clock.advance(1)
-                await ws.send(json.dumps(dict(type="snap", share_id="share", request_id="fresh")))
-                frame = await receive(ws, "frame")
-                self.assertEqual(frame["request_id"], "fresh")
                 await ws.send(json.dumps(dict(type="stop_share", share_id="share")))
                 await receive(ws, "share_stopped")
                 await ws.close(code=4001, reason="revoked")
@@ -368,9 +350,9 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(term.consent.called)
 
     async def test_handler_assertions_surface_without_waiting_for_a_reconnect(self):
-        with patch("partyline_helper.client.WINDOWS_VERSION", 0), \
-                self.assertRaisesRegex(AssertionError, "0 != 5"):
-            await self.test_pair_hello_preview_consent_frames_snap_stop()
+        with patch("partyline_helper.client.TOOLS_VERSION", 0), \
+                self.assertRaisesRegex(AssertionError, "0 != 1"):
+            await self.test_pair_hello_consent_frames_stop()
 
     async def test_reconnect_and_revoke(self):
         calls = []
@@ -440,7 +422,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("uvx --from 'partyline[helper] @ git+https://github.com/High-AiQ/partyline.git' "
                       "partyline-helper run", text)
         self.assertIn("uv run --extra helper partyline-helper run", text)
-        self.assertIn("Answer y to each share prompt", text)
+        self.assertIn("Answer y only for requests you approve", text)
 
     def test_commands(self):
         with patch.object(cli, "pair") as pairing:
@@ -456,7 +438,7 @@ class CliTests(unittest.TestCase):
             obj.close.assert_called_once()
         with patch.object(desktop, "Desktop", side_effect=RuntimeError("Wayland is not supported yet")), \
                 patch("partyline_helper.links.claim_run", return_value=True), \
-                patch("partyline_helper.consent_dialog.notify"):
+                patch("partyline_helper.prompts.notify"):
             with self.assertRaises(SystemExit):
                 cli.main(["run"])
         with patch.object(cli, "pair", side_effect=ValueError("secret")), \
@@ -520,15 +502,15 @@ class ExtraHelperTests(unittest.IsolatedAsyncioTestCase):
                 patch("partyline_helper.links.claim_run", return_value=True):
             cli.main(["run"])
 
-    async def test_invalid_json_and_unknown_monitor(self):
+    async def test_invalid_json_and_unknown_command(self):
         async def handler(ws):
             await ws.recv()
             await ws.send("{")
             self.assertEqual(json.loads(await ws.recv())["type"], "error")
-            await ws.send(json.dumps(dict(type="get_preview", monitor_id=100, request_id="bad")))
+            await ws.send(json.dumps(dict(type="unknown", monitor_id=100, request_id="bad")))
             self.assertEqual(json.loads(await ws.recv()),
                              dict(type="error", request_id="bad",
-                                  message="monitor 100 is not connected to this computer"))
+                                  message="unsupported: unknown"))
             await ws.close(code=1008)
         async with websocket_server(handler, "127.0.0.1", 0, ping_interval=None) as server:
             port = server.sockets[0].getsockname()[1]
@@ -539,7 +521,7 @@ class ExtraHelperTests(unittest.IsolatedAsyncioTestCase):
     async def test_any_failure_while_handling_a_request_is_answered(self):
         async def handler(ws):
             await ws.recv()
-            await ws.send(json.dumps(dict(type="get_preview", monitor_id=1, request_id="odd")))
+            await ws.send(json.dumps(dict(type="unknown", monitor_id=1, request_id="odd")))
             self.assertEqual(json.loads(await ws.recv()),
                              dict(type="error", request_id="odd",
                                   message="Invalid request or capture failed; see local terminal"))

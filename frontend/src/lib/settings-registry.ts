@@ -33,7 +33,7 @@ export const SECTIONS: readonly SectionInfo[] = [
   { id: "processes", label: "Processes", blurb: "Attach presets, adapters and task history" },
   { id: "resources", label: "Resources", blurb: "How many processes run and how much memory they get" },
   { id: "storage", label: "Storage", blurb: "What Partyline keeps on disk" },
-  { id: "computers", label: "Computers", blurb: "Computers paired for screen sharing" },
+  { id: "computers", label: "Computers", blurb: "Computers paired for local tools and walkthroughs" },
   { id: "advanced", label: "Advanced", blurb: "Feature flags this server runs with" },
   { id: "about", label: "About", blurb: "Version, build and checkout" },
 ];
@@ -173,9 +173,9 @@ export const SETTINGS: readonly SettingInfo[] = [
   {
     id: "setting-screen-devices",
     section: "computers",
-    label: "Screen sharing computers",
-    description: "Pairing codes and paired computers for the native screen helper",
-    keywords: "screen share desktop helper pair device",
+    label: "Paired computers",
+    description: "Pairing codes and paired computers for the native helper",
+    keywords: "walkthrough local tools desktop helper pair device",
   },
   {
     id: "setting-feature-flags",

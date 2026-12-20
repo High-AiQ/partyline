@@ -88,9 +88,7 @@ class WalkthroughFlowTest(unittest.TestCase):
         self.assertFalse(status["recording"])
         self.assertEqual(self.client.post(path + "/arm").status_code, 200)
         self.assertTrue(self.client.get("/api/screen/shares?conv_id=line").json()["share"]["recording"])
-        self.assertEqual(self.client.post("/api/conversations/line/screen-frame").status_code, 409)
-        self.assertEqual(self.client.post("/api/conversations/line/files", data={
-            "include_screen": "true"}).status_code, 409)
+        self.assertEqual(self.client.post("/api/conversations/line/screen-frame").status_code, 404)
         for i in range(25):
             self.now = i
             ws.send_json({"type": "frame", "share_id": share, "request_id": None,

@@ -7,8 +7,7 @@ import math
 import threading
 import time
 
-from ..screen_timing_contract import extract
-from . import catalog, tools_captain, tools_control, tools_tasks
+from . import catalog, tools_captain, tools_tasks
 
 
 def estimate_text_tokens(byte_count: int) -> int:
@@ -35,12 +34,11 @@ def estimate_image(width: int, height: int, adapter: str) -> dict:
 def operation_names():
     """Fixed vocabulary only: never turn an invalid operation into stored content."""
     state = {"actions": ["read", "write", "assign", "report", "notify", "read_reports"],
-             "is_lead": True, "role": "lead", "kind": "machine", "dynamic_screen_tools": True,
-             "screen_read": True, "screen_windows": True, "screen_control": True}
+             "is_lead": True, "role": "lead", "kind": "machine"}
     return {t["name"] for role in ("lead", "implementer", "reviewer")
             for t in catalog.every_tool({**state, "role": role})} | {
         "extras", "captain", "unknown", *tools_captain.OPERATIONS, *tools_tasks.OPERATIONS,
-        *catalog.SCREEN, *catalog.EXTRAS_OPS}
+        *catalog.EXTRAS_OPS}
 
 
 def dimensions(value, *, delivered=False):
@@ -59,44 +57,14 @@ def dimensions(value, *, delivered=False):
                 yield from dimensions(item, delivered=delivered or inline)
 
 
-class ScreenMedia:
-    """Remember only screen media IDs in memory, so a later download has a fixed source label."""
-
-    def __init__(self, capacity=64):
-        self.capacity, self.ids, self.seen = capacity, deque(), set()
-
-    def source(self, name, args, value):
-        if name == "get_media":
-            return "screen" if args.get("file_id") in self.seen else "other"
-        if name not in catalog.SCREEN:
-            return "other"
-        file = value.get("file", {}) if isinstance(value, dict) else {}
-        ident = file.get("id") if isinstance(file, dict) else None
-        if isinstance(ident, str) and len(ident) <= 128:
-            if ident not in self.seen:
-                self.ids.append(ident)
-                self.seen.add(ident)
-                while len(self.ids) > self.capacity:
-                    self.seen.remove(self.ids.popleft())
-        return "screen"
-
-
-def record(name, args, text, value, error, started, adapter="", media=None):
+def record(name, args, text, value, error, started, adapter=""):
     names = operation_names()
     tool = name if isinstance(name, str) and name in names else "unknown"
     op = args.get("op", "") if tool in ("extras", "captain") else ""
     op = op if isinstance(op, str) and op in names else ""
     inner = args.get("args", {}) if tool in ("extras", "captain") else args
     inner = inner if isinstance(inner, dict) else {}
-    action = inner.get("action")
-    allowed = tools_control.ELEMENT_ACTION_PROPERTIES["action"]["enum"]
-    action = action if (op or tool) == "screen_element_action" and action in allowed else ""
-    sub_op = op or action
-    canonical = op or tool
-    status = value.get("status") if canonical in catalog.SCREEN and isinstance(value, dict) else None
-    outcome = "error" if error else status if status in ("failed", "unconfirmed") else "ok"
-    media_source = media.source(canonical, args, value) if media else (
-        "screen" if canonical in catalog.SCREEN else "other")
+    outcome = "error" if error else "ok"
     then = inner.get("then")
     flags = {"then": isinstance(then, dict), "refresh": inner.get("refresh") is True,
              "query": bool(inner.get("query")) or (isinstance(then, dict) and bool(then.get("query"))),
@@ -104,11 +72,11 @@ def record(name, args, text, value, error, started, adapter="", media=None):
     size = len(text.encode("utf-8"))
     images = [estimate_image(w, h, adapter) for w, h in islice(dimensions(
         value, delivered=(op or tool) == "get_media"), 32)] if not error else []
-    return {"tool": tool, "sub_op": sub_op, "action": action, **flags, "result_bytes": size,
+    return {"tool": tool, "sub_op": op, **flags, "result_bytes": size,
             "result_chars": len(text), "estimated_tokens": estimate_text_tokens(size),
-            "is_error": error, "outcome": outcome, "media_source": media_source,
+            "is_error": error, "outcome": outcome,
             "latency_ms": max(0, (time.perf_counter() - started) * 1000),
-            "timestamp": time.time(), "images": images, "timing": extract(value)}
+            "timestamp": time.time(), "images": images}
 
 
 class Telemetry:

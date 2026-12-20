@@ -9,7 +9,7 @@ from fastapi.responses import StreamingResponse
 from .auth_guard import request_principal
 from .capability_fingerprints import state_fingerprint
 from .orchestrator_handles import capabilities_for
-from .screen_capabilities import for_request
+from .capability_request import for_request
 
 
 def _capability_snapshot(runtime, request):

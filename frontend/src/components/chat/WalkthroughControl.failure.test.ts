@@ -2,7 +2,7 @@ import { mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WalkthroughControl from "./WalkthroughControl.svelte";
 import { api } from "../../lib/api";
-import { screenApi } from "../../lib/screen-api";
+import { helperApi } from "../../lib/helper-api";
 import { voiceApi } from "../../lib/voice-api";
 import { walkthroughApi } from "../../lib/walkthrough-api";
 import { ApiError } from "../../lib/http";
@@ -11,7 +11,7 @@ import type { RecorderSources } from "../../lib/voice-recorder";
 import { draft } from "../../state/draft.svelte.js";
 import { layout } from "../../state/layout.svelte.js";
 import { room } from "../../state/room.svelte.js";
-import { screenStatus } from "../../state/screen-status.svelte.js";
+import { pairedDevices } from "../../state/paired-devices.svelte.js";
 import { sendFailures } from "../../state/send-failures.svelte.js";
 import { session } from "../../state/session.svelte.js";
 import { voicePresets } from "../../state/voice-presets.svelte.js";
@@ -80,9 +80,9 @@ async function refusedTake(inFlight?: { refuse?: (error: Error) => void }) {
   draft.openLine(line.id);
   draft.clear();
   walkthrough.last = { line: "l", device: "d", region };
-  screenStatus.devices = [{ id: "d", name: "Desk", os: "test", online: true, monitors: [] }];
-  vi.spyOn(screenApi, "start").mockResolvedValue({ share_id: "s", status: "waiting" });
-  vi.spyOn(screenApi, "current").mockResolvedValue({ share });
+  pairedDevices.devices = [{ id: "d", name: "Desk", os: "test", online: true, monitors: [] }];
+  vi.spyOn(helperApi, "start").mockResolvedValue({ share_id: "s", status: "waiting" });
+  vi.spyOn(helperApi, "current").mockResolvedValue({ share });
   vi.spyOn(walkthroughApi, "arm").mockResolvedValue({ ok: true });
   vi.spyOn(walkthroughApi, "stop").mockResolvedValue({ ok: true });
   const cancel = vi.spyOn(walkthroughApi, "cancel").mockResolvedValue({ ok: true });
@@ -96,9 +96,7 @@ async function refusedTake(inFlight?: { refuse?: (error: Error) => void }) {
   else finish.mockRejectedValueOnce(new ApiError(NO_PROCESS, 409)).mockResolvedValue({ message: { id: 1 } });
   const component = mount(WalkthroughControl, { target: document.body, props: { sources: sources() } });
   await settle();
-  button("Screen:")?.click();
-  await tick();
-  button("Share screen + record voice")?.click();
+  button("Record a walkthrough")?.click();
   await settle();
   button("Stop and send")?.click();
   await settle();
@@ -182,7 +180,7 @@ describe("a walkthrough the server refused for lack of a process", () => {
   it("gives the strip back to idle once the take is held, so the bubble is the only state", async () => {
     const { component } = await refusedTake();
     expect(document.querySelector('[aria-label="Walkthrough"]')).toBeNull();
-    expect(button("Screen:")).toBeDefined();
+    expect(button("Record a walkthrough")).toBeDefined();
     await unmount(component);
   });
 

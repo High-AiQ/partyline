@@ -9,12 +9,12 @@ DOORS = ("extras", "captain")
 
 
 @lru_cache(maxsize=1)
-def vocabulary() -> tuple[frozenset, frozenset]:
-    """The fixed sub-operation names and the screen element actions a label may carry."""
-    from .mcp import catalog, tools_captain, tools_control, tools_tasks
-    ops = (catalog.EXTRAS_OPS | catalog.SCREEN | set(tools_captain.OPERATIONS)
+def vocabulary() -> frozenset:
+    """The fixed sub-operation names a label may carry."""
+    from .mcp import catalog, tools_captain, tools_tasks
+    ops = (catalog.EXTRAS_OPS | set(tools_captain.OPERATIONS)
            | set(tools_tasks.OPERATIONS))
-    return frozenset(ops), frozenset(tools_control.ELEMENT_ACTION_PROPERTIES["action"]["enum"])
+    return frozenset(ops)
 
 
 def _word(value, allowed) -> str:
@@ -22,18 +22,14 @@ def _word(value, allowed) -> str:
 
 
 def sub_op(name: str, args) -> str:
-    """The door operation, or the screen action for ``screen_element_action``; "" when none.
+    """The door operation, if any.
 
     The same rule the MCP result telemetry uses, so the two tables join on (tool, sub-op): an
     operation outside the vocabulary is discarded, never kept.
     """
     args = args if isinstance(args, dict) else {}
-    ops, actions = vocabulary()
+    ops = vocabulary()
     op = _word(args.get("op"), ops) if name in DOORS else ""
-    inner = args.get("args") if name in DOORS else args
-    action = inner.get("action") if isinstance(inner, dict) else None
-    if (op or name) == "screen_element_action":
-        return _word(action, actions) or op
     return op
 
 
@@ -48,5 +44,5 @@ def tool_label(name, args=None) -> str | None:
             break
     if not SAFE_NAME.match(name):
         return "unknown"
-    sub = sub_op(name, args) if (ours or name in DOORS or name == "screen_element_action") else ""
+    sub = sub_op(name, args) if (ours or name in DOORS) else ""
     return f"{name}:{sub}" if sub else name

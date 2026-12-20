@@ -558,9 +558,13 @@ class RealStartTest(RotationFixture):
         preparing, proceed, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
         factory = self.make_adapter
 
-        async def prepare(runtime, att):
+        from partyline.resource_budget import claim_resume
+
+        async def prepare(*args, **kwargs):
+            claimed = await claim_resume(*args, **kwargs)
             preparing.set()
             await proceed.wait()
+            return claimed
 
         def gated_adapter(*args, **kwargs):
             adapter = factory(*args, **kwargs)
@@ -573,7 +577,7 @@ class RealStartTest(RotationFixture):
             adapter.start = gated_start
             return adapter
 
-        with patch("partyline.screen_workflow_skills.prepare_attachment", prepare), \
+        with patch("partyline.resource_budget.claim_resume", prepare), \
              patch.object(self, "make_adapter", gated_adapter), \
              patch("partyline.line_process_routes.DETACH_LOCK_TIMEOUT", 0.1):
             rotating = asyncio.create_task(self.rotate_worker())

@@ -14,123 +14,9 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from websockets.asyncio.server import serve as websocket_server
 
-from partyline_helper import cli, foreground, install_windows, launch, links, runtime, stopping, tray, version
+from partyline_helper import cli, install_windows, launch, links, runtime, stopping, tray, version
 from partyline_helper.status import Status
 from tests.screen_helper_fakes import FakeDesktop, FakeTerminal, request, serve
-
-
-class FakeUser32:
-    """Records Win32 calls; `foreground_after` lists which call counts of GetForegroundWindow match."""
-
-    def __init__(self, front=(), iconic=False, theirs=7):
-        self.calls, self.front, self.iconic, self.theirs, self.focused = [], list(front), iconic, theirs, None
-
-    def __getattr__(self, name):
-        def call(*args):
-            self.calls.append(name)
-            if name == "GetForegroundWindow":
-                return self.front.pop(0) if self.front else 0
-            if name == "IsIconic":
-                return self.iconic
-            if name == "GetWindowThreadProcessId":
-                return self.theirs
-            return 1
-        return call
-
-
-class ForegroundTests(unittest.TestCase):
-    kernel = SimpleNamespace(GetCurrentThreadId=lambda: 1)
-
-    def test_already_in_front_needs_nothing_more(self):
-        user = FakeUser32(front=[42])
-        self.assertTrue(foreground.bring_to_front(42, user, self.kernel))
-        self.assertEqual(user.calls, ["IsIconic", "ShowWindow", "SetWindowPos", "GetForegroundWindow"])
-
-    def test_minimised_windows_are_restored(self):
-        user = FakeUser32(front=[42], iconic=True)
-        foreground.bring_to_front(42, user, self.kernel)
-        self.assertEqual(user.calls[:2], ["IsIconic", "ShowWindow"])
-
-    def test_a_refused_foreground_borrows_the_input_queue_then_taps_alt_then_succeeds(self):
-        # not front, (thread lookup), after SetForegroundWindow: still not front, after Alt: yes
-        user = FakeUser32(front=[0, 99, 0, 42])
-        self.assertTrue(foreground.bring_to_front(42, user, self.kernel))
-        self.assertEqual(user.calls.count("AttachThreadInput"), 2)  # attach, then detach
-        self.assertEqual(user.calls.count("keybd_event"), 2)  # Alt down and up
-        self.assertEqual(user.calls.count("SetForegroundWindow"), 2)
-        self.assertNotIn("FlashWindowEx", user.calls)
-
-    def test_when_windows_still_refuses_the_taskbar_button_flashes(self):
-        user = FakeUser32(front=[0, 99, 0, 0])
-        self.assertFalse(foreground.bring_to_front(42, user, self.kernel))
-        self.assertEqual(user.calls[-1], "FlashWindowEx")
-
-    def test_no_attach_when_the_foreground_thread_is_ours_or_unknown(self):
-        for theirs in (1, 0):
-            user = FakeUser32(front=[0, 99, 0, 42], theirs=theirs)
-            foreground.bring_to_front(42, user, self.kernel)
-            self.assertNotIn("AttachThreadInput", user.calls)
-
-    def test_flash_asks_to_flash_until_foreground(self):
-        seen = []
-        foreground.flash_taskbar(5, SimpleNamespace(FlashWindowEx=lambda ref: seen.append(ref._obj)))
-        self.assertEqual(seen[0].hwnd, 5)
-        self.assertEqual(seen[0].dwFlags, foreground.FLASHW_ALL | foreground.FLASHW_TIMERNOFG)
-
-
-class FakeRoot:
-    def __init__(self, handle="0x2a"):
-        self.calls, self.handle, self.scheduled = [], handle, []
-
-    def __getattr__(self, name):
-        def call(*args):
-            self.calls.append((name, args))
-            return {"wm_frame": self.handle, "winfo_reqwidth": 400, "winfo_reqheight": 200,
-                    "winfo_screenwidth": 1000, "winfo_screenheight": 900}.get(name)
-        return call
-
-    def after(self, ms, fn):
-        self.scheduled.append((ms, fn))
-
-
-class RaiseWindowTests(unittest.TestCase):
-    def test_off_windows_it_lifts_and_focuses(self):
-        root = FakeRoot()
-        self.assertTrue(foreground.raise_window(root, windows=False))
-        names = [name for name, _ in root.calls]
-        self.assertIn("lift", names)
-        self.assertIn("focus_force", names)
-        self.assertIn(("attributes", ("-topmost", True)), root.calls)
-
-    def test_on_windows_the_tk_frame_handle_goes_to_bring_to_front(self):
-        root, seen = FakeRoot("0x2a"), []
-        bring = lambda hwnd, user, kernel: seen.append((hwnd, user, kernel)) or True  # noqa: E731
-        self.assertTrue(foreground.raise_window(root, bring, lambda: ("u", "k"), windows=True))
-        self.assertEqual(seen, [(42, "u", "k")])
-
-    def test_errors_are_swallowed_and_report_not_foreground(self):
-        def broken():
-            raise OSError("no user32")
-        self.assertFalse(foreground.raise_window(FakeRoot(), libraries=broken, windows=True))
-        self.assertFalse(foreground.raise_window(FakeRoot("nonsense"), Mock(), lambda: (1, 2), windows=True))
-
-    def test_keep_raising_retries_until_in_front_or_out_of_tries(self):
-        root = FakeRoot()
-        results = iter([False, False, True])
-        foreground.keep_raising(root, lambda r: next(results), tries=6, delay_ms=300)
-        for _ in range(3):
-            root.scheduled.pop(0)[1]()
-        self.assertEqual(root.scheduled, [])
-        root = FakeRoot()
-        foreground.keep_raising(root, lambda r: False, tries=3, delay_ms=300)
-        for _ in range(3):
-            root.scheduled.pop(0)[1]()
-        self.assertEqual(root.scheduled, [])  # gave up after three, never raised again
-
-    def test_the_dialog_is_centred_a_third_down(self):
-        root = FakeRoot()
-        foreground.center(root)
-        self.assertIn(("geometry", ("+300+233",)), root.calls)
 
 
 class FakeLock:
@@ -328,23 +214,8 @@ class TrayTests(unittest.TestCase):
         shown = tray.start_tray(status, FAKE_BACKEND)
         icon = FakeIcon.instances[0]
         self.assertTrue(icon.running)
-        label, chrome, stop, stop_all, choose_window, end_tools, end_checks = icon.menu[:7]
+        label, stop, end_tools, end_checks = icon.menu[:4]
         quit_item = next(item for item in icon.menu if item.text == "Quit Partyline Helper")
-        self.assertEqual(chrome.text(None), "Chrome: not installed")
-        status.chrome = "Chrome: extension connected"
-        self.assertEqual(chrome.text(None), "Chrome: extension connected")
-        status.chrome = ""
-        self.assertEqual((stop.text, stop_all.text), ("Stop screen sharing", "Stop all sharing"))
-        picked, revoked = [], []
-        status.choose_window, status.stop_window = lambda: picked.append(1), lambda: revoked.append(1)
-        choose_window.action()
-        self.assertEqual(picked, [1])
-        self.assertFalse(stop_all.enabled(None))
-        status.window_title = "Editor"
-        self.assertTrue(stop_all.enabled(None))
-        stop_all.action()
-        self.assertEqual(revoked, [1])
-        status.window_title = None
         self.assertEqual(end_tools.text, "End agent session")
         self.assertFalse(end_tools.enabled(None))
         self.assertEqual(end_checks.text, "Stop render checks")
@@ -362,29 +233,16 @@ class TrayTests(unittest.TestCase):
         self.assertEqual(ended, [1])
         self.assertEqual(label.text(None), "Not connected to Partyline")
         self.assertFalse(stop.enabled(None))
-        access = next(item for item in icon.menu if item.text ==
-                      "Let agents on my lines see and use my windows")
-        self.assertFalse(access.checked(None))
-        self.assertFalse(access.enabled(None))
-        enabled = []
-        status.window_access_toggle = enabled.append
-        status.state = "paired"
-        self.assertTrue(access.enabled(None))
-        access.action()
-        self.assertEqual(enabled, [True])
-        status.state = "offline"
         stops, quits = [], []
         status.stop_share, status.quit = lambda: stops.append(1), lambda: quits.append(1)
         status.set("paired")
         status.set("sharing")
         self.assertTrue(stop.enabled(None))
-        self.assertTrue(stop_all.enabled(None))
-        self.assertEqual(label.text(None), "Sharing part of your screen; window access is off")
+        self.assertEqual(label.text(None), "Sharing part of your screen")
         self.assertIn("Sharing", icon.title)
         stop.action()
-        stop_all.action()
         quit_item.action()
-        self.assertEqual((stops, quits, revoked), ([1, 1], [1], [1, 1]))
+        self.assertEqual((stops, quits), ([1], [1]))
         self.assertEqual(icon.updates, 3)  # the post-start redraw, then paired and sharing
         status.attention("Answer me")
         self.assertEqual(icon.notified, [("Answer me", "Partyline Helper")])
@@ -392,26 +250,9 @@ class TrayTests(unittest.TestCase):
         self.assertTrue(icon.stopped)
         shown.stop()  # idempotent
 
-    def test_each_window_menu_stops_only_its_own_grant(self):
-        status = Status()
-        status.window_grants = {"first": "Editor → @builder «Dev»", "second": "Browser → @designer «Design»"}
-        stopped = []
-        status.stop_window_grant = stopped.append
-        shown = tray.start_tray(status, FAKE_BACKEND)
-        menu = shown.icon.menu
-        windows = [item for item in menu if "→" in str(item.text)]
-        self.assertEqual(2, len(windows))
-        windows[0].action[0].action()
-        windows[1].action[0].action()
-        self.assertEqual(["first", "second"], stopped)
-        status.window_grants = {"second": status.window_grants["second"]}
-        status.changed()
-        self.assertEqual(1, len([item for item in shown.icon.menu if "→" in str(item.text)]))
-        shown.stop()
-
     def test_each_state_has_its_own_colour_and_a_tray_that_cannot_start_is_none(self):
         pixels = {state: tray.draw_icon(state).getpixel((32, 32)) for state in tray.COLORS}
-        self.assertEqual(len(set(pixels.values())), 5)
+        self.assertEqual(len(set(pixels.values())), len(tray.COLORS))
 
         def broken(*a, **k):
             raise RuntimeError("no tray on this desktop")
@@ -478,67 +319,20 @@ class Win32LikeIcon(FakeIcon):
         return entry.action[0].action() if isinstance(entry.action, list) else entry.action()
 
 
-class WindowStopInTheTrayTests(unittest.TestCase):
-    """A person must be able to end a window share from the tray: the shared window's long title made
-    pystray raise on the tooltip, which skipped the menu update until a later redraw happened to succeed."""
-
+class TrayFailureTests(unittest.TestCase):
     def start(self):
         status = Status()
-        status.stop_window_grant = lambda ident: self.revoke(status, ident)
-        self.grants = {}
         shown = tray.start_tray(status, SimpleNamespace(Icon=Win32LikeIcon, Menu=FAKE_BACKEND.Menu,
                                                          MenuItem=FAKE_BACKEND.MenuItem))
         return status, shown
 
-    def revoke(self, status, ident):
-        self.grants.pop(ident, None)
-        self.publish(status)
-
-    def publish(self, status):
-        status.window_grants = dict(self.grants)
-        status.window_title = "; ".join(self.grants.values()) or None
-        status.changed()
-
-    def test_a_grant_with_a_long_title_shows_its_stop_and_stop_ends_it(self):
-        status, shown = self.start()
-        printed = io.StringIO()
-        tab = "a very long browser tab title " * 4
-        self.grants["w1"] = f"Partyline — {tab} → @opus5 «partyline dev»"
-        with contextlib.redirect_stdout(printed):
-            self.publish(status)
-        icon = shown.icon
-        windows = [str(item.text) for item in icon.native if "→" in str(item.text)]
-        self.assertEqual(windows, [self.grants["w1"]])
-        self.assertLessEqual(len(icon.title), 128)
-        self.assertEqual(printed.getvalue(), "")  # nothing failed: the tooltip is cut to fit
-        self.assertTrue(next(i for i in icon.native if i.text == "Stop all sharing").enabled(None))
-        icon.clicked(self.grants["w1"])
-        self.assertEqual(self.grants, {})
-        self.assertEqual([i for i in icon.native if "→" in str(i.text)], [])
-        self.assertFalse(next(i for i in icon.native if i.text == "Stop all sharing").enabled(None))
-
-    def test_grants_revoked_elsewhere_leave_the_menu_and_stop_all_ends_everything(self):
-        status, shown = self.start()
-        stopped = []
-        status.stop_share = lambda: stopped.append("screen")
-        status.stop_window = lambda: stopped.append("windows")
-        self.grants.update(a="A → @x «L»", b="B → @y «M»")
-        self.publish(status)
-        self.assertEqual(2, len([i for i in shown.icon.native if "→" in str(i.text)]))
-        del self.grants["a"]  # the server or the web revoked it
-        self.publish(status)
-        self.assertEqual(["B → @y «M»"], [str(i.text) for i in shown.icon.native if "→" in str(i.text)])
-        shown.icon.clicked("Stop all sharing")
-        self.assertEqual(stopped, ["screen", "windows"])
-
     def test_a_failing_tray_step_is_logged_once_and_does_not_skip_the_others(self):
         status, shown = self.start()
         printed = io.StringIO()
-        self.grants["w"] = "W → @x «L»"
         shown.icon.update_menu = Mock(side_effect=RuntimeError("no menu"))
         with contextlib.redirect_stdout(printed):
-            self.publish(status)
-            self.publish(status)
+            status.changed()
+            status.changed()
         self.assertEqual(1, printed.getvalue().count("Tray menu update failed"))
         self.assertEqual(shown.icon.icon.getpixel((32, 32)), tray.draw_icon("offline").getpixel((32, 32)))
 
@@ -549,14 +343,6 @@ class WindowStopInTheTrayTests(unittest.TestCase):
             self.assertLessEqual(tray.units(cut), 127)
             self.assertTrue(cut.endswith("…"))
             cut.encode("utf-16-le")  # a split surrogate pair would not encode
-        status, shown = self.start()
-        self.grants["w"] = "😀" * 120 + " → @x «L»"
-        printed = io.StringIO()
-        with contextlib.redirect_stdout(printed):
-            self.publish(status)
-        self.assertEqual("", printed.getvalue())
-        self.assertLessEqual(tray.units(shown.icon.title), 128)
-
     def test_start_and_stop_failures_are_logged_and_never_end_the_helper(self):
         class Broken(FakeIcon):
             def run_detached(self, setup=None):
@@ -587,8 +373,8 @@ class StartupRaceTests(unittest.TestCase):
                                    text=text, action=action, enabled=enabled, **kwargs))
 
     def assert_paired(self, icon):
-        self.assertEqual(icon.icon.getpixel((32, 32)), tray.draw_icon("window_off").getpixel((32, 32)))
-        self.assertEqual(icon.title, "Partyline Helper: Paired with Partyline; window access is off")
+        self.assertEqual(icon.icon.getpixel((32, 32)), tray.draw_icon("paired").getpixel((32, 32)))
+        self.assertEqual(icon.title, "Partyline Helper: Paired with Partyline")
 
     def test_pairing_while_the_icon_is_built_is_not_lost(self):
         status = Status()
@@ -666,11 +452,9 @@ class StartupRaceTests(unittest.TestCase):
         self.assertIsNone(icon.drawn)
         icon.setup(icon)
         colour = lambda image: image.getpixel((32, 32))  # noqa: E731
-        self.assertEqual(colour(icon.drawn), colour(tray.draw_icon("window_off")))
+        self.assertEqual(colour(icon.drawn), colour(tray.draw_icon("paired")))
         shown.refresh("offline")  # a stale argument: the latest state wins
-        self.assertEqual(colour(icon.drawn), colour(tray.draw_icon("window_off")))
-        status.set("control")
-        self.assertEqual(colour(icon.drawn), colour(tray.draw_icon("window_off")))
+        self.assertEqual(colour(icon.drawn), colour(tray.draw_icon("paired")))
 
     def test_the_normal_ordering_still_pairs_the_icon(self):
         status = Status()
@@ -752,15 +536,6 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(states, ["paired", "sharing", "paired", "offline"])
         self.assertIsNone(status.stop_share)
 
-    async def test_agent_control_shows_in_the_status(self):
-        from partyline_helper.control import border_mode
-        session = SimpleNamespace(status=Status(), border=None)
-        border_mode(session, "control")
-        self.assertEqual(session.status.state, "control")
-        border_mode(session, "share")
-        self.assertEqual(session.status.state, "sharing")
-
-
 class FrozenLaunchTests(unittest.TestCase):
     def test_a_frozen_exe_launches_itself_and_is_never_ephemeral(self):
         with patch.object(sys, "frozen", True, create=True), patch.object(sys, "executable", "C:/H/PH.exe"):
@@ -784,14 +559,6 @@ class FrozenLaunchTests(unittest.TestCase):
 
 
 class SelfCheckTests(unittest.TestCase):
-    def test_windows_checks_comtypes_and_generated_uia(self):
-        loaded = []
-        init = Mock()
-        runtime.selfcheck(load=loaded.append, windows=True, initialize=init)
-        init.assert_called_once()
-        self.assertIn("comtypes.client", loaded)
-        self.assertIn("comtypes.gen.UIAutomationClient", loaded)
-
     def test_reports_each_module_that_fails_to_import(self):
         def load(name):
             if name == "pystray":
@@ -832,8 +599,8 @@ class CliWindowsCommandsTests(unittest.TestCase):
     def test_a_failed_stop_exits_nonzero_and_says_why(self):
         stuck = (False, "The helper (pid 7) did not stop; end it in Task Manager.")
         with patch.object(links, "stop_helper", return_value=stuck), \
-                patch("partyline_helper.consent_dialog.notify") as told, \
-                patch("partyline_helper.consent_dialog.interactive", return_value=False), \
+                patch("partyline_helper.prompts.notify") as told, \
+                patch("partyline_helper.prompts.interactive", return_value=False), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 self.assertRaises(SystemExit) as leaving:
             cli.main(["stop"])
@@ -905,26 +672,26 @@ class DetachedRunUsesDialogsTests(unittest.IsolatedAsyncioTestCase):
                 patch("partyline_helper.client.serve", new=Mock()), \
                 patch.object(cli.asyncio, "run", side_effect=lambda work: work.close()), \
                 patch("partyline_helper.links.claim_run", return_value=True), \
-                patch("partyline_helper.consent_dialog.interactive", return_value=terminal), \
+                patch("partyline_helper.prompts.interactive", return_value=terminal), \
                 patch.object(sys, "frozen", frozen, create=True), \
                 contextlib.redirect_stdout(io.StringIO()):
             cli.main([*argv, "--no-border", "--no-tray"])
         return building.call_args.kwargs["dialog"]
 
     def test_a_detached_log_run_picks_the_dialog_even_though_stdin_looks_like_a_terminal(self):
-        from partyline_helper import consent_dialog
-        self.assertIs(self.terminal_dialog(["run", "--log", "helper.log"]), consent_dialog.confirm)
+        from partyline_helper import prompts
+        self.assertIs(self.terminal_dialog(["run", "--log", "helper.log"]), prompts.confirm)
 
     def test_the_frozen_exe_always_picks_the_dialog(self):
-        from partyline_helper import consent_dialog
-        self.assertIs(self.terminal_dialog(["run"], frozen=True), consent_dialog.confirm)
+        from partyline_helper import prompts
+        self.assertIs(self.terminal_dialog(["run"], frozen=True), prompts.confirm)
 
     def test_a_run_from_a_real_terminal_keeps_the_prompt(self):
         self.assertIsNone(self.terminal_dialog(["run"]))
-        from partyline_helper import consent_dialog
-        self.assertIs(self.terminal_dialog(["run"], terminal=False), consent_dialog.confirm)
+        from partyline_helper import prompts
+        self.assertIs(self.terminal_dialog(["run"], terminal=False), prompts.confirm)
 
-    async def test_control_consent_in_that_mode_asks_the_dialog_and_prints_no_prompt(self):
+    async def test_tool_consent_in_that_mode_asks_the_dialog_and_prints_no_prompt(self):
         from partyline_helper.terminal import Terminal
         asked = []
 
@@ -933,7 +700,7 @@ class DetachedRunUsesDialogsTests(unittest.IsolatedAsyncioTestCase):
             return True
         terminal = Terminal(read_stdin=False, dialog=dialog)
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertTrue(await terminal.ask("Allow agent control? [y/N] ", dialog=("Control", "Allow?")))
+            self.assertTrue(await terminal.ask("Allow tool access? [y/N] ", dialog=("Control", "Allow?")))
         self.assertEqual((asked, out.getvalue()), ([("Control", "Allow?")], ""))
 
 

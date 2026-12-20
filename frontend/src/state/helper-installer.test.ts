@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { screenApi } from "../lib/screen-api";
+import { helperApi } from "../lib/helper-api";
 import { helperInstaller } from "./helper-installer.svelte.js";
 
 const INSTALLER = {
@@ -16,7 +16,7 @@ afterEach(() => {
 
 describe("helper installer link", () => {
   it("is the server's exact-version GitHub release URL and is asked for once", async () => {
-    const installer = vi.spyOn(screenApi, "installer").mockResolvedValue(INSTALLER);
+    const installer = vi.spyOn(helperApi, "installer").mockResolvedValue(INSTALLER);
     await Promise.all([helperInstaller.ensure(), helperInstaller.ensure()]);
     await helperInstaller.ensure();
     expect(installer).toHaveBeenCalledTimes(1);
@@ -30,7 +30,7 @@ describe("helper installer link", () => {
   });
 
   it("stays empty after a failed lookup and tries again on the next call", async () => {
-    const installer = vi.spyOn(screenApi, "installer").mockRejectedValueOnce(new Error("down"));
+    const installer = vi.spyOn(helperApi, "installer").mockRejectedValueOnce(new Error("down"));
     await helperInstaller.ensure();
     expect(helperInstaller.info).toBeNull();
     installer.mockResolvedValue(INSTALLER);

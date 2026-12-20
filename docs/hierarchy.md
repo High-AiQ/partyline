@@ -1617,7 +1617,7 @@ to preserve accepted SHAs whenever possible. Report conflicts that cannot be res
 For version conflicts, keep the batch numbers the captain supplies in the goal.
 On the initial pass, run every suite named by the repository's `AGENTS.md`. For partyline that
 means the capped full suite, ≥90% coverage, full frontend verify and build,
-`node --test partyline_chrome/*.test.js` and every e2e suite (`tests/ui/`). Keep frontend builds
+and every e2e suite (`tests/ui/`). Keep frontend builds
 sequential with backend tests.
 For a backend and a frontend repo, use one suite, one combined end-to-end run:
 

@@ -34,7 +34,7 @@ import { lineLiveState } from "./line-live-state.svelte.js";
 import { presenceSync } from "./presence-coordinator.svelte.js";
 import { draft } from "./draft.svelte.js";
 import { LinePins } from "./line-pins.svelte.js";
-import type { ScreenShare } from "../lib/screen-api";
+import type { ScreenShare } from "../lib/helper-api";
 
 export interface RoomNotice {
   message: string;

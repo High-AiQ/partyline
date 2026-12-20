@@ -2,7 +2,7 @@
 import type { WireIdentity } from "../lib/wire-commands";
 import type { HelloEvent } from "../lib/contracts";
 import { storageCleanup } from "./storage-cleanup.svelte.js";
-import { screenStatus } from "./screen-status.svelte.js";
+import { pairedDevices } from "./paired-devices.svelte.js";
 import { room } from "./room.svelte.js";
 import { session } from "./session.svelte.js";
 import { voicePresets } from "./voice-presets.svelte.js";
@@ -16,8 +16,7 @@ export function connectAccountWire(identity: WireIdentity, handshake: (hello: He
     identity,
     (event) => {
       if (event.type === "screen_snapshot") {
-        screenStatus.indicators = event.indicators;
-        screenStatus.devices = event.devices;
+        pairedDevices.devices = event.devices;
       } else if (event.type === "storage_cleanup_status") {
         storageCleanup.receive(event.status);
       } else if (event.type === "asr_presets_changed") {

@@ -27,7 +27,7 @@ BASH = {"type": "tool_use", "name": "Bash", "input": {"command": SECRET}}
 CAPTAIN = {"type": "tool_use", "name": "mcp__partyline__captain",
            "input": {"op": "accept", "args": {"note": SECRET}}}
 EXTRAS = {"type": "tool_use", "name": "mcp__partyline__extras",
-          "input": {"op": "screen_element_action", "args": {"action": "invoke", "element": SECRET}}}
+          "input": {"op": "upload_file", "args": {"action": "invoke", "element": SECRET}}}
 HOSTILE = {"type": "tool_use", "name": "mcp__partyline__extras",
            "input": {"op": SECRET, "args": {"action": SECRET}}}
 

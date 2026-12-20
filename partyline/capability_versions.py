@@ -32,7 +32,7 @@ class CapabilityVersions:
         self._closed = False
         self._db = db
         self._tables = {"attachments", "conversations", "conversation_write_grants",
-                        "task_reviews", "screen_line_window_grants", "line_bridges"}
+                        "task_reviews", "line_bridges"}
         if db is not None:
             db.events.callbacks.add(self.changed_by_sql)
 

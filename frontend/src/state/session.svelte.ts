@@ -1,4 +1,4 @@
-import { screenStatus } from "./screen-status.svelte.js";
+import { pairedDevices } from "./paired-devices.svelte.js";
 /**
  * The authenticated operator, and the things that belong to the server rather
  * than to a line: the adapter registry, saved presets, and version badge.
@@ -79,8 +79,7 @@ class Session {
 
   clearSession(): void {
     clearStoredTokens();
-    screenStatus.devices = [];
-    screenStatus.indicators = [];
+    pairedDevices.devices = [];
     this.user = null;
     this.authReady = true;
   }

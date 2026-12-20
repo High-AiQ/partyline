@@ -64,7 +64,7 @@ Filename: "{#BinaryDir}\{#AppExe}"; Parameters: "uninstall"; Flags: runhidden wa
 Type: filesandordirs; Name: "{app}"
 
 [Messages]
-FinishedLabel=Partyline Helper is installed (once paired it shows a round icon in the system tray).%n%nNext, in Partyline open "Computers / Share screen", choose "Pair a computer", then click "Pair with installed helper".
+FinishedLabel=Partyline Helper is installed (once paired it shows a round icon in the system tray).%n%nNext, in Partyline open "Settings > Computers", choose "Pair this computer with Partyline", then click "Pair with installed helper".
 
 [Code]
 // The helper's own executable: the registered one wins, so a rollback restores the right registration even when
@@ -92,30 +92,13 @@ begin
     Result := Exec(Exe, 'stop', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
 end;
 
-// Ask Chrome's native host to release its files. The extension reconnects by itself about a minute after this
-// (60 s), so it must be asked only when the files are about to be replaced or deleted, never before a dialog
-// the person may leave open. Only a helper that registered the Chrome host (1.5.0 or later) has one to pause;
-// an older helper does not know `suspend-chrome`, and its refusal must not block anything. An automatic
-// update never asks: it installs into a new version folder and the host keeps its old one.
-function ChromeHostReleased: Boolean;
-var
-  Exe: String;
-  Code: Integer;
-begin
-  Exe := HelperExe;
-  Result := True;
-  if (ExpandConstant('{param:AUTOUPDATE|0}') <> '1') and FileExists(Exe)
-     and RegKeyExists(HKCU, 'Software\Google\Chrome\NativeMessagingHosts\io.partyline.chrome') then
-    Result := Exec(Exe, 'suspend-chrome', '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
-end;
-
 // An upgrade replaces files that a running helper holds open: stop it first, or do not install.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
-  if not (HelperStopped and ChromeHostReleased) then
+  if not HelperStopped then
     Result := 'Partyline Helper is still running and could not be stopped. Quit it from its tray icon (or end ' +
-              'PartylineHelper.exe in Task Manager), disable Partyline Chrome at chrome://extensions, then run this installer again.';
+              'PartylineHelper.exe in Task Manager), then run this installer again.';
 end;
 
 function InitializeUninstall: Boolean;
@@ -123,17 +106,9 @@ begin
   Result := HelperStopped;
   if not Result then
     MsgBox('Partyline Helper is still running and could not be stopped. Quit it from its tray icon (or end ' +
-           'PartylineHelper.exe in Task Manager), disable Partyline Chrome at chrome://extensions, then uninstall again.', mbError, MB_OK);
+           'PartylineHelper.exe in Task Manager), then uninstall again.', mbError, MB_OK);
 end;
 
-// The uninstall confirmation may stay open for minutes: release the Chrome host only once removal starts.
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
-  if CurUninstallStep = usUninstall then
-    if not ChromeHostReleased then
-      MsgBox('Partyline Chrome''s native host could not be released. If some files remain, close Chrome and ' +
-             'delete the Partyline Helper folder.', mbInformation, MB_OK);
-end;
 
 // A silent install (CI, scripted upgrade) does not open dialogs unless asked with /START=1.
 function ShouldStartHelper: Boolean;

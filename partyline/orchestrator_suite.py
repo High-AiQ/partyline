@@ -32,7 +32,7 @@ SUITE = (
     'numbers the captain gives in the goal. '
     f'{SUITE_TEST_SCOPE}'
     'For a full partyline pass run ./scripts/capped-test, uv run --locked coverage report (>=90%), '
-    'the full frontend npm run verify then npm run build, node --test partyline_chrome/*.test.js, '
+    'the full frontend npm run verify then npm run build, '
     'and all e2e suites (tests/ui/); run frontend builds and backend tests sequentially. '
     'End with deliver(what, where), optionally passing repositories=[{repository, sha}, ...]: '
     'name each integration branch and SHA, give pass/fail per suite and the commands run, and record '
