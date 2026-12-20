@@ -14,6 +14,7 @@ export const SECTION_IDS = [
   "resources",
   "storage",
   "computers",
+  "desktop-drive",
   "advanced",
   "about",
 ] as const;

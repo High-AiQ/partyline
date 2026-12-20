@@ -1,0 +1,167 @@
+import { flushSync, mount, tick, unmount } from "svelte";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import DesktopDriveControl from "./DesktopDriveControl.svelte";
+import { desktopDriveApi } from "../../lib/desktop-drive-api";
+import { desktopDrive } from "../../state/desktop-drive.svelte.js";
+import { room } from "../../state/room.svelte.js";
+
+async function settle(): Promise<void> {
+  for (let turn = 0; turn < 10; turn++) await tick();
+}
+
+afterEach(() => {
+  desktopDrive.reset();
+  room.conversation = null;
+  vi.restoreAllMocks();
+  document.body.replaceChildren();
+});
+
+describe("DesktopDriveControl", () => {
+  it("renders nothing when no drive-capable computer is online and no session is active", async () => {
+    const component = mount(DesktopDriveControl, { target: document.body });
+    try {
+      await settle();
+      expect(document.querySelector("[data-desktop-drive-control]")).toBeNull();
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("connects in 1 click when a single drive-capable computer is online", async () => {
+    room.conversation = {
+      id: "conv-1",
+      name: "ops",
+      topic: "",
+      created_at: 1,
+      archived_at: null,
+      live_count: 0,
+    };
+    desktopDrive.devices = [{ device_id: "dev-1", name: "Studio", os: "darwin" }];
+    const connect = vi.spyOn(desktopDriveApi, "connect").mockResolvedValue({
+      owner_label: "Human",
+      device_id: "dev-1",
+      conv_id: "conv-1",
+      attachment_id: null,
+      session_id: "sess-1",
+      line_name: "ops",
+      status: "idle",
+      text: "Connected",
+    });
+
+    const component = mount(DesktopDriveControl, { target: document.body });
+    try {
+      await settle();
+      const button = document.querySelector<HTMLButtonElement>("[data-desktop-connect]");
+      expect(button?.textContent).toContain("Connect");
+      button?.click();
+      await settle();
+
+      expect(connect).toHaveBeenCalledWith({ device_id: "dev-1", conv_id: "conv-1" });
+      expect(document.querySelector("[data-desktop-status-pill]")?.textContent).toContain("Ready");
+      expect(document.querySelector("[data-desktop-hud-text]")?.textContent).toContain("Connected");
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("shows a device picker popover when multiple drive-capable computers are online", async () => {
+    desktopDrive.devices = [
+      { device_id: "dev-1", name: "Laptop", os: "darwin" },
+      { device_id: "dev-2", name: "Workstation", os: "linux" },
+    ];
+    const connect = vi.spyOn(desktopDriveApi, "connect").mockResolvedValue({
+      owner_label: "Human",
+      device_id: "dev-2",
+      conv_id: null,
+      attachment_id: null,
+      session_id: "sess-2",
+      line_name: null,
+      status: "idle",
+      text: "Connected",
+    });
+
+    const component = mount(DesktopDriveControl, { target: document.body });
+    try {
+      await settle();
+      const trigger = document.querySelector<HTMLButtonElement>("[data-desktop-connect-picker]");
+      trigger?.click();
+      flushSync();
+
+      const menu = document.querySelector("[data-desktop-device-menu]");
+      expect(menu?.textContent).toContain("Laptop");
+      expect(menu?.textContent).toContain("Workstation");
+
+      document.querySelector<HTMLButtonElement>('[data-desktop-device-option="dev-2"]')?.click();
+      await settle();
+
+      expect(connect).toHaveBeenCalledWith({ device_id: "dev-2", conv_id: null });
+      expect(document.querySelector("[data-desktop-device-menu]")).toBeNull();
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("shows live status, submits text utterances, collapses the bar, and disconnects agent sessions", async () => {
+    desktopDrive.devices = [{ device_id: "dev-1", name: "Workstation", os: "linux" }];
+    desktopDrive.active = {
+      owner_label: "builder",
+      device_id: "dev-1",
+      conv_id: "conv-1",
+      attachment_id: "att-1",
+      session_id: "sess-3",
+      line_name: "release",
+      status: "driving",
+      text: "Clicking Run Tests",
+    };
+
+    const utterance = vi.spyOn(desktopDriveApi, "utteranceText").mockResolvedValue({
+      ok: true,
+      status: "done",
+      summary: "Scrolled down",
+      said: [],
+      actions: [],
+      paused_by_user: false,
+      user_clicks: [],
+    });
+    const disconnect = vi
+      .spyOn(desktopDriveApi, "disconnect")
+      .mockResolvedValue({ ok: true, status: "disconnected" });
+
+    const component = mount(DesktopDriveControl, { target: document.body });
+    try {
+      await settle();
+      expect(document.querySelector("[data-desktop-status-pill]")?.textContent).toContain("Driving");
+      expect(document.querySelector("[data-desktop-status-pill]")?.textContent).toContain("builder");
+      expect(document.querySelector("[data-desktop-hud-text]")?.textContent).toContain("Clicking Run Tests");
+
+      const input = document.querySelector<HTMLInputElement>("#desktopDriveUtterance");
+      const form = document.querySelector<HTMLFormElement>("[data-desktop-utterance-form]");
+      if (!input || !form) throw new Error("missing utterance controls");
+      input.value = "scroll down";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+      form.requestSubmit();
+      await settle();
+
+      expect(utterance).toHaveBeenCalledWith("scroll down");
+      expect(input.value).toBe("");
+
+      // Toggle live bar collapsed and re-expanded via the status pill.
+      document.querySelector<HTMLButtonElement>("[data-desktop-status-pill]")?.click();
+      flushSync();
+      expect(document.querySelector("#desktopDriveLiveBar")).toBeNull();
+
+      document.querySelector<HTMLButtonElement>("[data-desktop-status-pill]")?.click();
+      flushSync();
+      expect(document.querySelector("#desktopDriveLiveBar")).not.toBeNull();
+
+      // 1-click disconnect revokes even an agent-owned session immediately.
+      document.querySelector<HTMLButtonElement>("[data-desktop-disconnect]")?.click();
+      await settle();
+      expect(disconnect).toHaveBeenCalledOnce();
+      expect(desktopDrive.active).toBeNull();
+    } finally {
+      await unmount(component);
+    }
+  });
+});

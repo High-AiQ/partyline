@@ -6,6 +6,7 @@
   import Gate from "./components/Gate.svelte";
   import WireBanner from "./components/WireBanner.svelte";
   import ApprovalsBanner from "./components/ApprovalsBanner.svelte";
+  import DesktopDriveApprovalBanner from "./components/chat/DesktopDriveApprovalBanner.svelte";
   import InstanceBanner from "./components/InstanceBanner.svelte";
   import Rail from "./components/rail/Rail.svelte";
   import TopBar from "./components/chat/TopBar.svelte";
@@ -23,6 +24,7 @@
   import { draft } from "./state/draft.svelte.js";
   import { layout } from "./state/layout.svelte.js";
   import { theme } from "./state/theme.svelte.js";
+  import { desktopDrive } from "./state/desktop-drive.svelte.js";
 
   $effect(() => layout.watch());
   $effect(() => theme.watch());
@@ -81,6 +83,7 @@
       connect();
     } else if (!signedIn && wasSignedIn) {
       room.leave();
+      desktopDrive.reset();
       dialogs.closeAll();
       layout.close();
     }
@@ -147,6 +150,7 @@
       {/if}
       <TopBar />
       <Feed />
+      <DesktopDriveApprovalBanner />
       {#if room.conversation}
         <!-- Pending decisions take flow space above the composer at every width. -->
         <ApprovalsBanner />

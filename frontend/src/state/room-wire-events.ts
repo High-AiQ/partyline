@@ -9,6 +9,7 @@ import { resources } from "./resources.svelte.js";
 import { pairedDevices } from "./paired-devices.svelte.js";
 import { storageCleanup } from "./storage-cleanup.svelte.js";
 import { voicePresets } from "./voice-presets.svelte.js";
+import { desktopDrive } from "./desktop-drive.svelte.js";
 
 export interface RoomWireSink extends RefusalTarget {
   conversation: Conversation | null;
@@ -123,6 +124,10 @@ export function onRoomWireEvent(room: RoomWireSink, event: WireEvent, context: W
       break;
     case "asr_presets_changed":
       voicePresets.receive(event.settings);
+      break;
+    case "desktop_status":
+    case "desktop_approval":
+      desktopDrive.applyEvent(event);
       break;
     case "error":
       if (event.conversation_id === convId) handleWireError(room, event, context);

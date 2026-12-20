@@ -8,6 +8,7 @@ import { session } from "./session.svelte.js";
 import { voicePresets } from "./voice-presets.svelte.js";
 import { resources } from "./resources.svelte.js";
 import { restart } from "./restart.svelte.js";
+import { desktopDrive } from "./desktop-drive.svelte.js";
 import { wire } from "./wire.svelte.js";
 
 export function connectAccountWire(identity: WireIdentity, handshake: (hello: HelloEvent) => void): void {
@@ -26,6 +27,8 @@ export function connectAccountWire(identity: WireIdentity, handshake: (hello: He
       } else if (event.type === "restart_request") {
         // Broadcast to every wire, this one included: no line has to be open to decide it.
         restart.apply(event.request);
+      } else if (event.type === "desktop_status" || event.type === "desktop_approval") {
+        desktopDrive.applyEvent(event);
       }
     },
     () => undefined,

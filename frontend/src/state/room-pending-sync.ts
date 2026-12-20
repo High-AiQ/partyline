@@ -11,6 +11,7 @@ import { fence } from "./fence.svelte.js";
 import { writeSet } from "./write-set.svelte.js";
 import { approvals } from "./approvals.svelte";
 import { memoryRequest } from "./memory-request.svelte.js";
+import { desktopDrive } from "./desktop-drive.svelte.js";
 
 export function ignoreBackgroundFailure(): void {
   // Best-effort refreshes already have a primary UI state to preserve.
@@ -25,6 +26,7 @@ export function applyHelloPending(hello: HelloEvent, reconnected: boolean): void
   if (hello.restart_request !== undefined) restart.apply(hello.restart_request);
   else void restart.load().catch(ignoreBackgroundFailure); // an older server: ask it once
   void fence.load(reconnected).catch(ignoreBackgroundFailure);
+  void desktopDrive.load().catch(ignoreBackgroundFailure);
 }
 
 export function applyPendingWireEvent(
