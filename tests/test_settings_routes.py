@@ -10,8 +10,10 @@ from partyline.auth_guard import install_auth_guard
 from partyline.auth_store import create_user, ensure_api_token
 from partyline.auth_tokens import create_access_token, hash_password, signing_secret
 from partyline.db import Db
+from partyline.global_prose_delivery import push_global_prose
 from partyline.runtime import ChatRuntime
 from partyline.settings_routes import settings_router
+from tests.test_server import FakeAdapter
 
 
 class SettingsRoutesTest(unittest.TestCase):
@@ -76,3 +78,151 @@ class SettingsRoutesTest(unittest.TestCase):
         self.assertGreater(saved['set_at'], 0)
         self.assertEqual(saved['subpath'], '.')
         self.assertEqual(self.client.get(path, headers=self.headers).json()['entries'], [saved])
+
+    def _attach(self, att_id, conv_id, name, *, adapter="fake", status="running",
+                owner=None, traits=None, live=True):
+        att = self.db.add_attachment(
+            att_id, conv_id, name, adapter, [adapter], self.directory.name, owner,
+            process_traits=traits,
+        )
+        if status != "starting":
+            self.db.set_attachment_status(att_id, status, owner)
+            att = self.db.get_attachment(att_id)
+        fake = None
+        if live:
+            fake = FakeAdapter(att=dict(att))
+            self.runtime.live[att_id] = fake
+        return att, fake
+
+    def _private_notices(self, conv_id, att_id):
+        rows = self.db._exec(
+            "SELECT * FROM messages WHERE conv_id=? AND audience_attachment_id=? ORDER BY id",
+            (conv_id, att_id),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def test_global_prose_update_pushes_to_active_non_emitters_across_lines(self):
+        self.db.set_attachment_status("machine", "detached", None)
+        self.db.create_conversation("line-b", "Line B")
+        self.db.create_conversation("archived", "Archived")
+        self.db.archive_conversation("archived")
+
+        _, run_a = self._attach("run-a", "line", "alpha", status="running", owner="o1")
+        _, start_a = self._attach("start-a", "line", "beta", status="starting", owner="o2")
+        _, raw_a = self._attach("raw-a", "line", "tailer", adapter="raw", status="running", owner="o3")
+        _, emit_a = self._attach("emit-a", "line", "helper", status="running", owner="o4",
+                                 traits={"emitter": True})
+        self._attach("exit-a", "line", "gone", status="exited", owner="o5", live=False)
+        self._attach("det-a", "line", "old", status="detached", owner="o6", live=False)
+        _, run_b = self._attach("run-b", "line-b", "gamma", status="running", owner="o7")
+        _, arch = self._attach("arch-1", "archived", "ghost", status="running", owner="o8")
+
+        prose = "Prefer concise diffs and keep outputs generic."
+        response = self.client.put(
+            "/api/settings/global_prose", json={"value": prose}, headers=self.headers,
+        )
+        self.assertEqual(200, response.status_code)
+        self.assertEqual({"value": prose}, response.json())
+
+        for adapter, att_id in ((run_a, "run-a"), (run_b, "run-b")):
+            self.assertEqual(adapter.att["global_prose"], prose)
+            self.assertEqual(len(adapter.deliveries), 1)
+            msg = adapter.deliveries[0][0]
+            self.assertEqual(msg["audience_attachment_id"], att_id)
+            self.assertIn(prose, msg["body"])
+            self.assertIn("standing global guidance", msg["body"].lower())
+
+        self.assertEqual(start_a.att["global_prose"], prose)
+        start_notices = self._private_notices("line", "start-a")
+        self.assertEqual(len(start_notices), 1)
+        self.assertIn(prose, start_notices[0]["body"])
+
+        for adapter in (raw_a, emit_a, arch):
+            self.assertEqual(adapter.deliveries, [])
+            self.assertNotIn("global_prose", adapter.att)
+        for conv_id, att_id in (
+            ("line", "raw-a"),
+            ("line", "emit-a"),
+            ("line", "exit-a"),
+            ("line", "det-a"),
+            ("archived", "arch-1"),
+        ):
+            self.assertEqual(self._private_notices(conv_id, att_id), [])
+
+        # Private pushes stay out of human transcripts and never emit "not attached" errors.
+        self.assertEqual(self.db.list_messages("line"), [])
+        self.assertEqual(self.db.list_messages("line-b"), [])
+
+    def test_global_prose_unchanged_and_whitespace_noop_send_no_notices(self):
+        self.db.set_attachment_status("machine", "detached", None)
+        _, run_a = self._attach("run-a", "line", "alpha", status="running", owner="o1")
+
+        for value in ("", "   \n\t ", None):
+            resp = self.client.put(
+                "/api/settings/global_prose", json={"value": value}, headers=self.headers,
+            )
+            self.assertEqual(200, resp.status_code)
+        self.assertEqual(run_a.deliveries, [])
+        self.assertEqual(self._private_notices("line", "run-a"), [])
+
+        prose = "Keep answers crisp."
+        self.client.put("/api/settings/global_prose", json={"value": prose}, headers=self.headers)
+        self.assertEqual(len(run_a.deliveries), 1)
+
+        self.client.put("/api/settings/global_prose", json={"value": prose}, headers=self.headers)
+        self.assertEqual(len(run_a.deliveries), 1)
+        self.assertEqual(len(self._private_notices("line", "run-a")), 1)
+
+    def test_global_prose_clear_pushes_clear_notice_and_resets_adapter_att(self):
+        self.db.set_attachment_status("machine", "detached", None)
+        _, run_a = self._attach("run-a", "line", "alpha", status="running", owner="o1")
+
+        self.client.put(
+            "/api/settings/global_prose", json={"value": "Old standing note."}, headers=self.headers,
+        )
+        self.assertEqual(run_a.att["global_prose"], "Old standing note.")
+        self.assertEqual(len(run_a.deliveries), 1)
+
+        cleared = self.client.put(
+            "/api/settings/global_prose", json={"value": "  \n\t "}, headers=self.headers,
+        )
+        self.assertEqual({"value": None}, cleared.json())
+        self.assertIsNone(run_a.att["global_prose"])
+        self.assertEqual(len(run_a.deliveries), 2)
+        clear_body = run_a.deliveries[1][0]["body"]
+        self.assertIn("cleared", clear_body.lower())
+        self.assertNotIn("Old standing note.", clear_body)
+
+        # Clearing again when already cleared is a no-op.
+        self.client.put("/api/settings/global_prose", json={"value": ""}, headers=self.headers)
+        self.assertEqual(len(run_a.deliveries), 2)
+
+    def test_global_prose_failure_on_one_attachment_still_delivers_to_others(self):
+        self.db.set_attachment_status("machine", "detached", None)
+        _, failing = self._attach("fail-a", "line", "broken", status="running", owner="o1")
+        failing.fail_delivery = True
+        _, healthy = self._attach("ok-a", "line", "healthy", status="running", owner="o2")
+
+        prose = "Updated standing guidance."
+        with self.assertLogs("partyline.global_prose_delivery", level="ERROR"):
+            resp = self.client.put(
+                "/api/settings/global_prose", json={"value": prose}, headers=self.headers,
+            )
+        self.assertEqual(200, resp.status_code)
+        self.assertEqual(healthy.att["global_prose"], prose)
+        self.assertEqual(len(healthy.deliveries), 1)
+        self.assertIn(prose, healthy.deliveries[0][0]["body"])
+
+    def test_push_global_prose_handles_minimal_runtime_without_live_dict(self):
+        import asyncio
+
+        class MinimalRuntime:
+            def __init__(self, db):
+                self.db = db
+
+        minimal = MinimalRuntime(self.db)
+        pushed = asyncio.run(push_global_prose(minimal, None, "Minimal runtime rule."))
+        self.assertEqual(pushed, 1)
+        notices = self._private_notices("line", "machine")
+        self.assertEqual(len(notices), 1)
+        self.assertIn("Minimal runtime rule.", notices[0]["body"])

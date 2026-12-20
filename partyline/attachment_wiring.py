@@ -12,6 +12,7 @@ from .agent_connection import bind_connection_hint, provision_connection
 from .auth_store import ensure_api_token, rotate_api_token
 from .compaction_events import transcript_compaction_callback
 from .fence_protect import database_paths
+from .global_prose_delivery import bind_resume_global_prose
 from .hook_routes import surface_attention
 from . import fence_workspaces
 from .preset_traits import auto_compact_tokens_for
@@ -26,8 +27,8 @@ from .write_set_routes import load_write_grants
 
 # The intentional differences, and the only ones; everything else is identical:
 #  - api_token: a fresh spawn reuses its token, a resume rotates it (the old process is gone).
-#  - connection hint: only a resumed process needs its connection instructions re-delivered once;
-#    a fresh one gets them in its briefing.
+#  - connection hint & global prose: only a resumed process needs its connection instructions
+#    and standing global prose re-delivered once; a fresh one gets them in its briefing.
 #  - fresh_checkpoint: the hand-off note a fresh instance starts from; a resume carries its own
 #    full context, so it is empty there.
 
@@ -51,6 +52,7 @@ def wire_attachment(att, runtime, hook_url, *, checkpoint="", resume=False):
     att["digest_rider"] = lambda: ""  # role delivery layers the goal and staffing on top
     if resume:
         bind_connection_hint(att)
+        bind_resume_global_prose(att, runtime.db)
     bind_role_delivery(runtime.db, att, runtime)
     att["fresh_checkpoint"] = "" if resume else checkpoint
     att["startup_attention"] = lambda prompt: surface_attention(runtime, att, prompt)

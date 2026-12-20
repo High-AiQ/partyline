@@ -397,6 +397,46 @@ class AttachmentResumeTest(unittest.IsolatedAsyncioTestCase):
         await resume_adapter("one", None, **self.resume_arguments())
         self.assertIsNone(self.captured["att"]["global_prose"])
         self.assertNotIn("Keep the saved release notes in view.", self.captured["briefing"])
+        self.assertEqual(self.captured["att"]["digest_rider"](), "")
+
+    @patch("partyline.attachment_wiring.bind_role_delivery")
+    @patch("partyline.attachment_wiring.bind_connection_hint")
+    @patch("partyline.attachment_wiring.provision_connection")
+    async def test_resumed_non_emitter_gets_global_prose_once_on_digest_rider(self, *_mocks):
+        prose = "Keep repository style guidelines in view."
+        self.db.set_setting("global_prose", prose)
+        await resume_adapter("one", None, **self.resume_arguments())
+        rider = self.captured["att"]["digest_rider"]
+        first = rider()
+        self.assertIn(prose, first)
+        self.assertEqual(rider(), "")
+
+    @patch("partyline.attachment_wiring.bind_role_delivery")
+    @patch("partyline.attachment_wiring.bind_connection_hint")
+    @patch("partyline.attachment_wiring.provision_connection")
+    async def test_resumed_emitter_does_not_get_global_prose_on_digest_rider(self, *_mocks):
+        prose = "Keep repository style guidelines in view."
+        self.db.set_setting("global_prose", prose)
+        self.db.add_attachment(
+            "emit", "line", "watcher", "fake", ["fake"], self.directory.name,
+            process_traits={"emitter": True},
+        )
+        self.db._exec("UPDATE attachments SET status='exited' WHERE id='emit'")
+        await resume_adapter("emit", None, **self.resume_arguments())
+        self.assertEqual(self.captured["att"]["digest_rider"](), "")
+
+    @patch("partyline.attachment_wiring.bind_role_delivery")
+    @patch("partyline.attachment_wiring.provision_connection")
+    async def test_fresh_spawn_does_not_repeat_global_prose_on_digest_rider(self, *_mocks):
+        from partyline.attachment_start import prepare_attachment
+
+        prose = "Keep repository style guidelines in view."
+        self.db.set_setting("global_prose", prose)
+        att = self.db.get_attachment("one")
+        att["runtime_owner"] = "fresh-owner"
+        prepare_attachment(att, self.runtime, lambda *_args: "hook", "")
+        self.assertEqual(att["global_prose"], prose)
+        self.assertEqual(att["digest_rider"](), "")
 
     @patch("partyline.attachment_wiring.bind_role_delivery")
     @patch("partyline.attachment_wiring.bind_connection_hint")
