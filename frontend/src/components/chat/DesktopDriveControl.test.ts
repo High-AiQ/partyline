@@ -2,6 +2,7 @@ import { flushSync, mount, tick, unmount } from "svelte";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import DesktopDriveControl from "./DesktopDriveControl.svelte";
 import { desktopDriveApi } from "../../lib/desktop-drive-api";
+import * as walkthroughAudio from "../../lib/walkthrough-audio";
 import { desktopDrive } from "../../state/desktop-drive.svelte.js";
 import { room } from "../../state/room.svelte.js";
 
@@ -12,6 +13,7 @@ async function settle(): Promise<void> {
 afterEach(() => {
   desktopDrive.reset();
   room.conversation = null;
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
@@ -160,6 +162,178 @@ describe("DesktopDriveControl", () => {
       await settle();
       expect(disconnect).toHaveBeenCalledOnce();
       expect(desktopDrive.active).toBeNull();
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("drops a voice take if the active session switches while WAV conversion is in flight", async () => {
+    const trackStop = vi.fn();
+    const fakeStream = { getTracks: () => [{ stop: trackStop, label: "Test Mic" }] };
+    let recorderState = "inactive";
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      state = "inactive";
+      mimeType = "audio/webm";
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      start(): void {
+        this.state = "recording";
+        recorderState = this.state;
+      }
+      stop(): void {
+        if (this.state === "inactive") return;
+        this.state = "inactive";
+        recorderState = this.state;
+        this.ondataavailable?.({ data: new Blob(["webm"], { type: "audio/webm" }) });
+        this.onstop?.();
+      }
+    }
+
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: { getUserMedia: vi.fn().mockResolvedValue(fakeStream) },
+      configurable: true,
+    });
+
+    let resolveWav!: (blob: Blob) => void;
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(walkthroughAudio, "walkthroughWav").mockImplementation((_blob, signal) => {
+      capturedSignal = signal;
+      return new Promise((resolve) => {
+        resolveWav = resolve;
+      });
+    });
+    const postAudio = vi.spyOn(desktopDriveApi, "utteranceAudio").mockResolvedValue({
+      ok: true,
+      status: "done",
+      summary: "Done",
+      said: [],
+      actions: [],
+      paused_by_user: false,
+      user_clicks: [],
+    });
+
+    desktopDrive.devices = [
+      { device_id: "dev-1", name: "Desk A", os: "linux" },
+      { device_id: "dev-2", name: "Desk B", os: "darwin" },
+    ];
+    desktopDrive.active = {
+      owner_label: "Human",
+      device_id: "dev-1",
+      conv_id: "conv-1",
+      attachment_id: null,
+      session_id: "sess-a",
+      line_name: "ops",
+      status: "idle",
+      text: "Connected",
+    };
+
+    const component = mount(DesktopDriveControl, { target: document.body });
+    try {
+      await settle();
+      document.querySelector<HTMLButtonElement>("[data-desktop-mic]")?.click();
+      await settle();
+      expect(recorderState).toBe("recording");
+
+      // Stop mic: WAV conversion starts for sess-a.
+      document.querySelector<HTMLButtonElement>("[data-desktop-mic]")?.click();
+      await settle();
+      expect(capturedSignal?.aborted).toBe(false);
+
+      // Switch to a replacement session on another device before WAV conversion resolves.
+      desktopDrive.applyEvent({
+        type: "desktop_status",
+        devices: desktopDrive.devices,
+        active: {
+          owner_label: "Human",
+          device_id: "dev-2",
+          conv_id: "conv-1",
+          attachment_id: null,
+          session_id: "sess-b",
+          line_name: "ops",
+          status: "idle",
+          text: "Connected to Desk B",
+        },
+        pending: [],
+      });
+      await settle();
+      expect(capturedSignal?.aborted).toBe(true);
+
+      resolveWav(new Blob(["RIFF"], { type: "audio/wav" }));
+      await settle();
+
+      expect(postAudio).not.toHaveBeenCalled();
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("cancels an active microphone recording when Hide collapses the live bar", async () => {
+    const trackStop = vi.fn();
+    const fakeStream = { getTracks: () => [{ stop: trackStop, label: "Test Mic" }] };
+    let stopCalled = false;
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      state = "inactive";
+      mimeType = "audio/wav";
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      start(): void {
+        this.state = "recording";
+      }
+      stop(): void {
+        stopCalled = true;
+        this.state = "inactive";
+        this.ondataavailable?.({ data: new Blob(["RIFF"], { type: "audio/wav" }) });
+        this.onstop?.();
+      }
+    }
+
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+    Object.defineProperty(navigator, "mediaDevices", {
+      value: { getUserMedia: vi.fn().mockResolvedValue(fakeStream) },
+      configurable: true,
+    });
+    const postAudio = vi.spyOn(desktopDriveApi, "utteranceAudio").mockResolvedValue({
+      ok: true,
+      status: "done",
+      summary: "Done",
+      said: [],
+      actions: [],
+      paused_by_user: false,
+      user_clicks: [],
+    });
+
+    desktopDrive.devices = [{ device_id: "dev-1", name: "Desk", os: "linux" }];
+    desktopDrive.active = {
+      owner_label: "Human",
+      device_id: "dev-1",
+      conv_id: "conv-1",
+      attachment_id: null,
+      session_id: "sess-a",
+      line_name: "ops",
+      status: "idle",
+      text: "Connected",
+    };
+
+    const component = mount(DesktopDriveControl, { target: document.body });
+    try {
+      await settle();
+      document.querySelector<HTMLButtonElement>("[data-desktop-mic]")?.click();
+      await settle();
+      expect(document.querySelector("[data-desktop-mic]")?.textContent).toContain("Stop mic");
+
+      // Hiding the live bar must cancel the recording and never submit the cancelled take.
+      document.querySelector<HTMLButtonElement>('button[aria-label="Hide desktop control bar"]')?.click();
+      await settle();
+
+      expect(document.querySelector("#desktopDriveLiveBar")).toBeNull();
+      expect(stopCalled).toBe(true);
+      expect(trackStop).toHaveBeenCalled();
+      expect(postAudio).not.toHaveBeenCalled();
     } finally {
       await unmount(component);
     }

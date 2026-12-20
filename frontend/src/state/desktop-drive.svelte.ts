@@ -27,12 +27,18 @@ export class DesktopDriveState {
   error = $state<string | null>(null);
   approvalErrors = $state<Record<string, string>>({});
   lastResult = $state<DesktopUtteranceResult | null>(null);
-  #generation = 0;
+  /** Incremented on reset() so pre-logout responses never leak into a later login. */
+  #accountEpoch = 0;
+  /** Incremented on authoritative WS snapshots and reset() so delayed REST replies cannot clobber them. */
+  #mutationGeneration = 0;
+  /** Incremented on every load(), WS snapshot, reset(), or accepted mutation so stale loads lose. */
+  #loadGeneration = 0;
 
   async load(): Promise<void> {
-    const generation = ++this.#generation;
+    const accountEpoch = this.#accountEpoch;
+    const loadGeneration = ++this.#loadGeneration;
     const snapshot = await desktopDriveApi.status();
-    if (generation !== this.#generation) return;
+    if (accountEpoch !== this.#accountEpoch || loadGeneration !== this.#loadGeneration) return;
     const wasActive = this.active !== null;
     this.devices = snapshot.devices;
     this.active = snapshot.active;
@@ -40,11 +46,13 @@ export class DesktopDriveState {
     this.settings = snapshot.settings;
     this.loaded = true;
     if (!wasActive && snapshot.active) this.barOpen = true;
+    if (!snapshot.active) this.lastResult = null;
     this.#pruneApprovalErrors();
   }
 
   applyEvent(event: DesktopWireEvent): void {
-    this.#generation++;
+    this.#mutationGeneration++;
+    this.#loadGeneration++;
     const wasActive = this.active !== null;
     this.devices = event.devices;
     this.active = event.active;
@@ -57,6 +65,8 @@ export class DesktopDriveState {
 
   async connect(deviceId?: string | null, convId?: string | null): Promise<DesktopActiveSession | null> {
     if (this.connecting) return null;
+    const accountEpoch = this.#accountEpoch;
+    const mutationGeneration = this.#mutationGeneration;
     this.connecting = true;
     this.error = null;
     try {
@@ -64,106 +74,154 @@ export class DesktopDriveState {
       if (deviceId !== undefined) payload.device_id = deviceId;
       if (convId !== undefined) payload.conv_id = convId;
       const session = await desktopDriveApi.connect(payload);
-      this.active = session;
-      this.barOpen = true;
+      if (accountEpoch !== this.#accountEpoch) return null;
+      if (mutationGeneration === this.#mutationGeneration) {
+        this.#loadGeneration++;
+        this.active = session;
+        this.barOpen = true;
+      }
       return session;
     } catch (failure: unknown) {
-      this.error = errorMessage(failure, "Could not connect desktop control");
+      if (accountEpoch === this.#accountEpoch) {
+        this.error = errorMessage(failure, "Could not connect desktop control");
+      }
       return null;
     } finally {
-      this.connecting = false;
+      if (accountEpoch === this.#accountEpoch) this.connecting = false;
     }
   }
 
   async disconnect(): Promise<boolean> {
     if (this.disconnecting) return false;
+    const accountEpoch = this.#accountEpoch;
+    const mutationGeneration = this.#mutationGeneration;
+    const targetSessionId = this.active?.session_id ?? null;
     this.disconnecting = true;
     this.error = null;
     try {
       await desktopDriveApi.disconnect();
-      this.active = null;
-      this.lastResult = null;
+      if (accountEpoch !== this.#accountEpoch) return false;
+      const sameSession = targetSessionId === null || this.active?.session_id === targetSessionId;
+      if (mutationGeneration === this.#mutationGeneration && sameSession) {
+        this.#loadGeneration++;
+        this.active = null;
+        this.lastResult = null;
+      }
       return true;
     } catch (failure: unknown) {
-      this.error = errorMessage(failure, "Could not disconnect desktop control");
+      if (accountEpoch === this.#accountEpoch) {
+        this.error = errorMessage(failure, "Could not disconnect desktop control");
+      }
       return false;
     } finally {
-      this.disconnecting = false;
+      if (accountEpoch === this.#accountEpoch) this.disconnecting = false;
     }
   }
 
-  async sendText(text: string): Promise<DesktopUtteranceResult | null> {
+  async sendText(text: string, expectedSessionId?: string): Promise<DesktopUtteranceResult | null> {
     const trimmed = text.trim();
     if (!trimmed || this.sendingUtterance) return null;
+    const sessionId = expectedSessionId ?? this.active?.session_id ?? null;
+    if (expectedSessionId !== undefined && this.active?.session_id !== expectedSessionId) return null;
+    const accountEpoch = this.#accountEpoch;
     this.sendingUtterance = true;
     this.error = null;
     try {
       const result = await desktopDriveApi.utteranceText(trimmed);
-      this.lastResult = result;
-      if (!result.ok && result.summary) this.error = result.summary;
+      if (accountEpoch !== this.#accountEpoch) return null;
+      if (this.active?.session_id === sessionId) {
+        this.lastResult = result;
+        if (!result.ok && result.summary) this.error = result.summary;
+      }
       return result;
     } catch (failure: unknown) {
-      this.error = errorMessage(failure, "Could not send desktop instruction");
+      if (accountEpoch === this.#accountEpoch && this.active?.session_id === sessionId) {
+        this.error = errorMessage(failure, "Could not send desktop instruction");
+      }
       return null;
     } finally {
-      this.sendingUtterance = false;
+      if (accountEpoch === this.#accountEpoch) this.sendingUtterance = false;
     }
   }
 
-  async sendAudio(wav: Blob): Promise<DesktopUtteranceResult | null> {
+  async sendAudio(wav: Blob, expectedSessionId?: string): Promise<DesktopUtteranceResult | null> {
     if (this.sendingUtterance) return null;
+    const sessionId = expectedSessionId ?? this.active?.session_id ?? null;
+    if (expectedSessionId !== undefined && this.active?.session_id !== expectedSessionId) return null;
+    const accountEpoch = this.#accountEpoch;
     this.sendingUtterance = true;
     this.error = null;
     try {
       const result = await desktopDriveApi.utteranceAudio(wav);
-      this.lastResult = result;
-      if (!result.ok && result.summary) this.error = result.summary;
+      if (accountEpoch !== this.#accountEpoch) return null;
+      if (this.active?.session_id === sessionId) {
+        this.lastResult = result;
+        if (!result.ok && result.summary) this.error = result.summary;
+      }
       return result;
     } catch (failure: unknown) {
-      this.error = errorMessage(failure, "Could not send desktop voice instruction");
+      if (accountEpoch === this.#accountEpoch && this.active?.session_id === sessionId) {
+        this.error = errorMessage(failure, "Could not send desktop voice instruction");
+      }
       return null;
     } finally {
-      this.sendingUtterance = false;
+      if (accountEpoch === this.#accountEpoch) this.sendingUtterance = false;
     }
   }
 
   async approve(reqId: string): Promise<DesktopActiveSession | null> {
     if (this.decidingReqId !== null) return null;
+    const accountEpoch = this.#accountEpoch;
+    const mutationGeneration = this.#mutationGeneration;
     this.decidingReqId = reqId;
     this.#clearApprovalError(reqId);
     try {
       const session = await desktopDriveApi.approve(reqId);
-      this.active = session;
-      this.pending = this.pending.filter((item) => item.req_id !== reqId);
-      this.barOpen = true;
+      if (accountEpoch !== this.#accountEpoch) return null;
+      if (mutationGeneration === this.#mutationGeneration) {
+        this.#loadGeneration++;
+        this.active = session;
+        this.pending = this.pending.filter((item) => item.req_id !== reqId);
+        this.barOpen = true;
+      }
       return session;
     } catch (failure: unknown) {
-      this.approvalErrors = {
-        ...this.approvalErrors,
-        [reqId]: errorMessage(failure, "Could not approve desktop control request"),
-      };
+      if (accountEpoch === this.#accountEpoch && this.pending.some((item) => item.req_id === reqId)) {
+        this.approvalErrors = {
+          ...this.approvalErrors,
+          [reqId]: errorMessage(failure, "Could not approve desktop control request"),
+        };
+      }
       return null;
     } finally {
-      this.decidingReqId = null;
+      if (accountEpoch === this.#accountEpoch) this.decidingReqId = null;
     }
   }
 
   async decline(reqId: string): Promise<boolean> {
     if (this.decidingReqId !== null) return false;
+    const accountEpoch = this.#accountEpoch;
+    const mutationGeneration = this.#mutationGeneration;
     this.decidingReqId = reqId;
     this.#clearApprovalError(reqId);
     try {
       await desktopDriveApi.decline(reqId);
-      this.pending = this.pending.filter((item) => item.req_id !== reqId);
+      if (accountEpoch !== this.#accountEpoch) return false;
+      if (mutationGeneration === this.#mutationGeneration) {
+        this.#loadGeneration++;
+        this.pending = this.pending.filter((item) => item.req_id !== reqId);
+      }
       return true;
     } catch (failure: unknown) {
-      this.approvalErrors = {
-        ...this.approvalErrors,
-        [reqId]: errorMessage(failure, "Could not decline desktop control request"),
-      };
+      if (accountEpoch === this.#accountEpoch && this.pending.some((item) => item.req_id === reqId)) {
+        this.approvalErrors = {
+          ...this.approvalErrors,
+          [reqId]: errorMessage(failure, "Could not decline desktop control request"),
+        };
+      }
       return false;
     } finally {
-      this.decidingReqId = null;
+      if (accountEpoch === this.#accountEpoch) this.decidingReqId = null;
     }
   }
 
@@ -172,7 +230,9 @@ export class DesktopDriveState {
   }
 
   reset(): void {
-    this.#generation++;
+    this.#accountEpoch++;
+    this.#mutationGeneration++;
+    this.#loadGeneration++;
     this.devices = [];
     this.active = null;
     this.pending = [];

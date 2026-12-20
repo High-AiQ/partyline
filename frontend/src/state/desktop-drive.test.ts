@@ -191,4 +191,100 @@ describe("desktopDrive reactive store", () => {
     expect(stopped).toBe(true);
     expect(desktopDrive.active).toBeNull();
   });
+
+  it("does not let a delayed disconnect erase a newer WebSocket session", async () => {
+    desktopDrive.active = {
+      owner_label: "Human",
+      device_id: "d1",
+      conv_id: "c1",
+      attachment_id: null,
+      session_id: "sess-1",
+      line_name: "ops",
+      status: "idle",
+      text: "Connected",
+    };
+
+    let resolveDisconnect!: (value: { ok: true; status: "disconnected" }) => void;
+    vi.spyOn(desktopDriveApi, "disconnect").mockReturnValue(
+      new Promise((resolve) => {
+        resolveDisconnect = resolve;
+      }),
+    );
+
+    const disconnecting = desktopDrive.disconnect();
+    desktopDrive.applyEvent({
+      type: "desktop_status",
+      devices: [{ device_id: "d2", name: "Studio", os: "darwin" }],
+      active: {
+        owner_label: "Human",
+        device_id: "d2",
+        conv_id: "c1",
+        attachment_id: null,
+        session_id: "sess-2",
+        line_name: "ops",
+        status: "idle",
+        text: "Connected to Studio",
+      },
+      pending: [],
+    });
+
+    resolveDisconnect({ ok: true, status: "disconnected" });
+    await disconnecting;
+
+    expect(desktopDrive.active).toMatchObject({ session_id: "sess-2", device_id: "d2" });
+  });
+
+  it("ignores a pre-reset approval completion after logout and next login", async () => {
+    desktopDrive.pending = [
+      {
+        req_id: "req-old",
+        reason: "Old account task",
+        owner_label: "old-agent",
+        device_id: "d-old",
+        conv_id: "c-old",
+        attachment_id: "att-old",
+      },
+    ];
+
+    let resolveApprove!: (value: Awaited<ReturnType<typeof desktopDriveApi.approve>>) => void;
+    vi.spyOn(desktopDriveApi, "approve").mockReturnValue(
+      new Promise((resolve) => {
+        resolveApprove = resolve;
+      }),
+    );
+
+    const approving = desktopDrive.approve("req-old");
+    desktopDrive.reset();
+    desktopDrive.applyEvent({
+      type: "desktop_status",
+      devices: [{ device_id: "d-new", name: "New Desk", os: "linux" }],
+      active: {
+        owner_label: "NewHuman",
+        device_id: "d-new",
+        conv_id: "c-new",
+        attachment_id: null,
+        session_id: "sess-new",
+        line_name: "new-line",
+        status: "idle",
+        text: "Ready on New Desk",
+      },
+      pending: [],
+    });
+
+    resolveApprove({
+      owner_label: "old-agent",
+      device_id: "d-old",
+      conv_id: "c-old",
+      attachment_id: "att-old",
+      session_id: "sess-old",
+      line_name: "old-line",
+      status: "idle",
+      text: "Old secret text",
+    });
+    const result = await approving;
+
+    expect(result).toBeNull();
+    expect(desktopDrive.active?.session_id).toBe("sess-new");
+    expect(desktopDrive.active?.owner_label).toBe("NewHuman");
+  });
 });

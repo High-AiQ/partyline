@@ -12,6 +12,9 @@
   let micPhase = $state<RecorderPhase>("idle");
   let micError = $state<string | null>(null);
   let recorder: VoiceRecorder | null = null;
+  let takeAbort: AbortController | null = null;
+  let takeGeneration = 0;
+  let observedSessionId: string | null = null;
 
   const active = $derived(desktopDrive.active);
   const deviceName = $derived(
@@ -36,34 +39,69 @@
   const displayError = $derived(micError ?? desktopDrive.error);
   const recording = $derived(micPhase === "recording" || micPhase === "starting");
 
-  $effect(() => {
-    if (!desktopDrive.active && recorder) {
+  function cancelMicTake(): void {
+    takeGeneration++;
+    takeAbort?.abort();
+    takeAbort = null;
+    if (recorder) {
       recorder.cancel();
       recorder = null;
-      micPhase = "idle";
     }
+    micPhase = "idle";
+  }
+
+  $effect(() => {
+    const currentSessionId = desktopDrive.active?.session_id ?? null;
+    const visible = Boolean(currentSessionId && desktopDrive.barOpen);
+    if (!visible || currentSessionId !== observedSessionId) {
+      cancelMicTake();
+    }
+    observedSessionId = currentSessionId;
   });
 
   onDestroy(() => {
-    recorder?.cancel();
-    recorder = null;
+    cancelMicTake();
   });
 
   async function submitText(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed || desktopDrive.sendingUtterance || recording) return;
+    const sessionId = desktopDrive.active?.session_id;
+    if (!trimmed || !sessionId || desktopDrive.sendingUtterance || recording) return;
     micError = null;
-    const result = await desktopDrive.sendText(trimmed);
+    const result = await desktopDrive.sendText(trimmed, sessionId);
     if (result) text = "";
   }
 
-  async function sendRecordedBlob(blob: Blob): Promise<void> {
+  function currentSessionId(): string | null {
+    return desktopDrive.active?.session_id ?? null;
+  }
+
+  async function sendRecordedBlob(
+    blob: Blob,
+    expectedSessionId: string,
+    expectedTake: number,
+  ): Promise<void> {
+    if (expectedTake !== takeGeneration || currentSessionId() !== expectedSessionId) {
+      return;
+    }
+    const controller = new AbortController();
+    takeAbort = controller;
     try {
-      const wav = blob.type === "audio/wav" ? blob : await walkthroughWav(blob);
-      await desktopDrive.sendAudio(wav);
+      const wav = blob.type === "audio/wav" ? blob : await walkthroughWav(blob, controller.signal);
+      if (
+        controller.signal.aborted ||
+        expectedTake !== takeGeneration ||
+        currentSessionId() !== expectedSessionId
+      ) {
+        return;
+      }
+      await desktopDrive.sendAudio(wav, expectedSessionId);
     } catch (failure: unknown) {
+      if (controller.signal.aborted || expectedTake !== takeGeneration) return;
       micError = failure instanceof Error ? failure.message : "Could not encode voice instruction";
+    } finally {
+      if (takeAbort === controller) takeAbort = null;
     }
   }
 
@@ -73,24 +111,32 @@
       recorder.stop();
       return;
     }
+    const sessionId = desktopDrive.active?.session_id;
+    if (!sessionId) return;
     if (typeof MediaRecorder === "undefined" || !("mediaDevices" in navigator)) {
       micError = "Microphone recording is not available in this browser";
       return;
     }
-    recorder?.cancel();
+    cancelMicTake();
+    const expectedTake = takeGeneration;
     recorder = new VoiceRecorder(browserSources(), {
       onphase: (phase) => {
-        micPhase = phase;
+        if (expectedTake === takeGeneration) micPhase = phase;
       },
       onelapsed: () => undefined,
       ontake: (blob) => {
-        void sendRecordedBlob(blob);
+        void sendRecordedBlob(blob, sessionId, expectedTake);
       },
       onerror: (reason) => {
-        micError = reason;
+        if (expectedTake === takeGeneration) micError = reason;
       },
     });
     void recorder.start();
+  }
+
+  function hideBar(): void {
+    cancelMicTake();
+    desktopDrive.barOpen = false;
   }
 
   function dismissError(): void {
@@ -132,9 +178,7 @@
         type="button"
         class="flex-none px-2 py-0.5 text-[10px]"
         aria-label="Hide desktop control bar"
-        onclick={() => {
-          desktopDrive.barOpen = false;
-        }}
+        onclick={hideBar}
       >
         Hide
       </button>
