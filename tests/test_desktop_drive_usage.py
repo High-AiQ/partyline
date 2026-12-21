@@ -4,6 +4,7 @@ import json
 import time
 import unittest
 import wave
+from contextlib import aclosing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -16,11 +17,10 @@ from partyline.desktop_drive_providers import stream_plan
 from partyline.desktop_drive_realtime_stt import RealtimeTranscriptionStream
 from partyline.desktop_drive_settings import DriveSettings, LOCAL_NEMOTRON_MODEL
 from partyline.desktop_drive_stt import transcribe
-from partyline.desktop_drive_tools import usage_hook
+from partyline.desktop_drive_tools import ToolCall, usage_hook
 from partyline.desktop_drive_usage import (
     RateTable, extract_provider_usage, record_usage, save_rates, session_usage, usage_summary,
 )
-from partyline.desktop_drive_usage_capture import metered_plan
 from partyline.desktop_drive_usage_schema import MIGRATIONS
 from tests.test_desktop_drive_routes import DesktopFixture
 from tests.test_desktop_drive_engine import frame
@@ -102,22 +102,25 @@ class UsageTests(DesktopFixture):
             self.assertEqual(session_usage(self.db, active.owner.user_id, sid)["calls"], 0)
 
     def test_early_planner_close_stays_unpriced_even_after_rate_edits(self):
-        events = [{"type": "response.output_text.delta", "delta": "click 1 2"},
-                  {"type": "response.completed", "response": {"usage": {"input_tokens": 42}}}]
+        # Gemini can dispatch a tool before the final usage chunk arrives.
+        tool = {"name": "click", "args": {"x": 1, "y": 2}}
+        events = [{"candidates": [{"content": {"parts": [{"functionCall": tool}]}}]},
+                  {"usageMetadata": {"promptTokenCount": 42}}]
         data = "".join("data: " + json.dumps(e) + "\n\n" for e in events)
-        settings = DriveSettings(planner_model="openai:gpt-4o")
+        settings = DriveSettings(planner_model="gemini:gemini-2.5-flash-lite")
+        session = SimpleNamespace(record_usage=lambda **kw: record_usage(self.db, 1, "s", **kw))
 
         async def replan():
             transport = httpx.MockTransport(lambda request: httpx.Response(200, text=data))
             async with httpx.AsyncClient(transport=transport) as client:
-                stream = stream_plan(client, settings, "prompt", b"")
-                async with metered_plan(stream, lambda **kw: record_usage(self.db, 1, "s", **kw)):
-                    self.assertEqual(await anext(stream), "click 1 2")
+                stream = stream_plan(client, settings, "prompt", b"", on_usage=usage_hook(session, settings))
+                async with aclosing(stream):
+                    self.assertEqual(await anext(stream), ToolCall(**tool))
 
         with patch("partyline.desktop_drive_providers.key_for", return_value="key"):
             asyncio.run(replan())
             self.assertEqual(session_usage(self.db, 1, "s")["unpriced_calls"], 1)
-            save_rates(self.db, 1, RateTable(rates={"openai:gpt-4o": {"input_per_1m": 2}}))
+            save_rates(self.db, 1, RateTable(rates={settings.planner_model: {"input_per_1m": 2}}))
             asyncio.run(replan())
         self.assertEqual(session_usage(self.db, 1, "s")["calls"], 2)
         self.assertEqual(session_usage(self.db, 1, "s")["unpriced_calls"], 2)
