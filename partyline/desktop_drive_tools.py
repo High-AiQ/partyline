@@ -254,15 +254,15 @@ def usage_hook(session, settings):
     return record
 
 
-def decode_plan_item(
-    kind, item, width, height, active_overlay, *, used_tools, has_output, plain_lines, logger,
-):
+def decode_plan_item(kind, item, width, height, active_overlay, *,
+                     used_tools, has_output, plain_lines, logger):
     if kind == "tool":
         plain_lines.clear()
         try:
             return validate_tool_call(item.name, item.args, width, height, active_overlay=active_overlay)
         except ValueError:
-            logger.warning("desktop drive invalid tool call name=%r", str(item.name)[:32])
+            safe = item.name if isinstance(item.name, str) and item.name in TOOL_TO_VERB else "<unknown>"
+            logger.warning("desktop drive invalid tool call name=%s", safe)
             raise
     if used_tools:
         return None

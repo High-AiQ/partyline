@@ -1,6 +1,7 @@
 """Bridge between a DriveSession's binary audio packets and batch or Realtime STT."""
 
 import asyncio
+import time
 from collections import deque
 from contextlib import suppress
 
@@ -9,6 +10,7 @@ from fastapi import WebSocketDisconnect
 
 from .desktop_drive_decisions import evaluate_addressed
 from .desktop_drive_local_realtime import LocalRealtimeSupervisor
+from .desktop_drive_log import elapsed_ms, log_gate, session_tag, text_stats
 from .desktop_drive_loop import Result
 from .desktop_drive_realtime_stt import RealtimeSTTError, RealtimeTranscriptionStream
 from .desktop_drive_settings import DriveSettings, realtime_stt_configured
@@ -23,6 +25,18 @@ def create_realtime_stream(settings: DriveSettings, **callbacks):
     return RealtimeTranscriptionStream(settings, **callbacks)
 
 
+def _take_wav(buf: bytearray, expected, meta, data: bytes) -> bytes | None:
+    if (expected.model_dump(exclude={"final"}) != meta.model_dump(exclude={"final"})
+            or len(buf) + len(data) > DEFAULT_MAX_BYTES):
+        raise ValueError("invalid audio stream")
+    buf.extend(data)
+    if meta.final:
+        audio = as_wav(bytes(buf), meta) if buf else None
+        buf.clear()
+        return audio
+    return None
+
+
 async def _cancel_task(task: asyncio.Task | None) -> None:
     if task is not None and task is not asyncio.current_task() and not task.done():
         task.cancel()
@@ -31,35 +45,32 @@ async def _cancel_task(task: asyncio.Task | None) -> None:
 
 
 async def _wait_shielded(task: asyncio.Task | None, timeout: float | None = None) -> None:
-    if task is None or task.done():
-        return
-    try:
-        await asyncio.wait_for(asyncio.shield(task), timeout)
-    except asyncio.CancelledError:
-        if asyncio.current_task().cancelling():
-            raise
-    except Exception:
-        pass
+    if task is not None and not task.done():
+        with suppress(Exception):
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout)
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
 
 
 class SessionAudioBridge:
     """Manages batch, ordered live streaming audio, and latest-wins Hands-Free barge-in."""
 
     def __init__(self, session):
-        self.session = session
-        self.stream = self.lease_key = self.start_task = None
+        self.session, self.stream, self.lease_key, self.start_task = session, None, None, None
         self._send_queue, self._send_event = deque(maxlen=MAX_PENDING_CHUNKS), asyncio.Event()
-        self._gen = self._hf_gen = 0
-        self._hf_audio, self._hf_meta = bytearray(), None
+        self._gen, self._hf_gen, self._hf_audio, self._hf_meta = 0, 0, bytearray(), None
         self._hf_worker, self._hf_retired = None, set()
+
+    def _log(self, event: str, **kw) -> None:
+        log_gate(event=event, session=session_tag(self.session.id), **kw)
 
     async def ingest(self, meta, data: bytes) -> None:
         if meta.stream:
-            await self.handle_chunk(meta, data)
-            return
+            return await self.handle_chunk(meta, data)
         if meta.hands_free:
-            await self._ingest_hands_free_batch(meta, data)
-            return
+            return await self._ingest_hands_free_batch(meta, data)
         session = self.session
         if meta.cancel:
             if session.audio_meta is not None:
@@ -72,13 +83,8 @@ class SessionAudioBridge:
             if session.busy:
                 await session.pause()
             await session.hud("listening", "Listening")
-        if (session.audio_meta.model_dump(exclude={"final"}) != meta.model_dump(exclude={"final"})
-                or len(session.audio) + len(data) > DEFAULT_MAX_BYTES):
-            raise ValueError("invalid audio stream")
-        session.audio.extend(data)
+        audio = _take_wav(session.audio, session.audio_meta, meta, data)
         if meta.final:
-            audio = as_wav(bytes(session.audio), meta) if session.audio else None
-            session.audio.clear()
             session.audio_meta = None
             await (session.submit_hud(audio=audio, hands_free=False)
                    if audio else session.hud("idle", "No audio"))
@@ -86,8 +92,7 @@ class SessionAudioBridge:
     async def _ingest_hands_free_batch(self, meta, data: bytes) -> None:
         session = self.session
         if meta.cancel:
-            had_partial = self._hf_meta is not None
-            self._hf_audio, self._hf_meta = bytearray(), None
+            had_partial, self._hf_audio, self._hf_meta = self._hf_meta is not None, bytearray(), None
             if meta.stop_listening or not had_partial:
                 await self._cancel_undecided_hands_free()
             if not session.busy and session.status == "listening":
@@ -97,27 +102,22 @@ class SessionAudioBridge:
             self._hf_meta = meta
             if not session.busy:
                 await session.hud("listening", "Listening")
-        if (self._hf_meta.model_dump(exclude={"final"}) != meta.model_dump(exclude={"final"})
-                or len(self._hf_audio) + len(data) > DEFAULT_MAX_BYTES):
-            raise ValueError("invalid audio stream")
-        self._hf_audio.extend(data)
+        audio = _take_wav(self._hf_audio, self._hf_meta, meta, data)
         if meta.final:
-            audio = as_wav(bytes(self._hf_audio), meta) if self._hf_audio else None
-            self._hf_audio, self._hf_meta = bytearray(), None
+            self._hf_meta = None
             if audio:
                 self._enqueue_hands_free(audio=audio)
             elif not session.busy and session.status == "listening":
                 await session.hud("idle", "Connected")
 
     def _enqueue_hands_free(self, *, text: str | None = None, audio: bytes | None = None) -> None:
-        if self.session.stopped:
-            return
-        self._hf_gen += 1
-        if (prev := self._hf_worker) is not None and not prev.done():
-            self._hf_retired.add(prev)
-            prev.add_done_callback(self._hf_retired.discard)
-            prev.cancel()
-        self._hf_worker = asyncio.create_task(self._process_hands_free_item(self._hf_gen, text, audio))
+        if not self.session.stopped:
+            self._hf_gen += 1
+            if (prev := self._hf_worker) is not None and not prev.done():
+                self._hf_retired.add(prev)
+                prev.add_done_callback(self._hf_retired.discard)
+                prev.cancel()
+            self._hf_worker = asyncio.create_task(self._process_hands_free_item(self._hf_gen, text, audio))
 
     async def _cancel_undecided_hands_free(self) -> None:
         self._hf_gen += 1
@@ -128,7 +128,7 @@ class SessionAudioBridge:
             await _cancel_task(task)
 
     async def _process_hands_free_item(self, gen: int, text: str | None, audio: bytes | None) -> None:
-        session = self.session
+        session, started = self.session, time.monotonic()
         try:
             settings = DriveSettings.load(session.db, session.device["owner_id"])
             if audio is not None:
@@ -136,15 +136,19 @@ class SessionAudioBridge:
             if session.stopped or gen != self._hf_gen:
                 return
             if not text or not text.strip() or len(text) > 4096:
+                self._log("hands_free_drop", reason="too_long" if text and len(text) > 4096 else "empty",
+                          chars=len(text or ""))
                 return await self._record_ignored(gen)
             jpeg = session.latest[1] if session.latest is not None else b""
             async with httpx.AsyncClient(timeout=15) as client:
                 addressed = await evaluate_addressed(
                     client, settings, transcript=text, instruction_context=session.conversation_history(),
-                    awaiting_input=session.awaiting_input, jpeg=jpeg, on_usage=session.record_usage,
-                )
+                    awaiting_input=session.awaiting_input, jpeg=jpeg, on_usage=session.record_usage)
             if session.stopped or gen != self._hf_gen:
                 return
+            self._log("hands_free", chars=text_stats(text)[0], words=text_stats(text)[1],
+                      addressed=bool(addressed), barge_in=bool(addressed and session.busy),
+                      awaiting_input=bool(session.awaiting_input), ms=elapsed_ms(started))
             if not addressed:
                 return await self._record_ignored(gen)
             if session.busy:
@@ -155,7 +159,8 @@ class SessionAudioBridge:
                 await session.submit_hud(text=text, hands_free=False)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
+            self._log("hands_free_error", ms=elapsed_ms(started), exc=exc)
             await self._record_ignored(gen)
         finally:
             if self._hf_worker is asyncio.current_task():
@@ -166,14 +171,11 @@ class SessionAudioBridge:
             await self.session.hud(status, text, caption=caption)
 
     async def _record_ignored(self, gen: int) -> None:
-        session = self.session
-        if session.stopped or session.busy or gen != self._hf_gen:
-            return
-        session.result = Result(ok=True, status="ignored", summary="", needs_input=session.awaiting_input)
-        if session.caption or session.status == "listening":
-            restore = "needs_input" if session.awaiting_input else "idle"
-            text = session.text if session.text not in ("Listening", "Transcribing") else "Connected"
-            await self._safe_hud(restore, text, caption="")
+        if not (s := self.session).stopped and not s.busy and gen == self._hf_gen:
+            s.result = Result(ok=True, status="ignored", summary="", needs_input=s.awaiting_input)
+            if s.caption or s.status == "listening":
+                text = s.text if s.text not in ("Listening", "Transcribing") else "Connected"
+                await self._safe_hud("needs_input" if s.awaiting_input else "idle", text, caption="")
 
     async def wait_hands_free(self) -> None:
         while (worker := self._hf_worker) is not None and not worker.done():
@@ -206,34 +208,31 @@ class SessionAudioBridge:
         return self.session.stopped or gen != self._gen
 
     async def _cleanup_partial(self, stream, supervisor, lease_key) -> None:
-        for obj, fn in ((stream, lambda: stream.close()),
-                        (isinstance(supervisor, LocalRealtimeSupervisor) and lease_key,
-                         lambda: supervisor.release(lease_key))):
-            if obj:
-                with suppress(Exception):
-                    await asyncio.shield(fn())
+        for fn in ([stream.close] if stream else []) + (
+                [lambda: supervisor.release(lease_key)]
+                if isinstance(supervisor, LocalRealtimeSupervisor) and lease_key else []):
+            with suppress(Exception):
+                await asyncio.shield(fn())
 
     async def _run_stream(self, gen: int, settings: DriveSettings) -> None:
-        supervisor = getattr(self.session.hub, "realtime_supervisor", None)
-        lease_key = stream = None
+        supervisor, lease_key, stream = getattr(self.session.hub, "realtime_supervisor", None), None, None
         try:
             if isinstance(supervisor, LocalRealtimeSupervisor):
                 lease_key = await supervisor.acquire(
                     settings.realtime_stt_model, settings.realtime_stt_base_url,
-                    on_status=lambda msg: self._safe_status(gen, msg),
-                )
+                    on_status=lambda msg: self._safe_status(gen, msg))
             if self._stale(gen):
                 return await self._cleanup_partial(None, supervisor, lease_key)
             stream = create_realtime_stream(
                 settings, on_usage=self.session.record_usage, on_partial=lambda t: self._on_partial(t, gen),
-                on_final=lambda t: self._on_final(t, gen), on_error=lambda m: self._on_error(m, gen),
-            )
+                on_final=lambda t: self._on_final(t, gen), on_error=lambda m: self._on_error(m, gen))
             await stream.start()
             if self._stale(gen):
                 return await self._cleanup_partial(stream, supervisor, lease_key)
             self.lease_key, self.stream, lease_key, stream = lease_key, stream, None, None
-            if (not self.session.busy and self.session.status == "listening"
-                    and self.session.text == "Loading speech model…"):
+            self._log("stream_start", model=settings.realtime_stt_model)
+            s = self.session
+            if not s.busy and s.status == "listening" and s.text == "Loading speech model…":
                 await self._safe_hud("listening", "Listening")
             while not self._stale(gen) and self.stream is not None and not self.stream.closed:
                 while self._send_queue and not self._stale(gen) and self.stream is not None:
@@ -251,6 +250,7 @@ class SessionAudioBridge:
             await self._cleanup_partial(stream, supervisor, lease_key)
             raise
         except Exception as exc:
+            self._log("stream_fail", model=settings.realtime_stt_model, exc=exc)
             await self._cleanup_partial(stream, supervisor, lease_key)
             await self._release_active()
             self._send_queue.clear()
@@ -275,16 +275,16 @@ class SessionAudioBridge:
                 await self.session.set_caption(text)
 
     async def _on_final(self, transcript: str, gen: int | None = None) -> None:
-        active = self._gen if gen is None else gen
-        if not self._stale(active):
+        if not self._stale(active := (self._gen if gen is None else gen)):
+            self._log("on_final", chars=text_stats(transcript)[0], words=text_stats(transcript)[1])
             with suppress(*_SOCKET_ERRORS):
                 await self.session.set_caption("")
                 if not self._stale(active):
                     self._enqueue_hands_free(text=transcript)
 
     async def _on_error(self, message: str, gen: int | None = None) -> None:
-        active = self._gen if gen is None else gen
-        if not self._stale(active):
+        if not self._stale(active := (self._gen if gen is None else gen)):
+            self._log("stream_error", reason="realtime_error", error_type="RealtimeError")
             await self.close(cancel_hands_free=False)
             if not self.session.stopped and self._gen == active + 1:
                 await self._safe_hud("idle", message, caption="")

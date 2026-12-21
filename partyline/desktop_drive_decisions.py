@@ -4,43 +4,36 @@ import asyncio
 import base64
 import json
 import math
+import time
 from dataclasses import dataclass
 
 import httpx
 
 from .desktop_drive_decision_json import (
-    GEMINI_DECISIONS_URL,
-    OPENAI_DECISIONS_URL,
-    build_json_request,
-    build_native_request,
-    extract_json_payload,
+    GEMINI_DECISIONS_URL, OPENAI_DECISIONS_URL, build_json_request,
+    build_native_request, extract_json_payload,
 )
 from .desktop_drive_decision_local import local_decisions, local_is_for_me
+from .desktop_drive_log import elapsed_ms, log_decision
 from .desktop_drive_settings import KEYS, key_for
 from .desktop_drive_usage_capture import decision_usage
 
 DECISION_TIMEOUT_S = 10.0
 HIGH_CONFIDENCE = 0.8
 __all__ = (
-    "DECISION_TIMEOUT_S",
-    "GEMINI_DECISIONS_URL",
-    "HIGH_CONFIDENCE",
-    "IS_FOR_ME_QUESTION",
-    "OPENAI_DECISIONS_URL",
-    "REPLAN_QUESTION",
-    "STEP_DONE_QUESTION",
-    "DecisionAnswer",
-    "DecisionError",
-    "DecisionQuestion",
-    "StepDecision",
-    "ask_decisions",
-    "evaluate_addressed",
-    "evaluate_step",
+    "DECISION_TIMEOUT_S", "GEMINI_DECISIONS_URL", "HIGH_CONFIDENCE", "IS_FOR_ME_QUESTION",
+    "OPENAI_DECISIONS_URL", "REPLAN_QUESTION", "STEP_DONE_QUESTION",
+    "DecisionAnswer", "DecisionError", "DecisionQuestion", "StepDecision",
+    "ask_decisions", "evaluate_addressed", "evaluate_step",
 )
 
 
 class DecisionError(RuntimeError):
     """Raised when a decision backend fails without leaking credentials or payloads."""
+
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 @dataclass(frozen=True)
@@ -92,21 +85,27 @@ IS_FOR_ME_QUESTION = DecisionQuestion(
     kind="predicate",
     instructions=(
         "The user has continuous hands-free voice enabled for a desktop assistant. "
-        "Given the live transcript, recent desktop conversation, whether the assistant "
-        "just asked a question (awaiting_input), and the current screen, is the human "
-        "addressing the desktop assistant with a command, question, or follow-up? "
-        "Answer true only if intended for the assistant; answer false for side talk, "
-        "narrating, or thinking out loud."
+        "Given the live spoken transcript, recent desktop conversation, whether the assistant "
+        "just asked a question (awaiting_input), and the current screen, is the spoken transcript "
+        "a command, request, or question for the desktop assistant? "
+        "Answer true for direct imperative computer or browser actions (such as opening a tab, "
+        "navigating, scrolling, clicking, typing, or stopping), questions about what is on screen, "
+        "or follow-ups when awaiting_input is true, even without a wake word. "
+        "Do not let chat messages or quoted past commands visible on screen cause a live spoken "
+        "command to be treated as side talk. Answer false only for clear side talk to another "
+        "person, background speech, filler, or thinking out loud not asking the assistant to act."
     ),
-    true_description="The human is addressing the desktop assistant with a command, question, or follow-up.",
-    false_description="The human is talking to someone else, narrating, or thinking out loud.",
+    true_description=(
+        "A direct computer/browser command, screen question, or follow-up for the desktop assistant "
+        "(even without a wake word)."
+    ),
+    false_description="Side talk to another person, background chatter, filler, or thinking out loud.",
 )
 
 
 def _is_native_decisions(vendor: str, model: str) -> bool:
     return (vendor == "openai" and model == "gpt-6-luna") or (
-        vendor == "gemini" and model.startswith("gemini-decision-")
-    )
+        vendor == "gemini" and model.startswith("gemini-decision-"))
 
 
 def _is_number(value) -> bool:
@@ -147,31 +146,21 @@ def _parse_entry(kind: str, entry) -> DecisionAnswer:
             truth = prob >= 0.5
             return DecisionAnswer(truth, prob if truth else 1.0 - prob)
         return DecisionAnswer(_coerce_value(kind, entry), 1.0)
-    explicit_conf = None
-    for key in ("confidence", "prob"):
-        if key in entry and entry[key] is not None:
-            explicit_conf = _unit_prob(entry[key])
-            break
+    explicit_conf = next(
+        (_unit_prob(entry[k]) for k in ("confidence", "prob") if entry.get(k) is not None), None)
     if kind in ("predicate", "noul"):
-        prob_key = "noul" if "noul" in entry and entry["noul"] is not None else (
-            "probability" if "probability" in entry and entry["probability"] is not None else None
-        )
+        prob_key = next((k for k in ("noul", "probability") if entry.get(k) is not None), None)
         if prob_key is not None:
             prob = _unit_prob(entry[prob_key])
             truth = prob >= 0.5
             strength = prob if truth else 1.0 - prob
-            conf = min(strength, explicit_conf) if explicit_conf is not None else strength
-            return DecisionAnswer(truth, conf)
+            return DecisionAnswer(truth, strength if explicit_conf is None else min(strength, explicit_conf))
         raw = next((entry[k] for k in ("value", "answer", "result", "verdict") if k in entry), None)
         return DecisionAnswer(_coerce_bool(raw), 1.0 if explicit_conf is None else explicit_conf)
-    if kind == "choice":
-        raw = next((entry[k] for k in ("choice", "value", "answer", "result", "verdict") if k in entry),
-                   None)
-    elif kind == "score":
-        raw = next((entry[k] for k in ("score", "value", "answer", "result") if k in entry), None)
-    else:
-        raw = entry.get("value")
-    if explicit_conf is None and "probability" in entry and entry["probability"] is not None:
+    keys = ("choice", "value", "answer", "result", "verdict") if kind == "choice" else (
+        ("score", "value", "answer", "result") if kind == "score" else ("value",))
+    raw = next((entry[k] for k in keys if k in entry), None)
+    if explicit_conf is None and entry.get("probability") is not None:
         explicit_conf = _unit_prob(entry["probability"])
     return DecisionAnswer(_coerce_value(kind, raw), 1.0 if explicit_conf is None else explicit_conf)
 
@@ -179,19 +168,12 @@ def _parse_entry(kind: str, entry) -> DecisionAnswer:
 def _parse_answers(payload, questions: tuple[DecisionQuestion, ...]) -> dict[str, DecisionAnswer]:
     if not isinstance(payload, dict) or "answers" not in payload:
         raise DecisionError("invalid decision response")
-    raw_answers = payload["answers"]
-    by_name = {q.name: q.kind for q in questions}
-    parsed: dict[str, DecisionAnswer] = {}
+    raw_answers, by_name = payload["answers"], {q.name: q.kind for q in questions}
     if isinstance(raw_answers, dict):
-        for name, entry in raw_answers.items():
-            if name in by_name:
-                parsed[name] = _parse_entry(by_name[name], entry)
-        return parsed
+        return {n: _parse_entry(by_name[n], e) for n, e in raw_answers.items() if n in by_name}
     if isinstance(raw_answers, list):
-        for item in raw_answers:
-            if isinstance(item, dict) and item.get("name") in by_name:
-                parsed[item["name"]] = _parse_entry(by_name[item["name"]], item)
-        return parsed
+        return {item["name"]: _parse_entry(by_name[item["name"]], item)
+                for item in raw_answers if isinstance(item, dict) and item.get("name") in by_name}
     raise DecisionError("invalid decision response")
 
 
@@ -233,7 +215,8 @@ async def ask_decisions(client, decision_model: str, prompt: str, jpeg: bytes,
         async with asyncio.timeout(timeout):
             response = await client.post(url, headers=headers, json=body, timeout=timeout)
             if response.status_code >= 400:
-                raise DecisionError(f"decision request failed ({response.status_code})")
+                raise DecisionError(f"decision request failed ({response.status_code})",
+                                    status_code=response.status_code)
             payload = response.json()
             decision_usage(on_usage, decision_model, payload)
             if not native:
@@ -252,6 +235,7 @@ async def evaluate_addressed(client, settings, *, transcript: str,
                              jpeg: bytes, timeout: float = DECISION_TIMEOUT_S, on_usage=None) -> bool:
     if not (transcript or "").strip():
         return False
+    started = time.monotonic()
     prompt = json.dumps({
         "transcript": transcript,
         "conversation": instruction_context[-8:],
@@ -263,18 +247,28 @@ async def evaluate_addressed(client, settings, *, transcript: str,
             client, settings.decision_model, prompt, jpeg, (IS_FOR_ME_QUESTION,),
             on_usage=on_usage, base_url=settings.decision_base_url, timeout=timeout,
         )
-    except Exception:
-        return local_is_for_me(transcript, awaiting_input)[0]
+    except Exception as exc:
+        addressed, conf = local_is_for_me(transcript, awaiting_input)
+        log_decision(event="is_for_me", model=settings.decision_model, addressed=addressed, conf=conf,
+                     ms=elapsed_ms(started), fallback=True, exc=exc)
+        return addressed
     ans = answers.get("is_for_me")
     if ans is None or ans.value is None:
-        return local_is_for_me(transcript, awaiting_input)[0]
-    return bool(ans.value is True)
+        addressed, conf = local_is_for_me(transcript, awaiting_input)
+        log_decision(event="is_for_me", model=settings.decision_model, addressed=addressed, conf=conf,
+                     ms=elapsed_ms(started), fallback=True, error_type="MissingAnswer")
+        return addressed
+    addressed = bool(ans.value is True)
+    log_decision(event="is_for_me", model=settings.decision_model, addressed=addressed,
+                 conf=ans.confidence, ms=elapsed_ms(started), fallback=False)
+    return addressed
 
 
 async def evaluate_step(client, settings, *, instruction: str, actions: list[dict],
                         remaining: list[dict], jpeg: bytes, include_replan: bool,
                         prev_jpeg: bytes | None = None,
                         timeout: float = DECISION_TIMEOUT_S, on_usage=None) -> StepDecision:
+    started = time.monotonic()
     questions = (STEP_DONE_QUESTION, REPLAN_QUESTION) if include_replan else (STEP_DONE_QUESTION,)
     prompt = json.dumps({
         "instruction": instruction,
@@ -287,11 +281,17 @@ async def evaluate_step(client, settings, *, instruction: str, actions: list[dic
             client, settings.decision_model, prompt, jpeg, questions,
             on_usage=on_usage, base_url=settings.decision_base_url, prev_jpeg=prev_jpeg, timeout=timeout,
         )
-    except Exception:
+    except Exception as exc:
+        log_decision(event="step", model=settings.decision_model, step_done=False, replan=False,
+                     ms=elapsed_ms(started), fallback=True, exc=exc)
         return StepDecision()
     done_ans = answers.get("step_done")
     replan_ans = answers.get("replan")
     step_done = bool(done_ans and done_ans.value is True and done_ans.confidence >= HIGH_CONFIDENCE)
     replan = bool(not step_done and include_replan and replan_ans
                   and replan_ans.value is True and replan_ans.confidence >= HIGH_CONFIDENCE)
+    conf = (done_ans.confidence if step_done else replan_ans.confidence if replan
+            else done_ans.confidence if done_ans else None)
+    log_decision(event="step", model=settings.decision_model, step_done=step_done, replan=replan,
+                 conf=conf, ms=elapsed_ms(started), fallback=False)
     return StepDecision(step_done=step_done, replan=replan)
