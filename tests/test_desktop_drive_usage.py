@@ -170,7 +170,8 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         settings = DriveSettings(planner_model="anthropic:claude-sonnet-4-5")
         with patch("partyline.desktop_drive_providers.key_for", return_value="key"):
             async with httpx.AsyncClient(transport=transport) as client:
-                async for _ in stream_plan(client, settings, "prompt", b"", on_usage=usage_hook(session, settings)):
+                hook = usage_hook(session, settings)
+                async for _ in stream_plan(client, settings, "prompt", b"", on_usage=hook):
                     pass
         callback.assert_called_once_with(role="planner", vendor="anthropic", model="claude-sonnet-4-5",
                                          input_tokens=11, cached_tokens=2, output_tokens=5,
