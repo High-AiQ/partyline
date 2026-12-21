@@ -257,7 +257,10 @@ class TrayTests(unittest.TestCase):
 
     def test_draw_icon_renders_distinct_circular_emblems_at_tray_sizes(self):
         states = ("offline", "paired", "tools")
-        self.assertEqual(set(tray.COLORS), set(states))
+        self.assertEqual(
+            tray.COLORS,
+            {"offline": (128, 128, 128), "paired": (46, 160, 67), "tools": (130, 80, 220)},
+        )
         for size in (16, 32, 64):
             renders = {}
             for state in states:

@@ -10,23 +10,23 @@ import webbrowser
 
 from PIL import Image, ImageDraw
 
-COLORS = {"offline": (148, 166, 188), "paired": (112, 235, 198),
-          "tools": (168, 139, 255)}
+COLORS = {"offline": (128, 128, 128), "paired": (46, 160, 67),
+          "tools": (130, 80, 220)}
 STYLES = {
     "offline": {
-        "bezel_fill": "#1c232d", "bezel_rim": "#546172",
+        "rim": "#94a6bc", "bezel_fill": "#1c232d", "bezel_rim": "#546172",
         "disc": "#141922", "sheen": "#222936",
         "arcs": (("#807e7c", "#63778a"), ("#9aa3ae", "#7c8fa3")),
         "bars": ("#949ca8", "#7b8b9e", "#8293a6"),
     },
     "paired": {
-        "bezel_fill": "#152530", "bezel_rim": "#349e84",
+        "rim": "#70ebc6", "bezel_fill": "#152530", "bezel_rim": "#349e84",
         "disc": "#0e1724", "sheen": "#1f2e40",
         "arcs": (("#e89c5e", "#4fd4bd"), ("#ffd59a", "#84f3d7")),
         "bars": ("#ffca89", "#70ebc6", "#86f6d9"),
     },
     "tools": {
-        "bezel_fill": "#1f1836", "bezel_rim": "#8250dc",
+        "rim": "#a88bff", "bezel_fill": "#1f1836", "bezel_rim": "#8250dc",
         "disc": "#151128", "sheen": "#282046",
         "arcs": (("#e89c5e", "#4fd4bd"), ("#ffd59a", "#84f3d7")),
         "bars": ("#ffca89", "#c2a8ff", "#86f6d9"),
@@ -39,7 +39,6 @@ TIP_LIMIT = 127  # szTip holds 127 UTF-16 units and a terminator; pystray raises
 @lru_cache(maxsize=24)
 def _render_icon(state, size):
     """Draw the circular Partyline emblem at >=4x supersampling, then downsample cleanly."""
-    rim = COLORS[state] + (255,)
     style = STYLES[state]
     canvas = max(size * 4, 256)
     scale = canvas / 256
@@ -54,7 +53,7 @@ def _render_icon(state, size):
 
     image = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
-    draw.ellipse(ring(120), fill="#0b101a", outline=rim, width=px(14))
+    draw.ellipse(ring(120), fill="#0b101a", outline=style["rim"], width=px(14))
     draw.ellipse(ring(106), fill=style["bezel_fill"], outline=style["bezel_rim"], width=px(5))
     draw.ellipse(ring(98), fill=style["disc"])
     draw.chord(ring(97), 198, 342, fill=style["sheen"])
