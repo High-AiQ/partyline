@@ -14,7 +14,7 @@ it("applies a socket snapshot without fetching screen state", () => {
   const devices = vi.spyOn(helperApi, "devices");
   const event = WireEventSchema.parse({
     type: "screen_snapshot",
-    devices: [{ id: "d", name: "Desk", os: "test", online: true, monitors: [] }],
+    devices: [{ id: "d", name: "Desk", os: "test", online: true }],
   });
   onRoomWireEvent(room, event, { wasReady: true, claimRejected: false, rejectClaim: vi.fn() });
   expect(pairedDevices.devices[0]?.id).toBe("d");

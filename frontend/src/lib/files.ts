@@ -50,13 +50,15 @@ export function visibleMessageBody(
 
 /** Older galleries put agent-only timeline entries beside their image digests. */
 export function hasContactSheet(message: Pick<ChatMessage, "body" | "files">): boolean {
-  const sheet = message.files[0];
-  const suffix = " contact sheet";
-  if (sheet?.kind !== "image" || !sheet.title?.endsWith(suffix)) return false;
-  const frameTitle = sheet.title.slice(0, -suffix.length) + " frame";
+  // These exact titles are part of the stored format. Ordinary uploads can
+  // have a similar title or quote the instructions in their caption.
+  const [sheet, ...frames] = message.files;
   return (
-    message.body.includes("Contact sheet first: open it, then fetch only the frames you need") &&
-    message.files.slice(1).every((file) => file.kind === "image" && file.title === frameTitle)
+    sheet?.kind === "image" &&
+    sheet.title === "Walkthrough contact sheet" &&
+    frames.length > 0 &&
+    frames.every((file) => file.kind === "image" && file.title === "Walkthrough frame") &&
+    message.body.includes("Contact sheet first: open it, then fetch only the frames you need")
   );
 }
 

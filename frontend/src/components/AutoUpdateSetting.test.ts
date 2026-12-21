@@ -11,7 +11,7 @@ it("defaults off, saves the person's choice and restores the confirmed value on 
   const save = vi.spyOn(helperApi, "autoUpdate").mockResolvedValue({ ok: true });
   const component = mount(AutoUpdateSetting, {
     target: document.body,
-    props: { device: { id: "computer", name: "Desk", os: "Windows", online: false, monitors: [] } },
+    props: { device: { id: "computer", name: "Desk", os: "Windows", online: false } },
   });
   await tick();
   const input = document.querySelector("input");

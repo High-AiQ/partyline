@@ -35,7 +35,7 @@ class Reconnect(unittest.IsolatedAsyncioTestCase):
 
         async def connect(pipe, name):
             await pipe.helper.send(json.dumps({"type": "hello", "protocol": 1, "device_name": name,
-                                               "os": "test", "monitors": [], "helper_version": "1",
+                                               "os": "test", "helper_version": "1",
                                                "capabilities": ["drive"]}))
             await hub.connect(pipe.server, device)
 

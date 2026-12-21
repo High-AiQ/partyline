@@ -111,6 +111,7 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
 class IntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_pair_hello(self):
         fake_desktop = FakeDesktop()
+        fake_desktop.monitors = Mock(return_value=[])
         term = FakeTerminal()
         clock = ManualTime()
         completed = asyncio.Event()
@@ -149,7 +150,8 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             try:
                 self.assertEqual(ws.request.headers["Authorization"], "Bearer secret")
                 hello = json.loads(await ws.recv())
-                self.assertEqual(hello["monitors"], [MONITOR])
+                self.assertNotIn("monitors", hello)
+                fake_desktop.monitors.assert_not_called()
                 self.assertEqual(hello["protocol"], 1)
                 self.assertEqual(hello["tools"], 1)
                 await ws.send(json.dumps({"type": "ping"}))

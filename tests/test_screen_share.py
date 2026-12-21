@@ -58,7 +58,7 @@ class ScreenTest(unittest.TestCase):
 
     def hello(self, ws, **extra):
         ws.send_json({"type": "hello", "protocol": 1, "device_name": "desk", "os": "test",
-                      "helper_version": "1", "monitors": FakeDesktop().monitors(), **extra})
+                      "helper_version": "1", **extra})
         self.sync(ws)
 
     def test_account_computer_is_available_for_local_tools_on_accessible_lines(self):
@@ -140,6 +140,16 @@ class ScreenTest(unittest.TestCase):
             self.assertEqual(self.client.post("/api/screen/pair/claim", json={"code": code,
                 "device_name": "desk", "os": "test"}).status_code, 400)
 
+    def test_legacy_helper_monitor_data_stays_out_of_device_state(self):
+        device = self.pair()
+        headers = {"Authorization": "Bearer " + device["token"]}
+        with self.client.websocket_connect("/api/screen/helper", headers=headers) as ws:
+            self.hello(ws, monitors=FakeDesktop().monitors())
+            self.assertNotIn("monitors", self.hub.devices[device["device_id"]])
+            online = self.client.get("/api/screen/devices").json()["devices"][0]
+            self.assertTrue(online["online"])
+            self.assertNotIn("monitors", online)
+
     def test_devices_report_the_helper_version_and_flag_an_outdated_helper(self):
         from partyline_helper import __version__
 
@@ -152,7 +162,7 @@ class ScreenTest(unittest.TestCase):
                                    ("9" * 5000, False)):
             with self.client.websocket_connect("/api/screen/helper", headers=headers) as ws:
                 ws.send_json({"type": "hello", "protocol": 1, "device_name": "desk", "os": "Windows",
-                              "helper_version": reported, "monitors": FakeDesktop().monitors()})
+                              "helper_version": reported})
                 self.sync(ws)
                 online = self.client.get(url).json()["devices"][0]
             self.assertEqual((online["helper_version"], online["update_available"]), (reported, outdated))
@@ -162,7 +172,7 @@ class ScreenTest(unittest.TestCase):
         headers = {"Authorization": "Bearer " + device["token"]}
         with self.client.websocket_connect("/api/screen/helper", headers=headers) as ws:
             ws.send_json({"type": "hello", "protocol": 1, "device_name": "desk", "os": "Windows",
-                          "helper_version": "2.117.0", "monitors": [], "update_check": True})
+                          "helper_version": "2.117.0", "update_check": True})
             message = ws.receive_json()
             self.assertEqual(message["type"], "ping")
             self.assertTrue(message["helper_update"]["available"])
@@ -242,7 +252,7 @@ class ScreenTest(unittest.TestCase):
                 "Authorization": "Bearer " + device["token"]}) as ws:
             self.db._exec("UPDATE screen_devices SET revoked_at=1 WHERE id=?", (device["device_id"],))
             ws.send_json({"type": "hello", "protocol": 1, "device_name": "desk", "os": "test",
-                          "helper_version": "1", "monitors": []})
+                          "helper_version": "1"})
             with self.assertRaises(WebSocketDisconnect):
                 ws.receive_json()
             self.assertNotIn(device["device_id"], self.hub.devices)
@@ -275,7 +285,7 @@ class ScreenTest(unittest.TestCase):
         with self.client.websocket_connect("/api/screen/helper", headers={
                 "Authorization": "Bearer " + device["token"]}) as ws:
             ws.send_json({"type": "hello", "protocol": 1, "device_name": "desk", "os": "test",
-                          "helper_version": "1", "monitors": []})
+                          "helper_version": "1"})
             with self.assertRaises(WebSocketDisconnect):
                 ws.receive_json()
             self.assertIs(self.hub.devices[ident]["socket"], old_socket)

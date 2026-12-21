@@ -62,7 +62,7 @@ class DesktopFixture(unittest.TestCase):
         self.helper_headers = headers
         with self.client.websocket_connect("/api/screen/helper", headers=headers) as ws:
             ws.send_json({"type": "hello", "protocol": 1, "device_name": "desk", "os": "test",
-                          "helper_version": "1", "monitors": [],
+                          "helper_version": "1",
                           **({"capabilities": ["drive"]} if capable else {})})
             ws.send_json({"type": "ping"})
             self.assertEqual(ws.receive_json()["type"], "pong")
@@ -261,7 +261,7 @@ class Routes(DesktopFixture):
             self.start(ws)
             with self.client.websocket_connect("/api/screen/helper", headers=self.helper_headers) as fresh:
                 fresh.send_json({"type": "hello", "protocol": 1, "device_name": "desk", "os": "test",
-                                 "helper_version": "1", "monitors": [], "capabilities": ["drive"]})
+                                 "helper_version": "1", "capabilities": ["drive"]})
                 fresh.send_json({"type": "ping"})
                 self.assertEqual(fresh.receive_json()["type"], "pong")
                 self.stop(ws)

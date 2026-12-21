@@ -27,28 +27,15 @@ class PairClaimResponse(BaseModel):
     token: str
 
 
-class Monitor(BaseModel):
-    id: str | int
-    x: int
-    y: int
-    width: int = Field(gt=0)
-    height: int = Field(gt=0)
-    scale: float = Field(gt=0)
-    primary: bool
+class HelperHello(BaseModel):
+    # Installed helpers can send extra fields, including the former monitor list.
+    model_config = ConfigDict(extra="ignore")
 
-
-class HelperMessage(BaseModel):
-    model_config = ConfigDict(extra="allow")
-    type: str
-
-
-class HelperHello(HelperMessage):
     type: Literal["hello"]
     protocol: Literal[1]
     device_name: str
     os: str
     helper_version: str
-    monitors: list[Monitor]
     capabilities: list[str] = Field(default_factory=list)
     tools: int = 0  # local-tools protocol version; absent on helpers that predate it
     update_check: bool = False

@@ -29,16 +29,16 @@ function message(files: FileRef[]): ChatMessage {
     sender_type: "human",
     created_at: 1,
     files,
-    body: 'Gallery · 0:31 · 2 frames\n[0:01] "Hello."\nContact sheet first: open it, then fetch only the frames you need\n[0:02] → frame 1\n📷 sheet\n📷 frame\n📷 frame',
+    body: 'Walkthrough · 0:31 · 2 frames\n[0:01] "Hello."\nContact sheet first: open it, then fetch only the frames you need\n[0:02] → frame 1\n📷 sheet\n📷 frame\n📷 frame',
   };
 }
 
 describe("historical gallery message", () => {
   it("shows only the sheet and opens all images in the viewer", async () => {
     const files = [
-      image("sheet", "Gallery contact sheet"),
-      image("one", "Gallery frame"),
-      image("two", "Gallery frame"),
+      image("sheet", "Walkthrough contact sheet"),
+      image("one", "Walkthrough frame"),
+      image("two", "Walkthrough frame"),
     ];
     const open = vi.spyOn(dialogs, "open").mockImplementation(() => () => undefined);
     const component = mount(Message, { target: document.body, props: { message: message(files) } });
@@ -54,6 +54,19 @@ describe("historical gallery message", () => {
     } finally {
       await unmount(component);
       open.mockRestore();
+    }
+  });
+
+  it("preserves a single image caption that quotes the contact sheet instructions", async () => {
+    const caption = "Contact sheet first: open it, then fetch only the frames you need";
+    const upload = message([image("one", "Design contact sheet")]);
+    upload.body = caption + "\n📷 sheet";
+    const component = mount(Message, { target: document.body, props: { message: upload } });
+    try {
+      expect(document.querySelector(".body")?.textContent).toContain(caption);
+      expect(document.querySelectorAll(".tile")).toHaveLength(1);
+    } finally {
+      await unmount(component);
     }
   });
 

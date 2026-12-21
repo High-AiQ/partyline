@@ -16,7 +16,7 @@ def owner_devices(hub, owner_id):
                                           (item["id"],)).fetchone()
         item["auto_update"] = bool(preference and preference["enabled"])
         item["updating"] = bool(getattr(hub, "updates", None) and hub.updates.paused(item["id"]))
-        item.update(online=online is not None, monitors=online["monitors"] if online else [],
+        item.update(online=online is not None,
                     helper_version=online["helper_version"] if online else None,
                     update_available=bool(online) and update_available(online["helper_version"]))
         devices.append(item)

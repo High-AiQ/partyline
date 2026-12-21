@@ -1,21 +1,10 @@
 import { z } from "zod";
 
-const ScreenMonitorSchema = z.object({
-  id: z.union([z.string(), z.number().int()]),
-  x: z.number().int(),
-  y: z.number().int(),
-  width: z.number().int().positive(),
-  height: z.number().int().positive(),
-  scale: z.number().positive(),
-  primary: z.boolean(),
-});
-
 export const ScreenDeviceSchema = z.object({
   id: z.string(),
   name: z.string(),
   os: z.string(),
   online: z.boolean(),
-  monitors: z.array(ScreenMonitorSchema),
   /** The version the connected helper reported; null while offline. */
   helper_version: z.string().nullable().optional(),
   /** True when the server's own (newer) version is ahead of the connected helper. */

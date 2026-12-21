@@ -72,7 +72,7 @@ class Session(SessionTransport):
 
     async def connected(self, capabilities):
         await self.send("hello", protocol=1, device_name=self.name, os=platform.system(),
-                        helper_version=helper_version(), monitors=self.desktop.monitors(),
+                        helper_version=helper_version(),
                         tools=TOOLS_VERSION, update_check=True, capabilities=capabilities,
                         auto_update=self.updates.enabled, update_recovery=recovery_path().exists())
         self.status.set("paired")
