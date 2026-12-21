@@ -188,7 +188,9 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await read(), (opening, b""))
         self.assertEqual(await read(), (opening, voice*2))
         mic.toggle(Mock())
-        self.assertEqual(await read(), (cancelled, b""))
+        toggled, data = await read()
+        self.assertEqual((toggled.cancel, toggled.final, toggled.hands_free, toggled.stop_listening, data),
+                         (True, False, True, True, b""))
         device.stop.assert_called_once()
         await feed(voice*8)
         self.assertTrue(out.empty())

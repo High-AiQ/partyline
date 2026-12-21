@@ -11,6 +11,7 @@
   import { handsFree } from "../../state/hands-free.svelte.js";
   import { wire } from "../../state/wire.svelte.js";
   import { room } from "../../state/room.svelte.js";
+  import DesktopDriveSttBadge from "./DesktopDriveSttBadge.svelte";
   import DesktopDriveTranscript from "./DesktopDriveTranscript.svelte";
 
   let text = $state("");
@@ -41,6 +42,7 @@
   const phaseLabel = $derived(active ? formatStatusLabel(active.status) : "");
   const dotClass = $derived(statusDotClass(active?.status));
   const messages = $derived(active?.messages ?? []);
+  const liveCaption = $derived((active?.caption ?? "").trim());
   const needsInput = $derived(active?.status === "needs_input");
   const displayError = $derived(micError ?? desktopDrive.error);
   function toggleMic(): void {
@@ -77,7 +79,7 @@
     const queue: Blob[] = [];
     async function drain(): Promise<void> {
       while (queue[0] && !signal.aborted && valid()) {
-        await desktopDrive.sendAudio(queue[0], id, login, signal);
+        await desktopDrive.sendAudio(queue[0], id, login, signal, true);
         queue.shift();
       }
     }
@@ -166,6 +168,8 @@
         <span>{phaseLabel}</span>
       </span>
 
+      <DesktopDriveSttBadge {active} />
+
       <span class="max-w-[42%] truncate text-[11px] text-cream-dim" data-desktop-live-owner>
         {[active.owner_label, active.line_name && `· «${active.line_name}»`, deviceName && `on ${deviceName}`]
           .filter(Boolean)
@@ -189,6 +193,17 @@
         Hide
       </button>
     </div>
+
+    {#if liveCaption}
+      <div
+        class="flex items-center gap-2 rounded border border-sky/40 bg-sky/10 px-2.5 py-1 text-[11.5px] text-cream"
+        data-desktop-live-caption
+        aria-live="polite"
+      >
+        <span class="size-[6px] flex-none rounded-full bg-sky animate-pulse-led" aria-hidden="true"></span>
+        <span class="min-w-0 flex-1 truncate italic text-cream">{liveCaption}</span>
+      </div>
+    {/if}
 
     <DesktopDriveTranscript {messages} />
 

@@ -5,6 +5,9 @@ import re
 from .desktop_drive_commands import parse_command
 
 SHORTCUTS = {
+    "left": "left", "right": "right", "up": "up", "down": "down",
+    "enter": "enter", "escape": "escape", "backspace": "backspace",
+    "close window": "alt+f4",
     "page up": "pageup", "page down": "pagedown",
     "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab",
     "zoom in": "ctrl+=", "zoom out": "ctrl+-", "reload": "ctrl+r", "refresh": "ctrl+r",

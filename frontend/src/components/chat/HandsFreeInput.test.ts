@@ -277,6 +277,7 @@ it("hands the microphone exclusively between chat and desktop in either directio
     line_name: null,
     status: "idle",
     text: "Connected",
+    caption: "",
     messages: [],
   };
   const bar = mount(DesktopDriveLiveBar, { target: document.body });

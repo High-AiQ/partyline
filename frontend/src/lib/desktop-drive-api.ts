@@ -26,10 +26,12 @@ export interface DesktopDriveCallOptions {
 
 export interface UtteranceOptions extends DesktopDriveCallOptions {
   sessionId: string;
+  handsFree?: boolean;
 }
 
-function utterancePath({ sessionId }: UtteranceOptions): string {
-  return `/api/desktop/utterance?session_id=${encodeURIComponent(sessionId)}`;
+function utterancePath({ sessionId, handsFree }: UtteranceOptions): string {
+  const suffix = handsFree ? "&hands_free=true" : "";
+  return `/api/desktop/utterance?session_id=${encodeURIComponent(sessionId)}${suffix}`;
 }
 
 function retryOption(options?: DesktopDriveCallOptions): { canRetry?: () => boolean } {
@@ -116,6 +118,8 @@ export const desktopDriveApi = {
         planner_base_url: settings.planner_base_url,
         decision_model: settings.decision_model,
         decision_base_url: settings.decision_base_url,
+        realtime_stt_model: settings.realtime_stt_model,
+        realtime_stt_base_url: settings.realtime_stt_base_url,
       },
       fallback: "could not save desktop control settings",
     }),

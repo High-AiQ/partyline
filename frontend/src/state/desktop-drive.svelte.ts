@@ -5,6 +5,7 @@ import type {
   DesktopApproval,
   DesktopDevice,
   DesktopDriveSettings,
+  DesktopRealtimeSttState,
   DesktopUtteranceResult,
   DesktopWireEvent,
 } from "../lib/desktop-drive-contracts";
@@ -19,6 +20,7 @@ export class DesktopDriveState {
   active = $state<DesktopActiveSession | null>(null);
   pending = $state<DesktopApproval[]>([]);
   settings = $state<DesktopDriveSettings | null>(null);
+  realtimeSttStates = $state<Record<string, DesktopRealtimeSttState>>({});
   loaded = $state(false);
   barOpen = $state(true);
   connecting = $state(false);
@@ -31,7 +33,6 @@ export class DesktopDriveState {
   #accountEpoch = 0;
   #mutationGeneration = 0;
   #loadGeneration = 0;
-  /** Login identity owning the currently installed desktop state (null until populated). */
   #stateLogin: string | null = null;
 
   #sameLogin(accountEpoch: number, startedLogin: string): boolean {
@@ -41,20 +42,23 @@ export class DesktopDriveState {
     return this.#stateLogin === null || this.#stateLogin === login;
   }
   #applySnapshot(
-    devices: DesktopDevice[],
-    active: DesktopActiveSession | null,
-    pending: DesktopApproval[],
+    snapshot: Pick<DesktopWireEvent, "devices" | "active" | "pending" | "realtime_stt_states">,
     login: string,
   ): void {
     const wasActive = this.active !== null;
     this.#stateLogin = login;
-    this.devices = devices;
-    this.active = active;
-    this.pending = pending;
+    this.devices = snapshot.devices;
+    this.active = snapshot.active;
+    this.pending = snapshot.pending;
+    if (snapshot.realtime_stt_states && Object.keys(snapshot.realtime_stt_states).length > 0) {
+      this.realtimeSttStates = { ...this.realtimeSttStates, ...snapshot.realtime_stt_states };
+    }
     this.loaded = true;
-    if (!wasActive && active) this.barOpen = true;
-    if (!active) this.lastResult = null;
-    if (active && ["thinking", "driving", "needs_input"].includes(active.status)) this.error = null;
+    if (!wasActive && snapshot.active) this.barOpen = true;
+    if (!snapshot.active) this.lastResult = null;
+    if (snapshot.active && ["thinking", "driving", "needs_input"].includes(snapshot.active.status)) {
+      this.error = null;
+    }
     this.#pruneApprovalErrors();
   }
   async load(): Promise<void> {
@@ -66,15 +70,14 @@ export class DesktopDriveState {
     });
     if (!this.#sameLogin(accountEpoch, startedLogin) || loadGeneration !== this.#loadGeneration) return;
     this.settings = snapshot.settings;
-    this.#applySnapshot(snapshot.devices, snapshot.active, snapshot.pending, startedLogin);
+    this.#applySnapshot(snapshot, startedLogin);
   }
-
   applyEvent(event: DesktopWireEvent, expectedLogin?: string): void {
     const currentLogin = session.loginIdentity();
     if (expectedLogin !== undefined && currentLogin !== expectedLogin) return;
     this.#mutationGeneration++;
     this.#loadGeneration++;
-    this.#applySnapshot(event.devices, event.active, event.pending, expectedLogin ?? currentLogin);
+    this.#applySnapshot(event, expectedLogin ?? currentLogin);
   }
 
   async connect(deviceId?: string | null, convId?: string | null): Promise<DesktopActiveSession | null> {
@@ -164,9 +167,10 @@ export class DesktopDriveState {
     expectedSessionId?: string,
     expectedLogin?: string,
     signal?: AbortSignal,
+    handsFree?: boolean,
   ): Promise<DesktopUtteranceResult | null> {
     return this.#runUtterance(
-      (options) => desktopDriveApi.utteranceAudio(audio, options),
+      (options) => desktopDriveApi.utteranceAudio(audio, { ...options, ...(handsFree && { handsFree }) }),
       "Could not send desktop voice instruction",
       expectedSessionId,
       expectedLogin,
@@ -271,15 +275,12 @@ export class DesktopDriveState {
     this.active = null;
     this.pending = [];
     this.settings = null;
+    this.realtimeSttStates = {};
     this.loaded = false;
     this.barOpen = true;
-    this.connecting = false;
-    this.disconnecting = false;
-    this.sendingUtterance = false;
-    this.decidingReqId = null;
-    this.error = null;
+    this.connecting = this.disconnecting = this.sendingUtterance = false;
+    this.decidingReqId = this.error = this.lastResult = null;
     this.approvalErrors = {};
-    this.lastResult = null;
   }
   #clearApprovalError(reqId: string): void {
     if (reqId in this.approvalErrors) this.#filterApprovalErrors((key) => key !== reqId);

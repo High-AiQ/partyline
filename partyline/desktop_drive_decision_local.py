@@ -6,7 +6,54 @@ from contextlib import suppress
 
 from PIL import Image
 
+from .desktop_drive_instant import instant
+
 DIVERGENCE_THRESHOLD = 0.35
+_FILLERS = frozenset({
+    "uh", "um", "hmm", "hm", "huh", "mm", "mhm", "ah", "oh", "well", "so",
+    "anyway", "oops", "whoa", "wow", "ugh", "haha", "lol",
+})
+_IDLE_CHATTER = frozenset({
+    "never mind", "nevermind", "hold on", "wait a second", "wait a sec",
+    "one second", "one sec", "just a second", "excuse me", "sorry",
+    "thank you", "thanks", "okay", "ok", "yeah", "yep", "nope", "no", "yes",
+    "right", "cool", "nice", "interesting", "alright", "all right",
+})
+_THIRD_PARTY_PREFIXES = ("hey guys", "hey everyone", "hey team", "hey man", "hey dude")
+_DIRECT_PREFIXES = (
+    "hey assistant", "hey computer", "computer", "assistant", "desktop",
+    "please", "can you", "could you", "would you", "click", "double click",
+    "right click", "scroll", "open", "close", "type", "press", "hit", "tap",
+    "go ", "move", "drag", "search", "find", "show", "hide", "clear", "remove",
+    "delete", "get rid", "dismiss", "write", "put ", "make it", "make that",
+    "change", "switch", "select", "copy", "paste", "save", "undo", "redo",
+    "refresh", "reload", "zoom", "back", "forward", "next", "previous",
+    "stop", "pause", "read", "tell me", "explain", "what", "where", "who",
+    "why", "how", "which", "is there", "are there", "do you",
+)
+
+
+def local_is_for_me(transcript: str, awaiting_input: bool) -> tuple[bool, float]:
+    """Conservative offline gate distinguishing desktop commands from side chatter."""
+    raw = (transcript or "").strip()
+    if not raw:
+        return False, 0.95
+    phrase = " ".join(raw.lower().rstrip(".!?,").split())
+    if not phrase or phrase in _FILLERS or phrase.startswith(_THIRD_PARTY_PREFIXES):
+        return False, 0.9
+    if awaiting_input:
+        if phrase in ("hold on", "wait a second", "wait a sec", "one second", "one sec", "excuse me"):
+            return False, 0.85
+        return True, 0.85
+    if instant(raw) is not None:
+        return True, 0.95
+    if phrase in _IDLE_CHATTER:
+        return False, 0.85
+    if raw.endswith("?"):
+        return True, 0.85
+    if phrase.startswith(_DIRECT_PREFIXES):
+        return True, 0.85
+    return False, 0.8
 
 
 def frame_divergence(prev_jpeg: bytes, jpeg: bytes) -> float | None:
@@ -34,7 +81,7 @@ def local_decisions(prompt: str, jpeg: bytes, questions, answer_cls,
             context = parsed
     recent = context.get("recent_actions") or []
     remaining = context.get("remaining_actions") or []
-    divergence = frame_divergence(prev_jpeg, jpeg) if prev_jpeg is not None else None
+    divergence = frame_divergence(prev_jpeg, jpeg) if prev_jpeg is not None and jpeg else None
     has_pointer = any(
         isinstance(act, dict) and isinstance(act.get("args"), dict)
         and ("x" in act["args"] or "x1" in act["args"])
@@ -42,7 +89,13 @@ def local_decisions(prompt: str, jpeg: bytes, questions, answer_cls,
     )
     answers = {}
     for question in questions:
-        if question.name == "replan":
+        if question.name == "is_for_me":
+            addressed, conf = local_is_for_me(
+                str(context.get("transcript") or ""),
+                bool(context.get("awaiting_input")),
+            )
+            answers[question.name] = answer_cls(addressed, conf)
+        elif question.name == "replan":
             if divergence is not None and divergence >= DIVERGENCE_THRESHOLD and has_pointer:
                 conf = min(0.95, 0.8 + (divergence - DIVERGENCE_THRESHOLD) * 0.5)
                 answers[question.name] = answer_cls(True, conf)

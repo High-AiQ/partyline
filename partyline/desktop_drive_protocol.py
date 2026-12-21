@@ -29,6 +29,9 @@ class Audio(SessionMessage):
     format: Literal["pcm16", "wav"]
     final: bool
     cancel: bool = False
+    stream: bool = False
+    hands_free: bool = False
+    stop_listening: bool = False
 
 
 def decode_binary(packet: bytes) -> tuple[Frame | Audio, bytes]:
@@ -68,6 +71,18 @@ class Start(SessionMessage):
     min_change: float = 0.003
     max_fps: int = 8
     audio_cancel: bool = True
+    live_audio: bool = False
+
+
+class Overlay(SessionMessage):
+    type: Literal["drive_overlay"] = "drive_overlay"
+    action: Literal["set", "clear"]
+    text: str = ""
+    x: int | None = None
+    y: int | None = None
+    color: str = "white"
+    size: Literal["sm", "md", "lg", "xl"] = "md"
+    theme: Literal["dark", "light"] = "dark"
 
 
 class Stop(SessionMessage):
@@ -101,3 +116,4 @@ class Hud(SessionMessage):
     owner_label: str
     line_name: str | None
     messages: list[ChatEntry] = Field(default_factory=list)
+    caption: str = ""

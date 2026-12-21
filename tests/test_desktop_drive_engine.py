@@ -49,7 +49,10 @@ class ProtocolTests(unittest.TestCase):
                             ("page up", "pageup"), ("scroll down page", "pagedown"), ("reload", "ctrl+r"),
                             ("go back", "alt+left"), ("go forward", "alt+right"), ("undo", "ctrl+z"),
                             ("press CTRL+V", "ctrl+v"), ("zoom in", "ctrl+="), ("zoom out", "ctrl+-"),
-                            ("refresh", "ctrl+r"), ("find", "ctrl+f")):
+                            ("refresh", "ctrl+r"), ("find", "ctrl+f"),
+                            ("left", "left"), ("right", "right"), ("up", "up"), ("down", "down"),
+                            ("enter", "enter"), ("escape", "escape"), ("backspace", "backspace"),
+                            ("close window", "alt+f4")):
             self.assertEqual(instant(phrase), ("press", {"key": key}))
         self.assertEqual(instant("double click"), ("double", {}))
         self.assertEqual(instant("click"), ("click", {"button": "left"}))
@@ -60,7 +63,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(instant("scroll up")[1]["dy"], 3)
         for phrase in ("click then reload", "press a and b", 'type "a" then click', "click the title",
                        "scroll up 999", "type unquoted", "find it", "why didn't scroll down work?",
-                       "scroll down?", "undo?", "reload?", "click?", "press enter?"):
+                       "scroll down?", "undo?", "reload?", "click?", "press enter?",
+                       "left side", "go up there", "close window please", "left?", "enter?"):
             self.assertIsNone(instant(phrase))
 
     def test_grammar(self):
@@ -71,11 +75,26 @@ class ProtocolTests(unittest.TestCase):
             ("scroll 5 6 -2 4", {"x": 5, "y": 6, "dx": -2, "dy": 4}),
             ("hold ctrl", {"key": "ctrl"}), ("release ctrl", {"key": "ctrl"}), ("wait 40", {"ms": 40}),
             ('ask "Which option?"', {"text": "Which option?"}),
+            ("clear", {}),
+            ('overlay {"text": "Hello"}', {
+                "text": "Hello", "x": None, "y": None, "color": "white", "size": "md", "theme": "dark",
+            }),
+            (
+                'overlay {"text": "Hi", "x": 500, "y": -5, '
+                '"color": "#FF00aa", "size": "xl", "theme": "light"}',
+                {"text": "Hi", "x": 99, "y": 0, "color": "#ff00aa", "size": "xl", "theme": "light"},
+            ),
         ):
             self.assertEqual(parse_command(line, 100, 50), (line.split()[0], args))
         for line in ("move", "drag 1 2", "click 1 2 other", "say 3", "ask 3", 'ask "   "',
                      "wait -1", "wait 5001", "scroll 1 1 1 999", "press ctrl++q", "run command",
-                     "hold ctrl+f"):
+                     "hold ctrl+f", "clear extra", "overlay {}", 'overlay {"text": ""}',
+                     'overlay {"text": "' + "a" * 1001 + '"}',
+                     'overlay {"text": "ok", "color": "javascript:alert(1)"}',
+                     'overlay {"text": "ok", "size": "huge"}',
+                     'overlay {"text": "ok", "theme": "neon"}',
+                     'overlay {"text": "ok", "x": true}',
+                     'overlay {"text": "ok", "unknown": 1}'):
             with self.assertRaises(ValueError):
                 parse_command(line, 10, 10)
 
@@ -911,3 +930,97 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             res.summary,
             "Reached the step limit before finishing — let me know how you want to continue.",
         )
+
+    async def test_overlay_and_clear_directives_follow_up_state_and_auto_overlay(self):
+        prompts = []
+
+        async def overlay_only(_client, _settings, prompt, _jpeg):
+            prompts.append(json.loads(prompt))
+            yield (
+                'overlay {"text": "Check row 4", "x": 500, "y": 20, '
+                '"color": "red", "size": "lg", "theme": "light"}\n'
+            )
+
+        with patch("partyline.desktop_drive_loop.stream_plan", overlay_only):
+            res = await self.session.run(text="put a note next to row 4")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.status, "done")
+        self.assertEqual(res.actions, [])
+        self.assertEqual(res.summary, "Check row 4")
+        self.assertIsNone(prompts[0]["active_overlay"])
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(len(overlays), 1)
+        self.assertEqual(overlays[0], {
+            "type": "drive_overlay",
+            "session_id": self.session.id,
+            "action": "set",
+            "text": "Check row 4",
+            "x": 99,
+            "y": 20,
+            "color": "red",
+            "size": "lg",
+            "theme": "light",
+        })
+
+        # Follow-up sees active_overlay in prompt and clear-only finishes cleanly.
+        async def clear_only(_client, _settings, prompt, _jpeg):
+            prompts.append(json.loads(prompt))
+            yield "clear\n"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", clear_only):
+            res = await self.session.run(text="get rid of that")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.status, "done")
+        self.assertEqual(res.actions, [])
+        self.assertEqual(prompts[1]["active_overlay"]["text"], "Check row 4")
+        self.assertEqual(prompts[1]["active_overlay"]["color"], "red")
+        self.assertIsNone(self.session.active_overlay)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(overlays[-1]["action"], "clear")
+
+        # say + explicit overlay must NOT overwrite the custom overlay with a default auto-overlay.
+        self.sent.clear()
+
+        async def say_and_custom_overlay(_client, _settings, _prompt, _jpeg):
+            yield 'say "Done"\n'
+            yield 'overlay {"text": "Big Red", "color": "red", "size": "xl"}\n'
+            yield 'done "Done"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", say_and_custom_overlay):
+            res = await self.session.run(text="write big red")
+        self.assertTrue(res.ok)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(len(overlays), 1)
+        self.assertEqual((overlays[0]["text"], overlays[0]["color"], overlays[0]["size"]),
+                         ("Big Red", "red", "xl"))
+
+        # say-only auto-sends drive_overlay(action="set"), and ask bypasses instant shortcuts like "left".
+        self.sent.clear()
+
+        async def ask_direction(_client, _settings, _prompt, _jpeg):
+            yield 'ask "Left or right?"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", ask_direction):
+            res = await self.session.run(text="which side?")
+        self.assertTrue(res.needs_input)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(len(overlays), 1)
+        self.assertEqual((overlays[0]["action"], overlays[0]["text"]), ("set", "Left or right?"))
+
+        # While awaiting_input is True, exact "left" routes to planner instead of instant shortcut!
+        seen_reply = []
+
+        async def consume_left(_client, _settings, prompt, _jpeg):
+            seen_reply.append(json.loads(prompt)["instruction"])
+            yield 'say "Got it, choosing left."\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", consume_left):
+            res = await self.session.run(text="left")
+        self.assertTrue(res.ok)
+        self.assertEqual(seen_reply, ["left"])
+        self.assertEqual([m for m in self.sent if m["type"] == "drive_cmd"], [])
+
+        # Disconnect always sends drive_overlay(action="clear").
+        self.sent.clear()
+        await self.session.stop("Disconnected", True)
+        self.assertTrue(any(m["type"] == "drive_overlay" and m["action"] == "clear" for m in self.sent))

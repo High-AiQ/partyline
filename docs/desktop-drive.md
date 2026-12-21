@@ -36,13 +36,75 @@ stops the microphone and discards queued takes.
 ## Planner, decision, and voice models
 
 GET and PUT `/api/settings/desktop-drive` select `planner_model`, `planner_base_url`,
-`decision_model`, and `decision_base_url`. Simple unambiguous commands execute locally
-(questions ending in `?`, and replies answering a pending `ask` prompt over text or voice,
-always route through the planner). Other directives send the current
-JPEG, instruction, rolling per-session `conversation` history, recent actions, and
-human input locations to the selected planner. Speech transcription reuses Partyline's
-configured default Voice / ASR preset (`Settings → Voice` via `shared_registry(db)`).
-Custom compatible endpoints take an HTTP(S) API base URL and receive no server credentials.
+`decision_model`, `decision_base_url`, `realtime_stt_model`, and `realtime_stt_base_url`.
+Simple unambiguous commands (including single-word directional/control shortcuts `left`,
+`right`, `up`, `down`, `enter`, `escape`, `backspace`, `undo`, `close window`, `scroll up`,
+and `scroll down`) execute locally when exact-matched (questions ending in `?`, and replies
+answering a pending `ask` prompt over text or voice, always route through the planner).
+Other directives send the current JPEG, instruction, rolling per-session `conversation`
+history, current `active_overlay` state, recent actions, and human input locations to the
+selected planner. Batch speech transcription reuses Partyline's configured default
+Voice / ASR preset (`Settings → Voice` via `shared_registry(db)`). Custom compatible
+endpoints take an HTTP(S) (or WS(S) for realtime transcription) base URL and receive no
+server credentials.
+
+### Live streaming Realtime transcription (`realtime_stt_model`)
+When `realtime_stt_model` is not `"off"` and its provider credentials/URL are configured,
+`drive_start` advertises `live_audio: true` and `DriveSession` accepts continuous streaming
+binary audio packets (`stream: true` on kind-2 `Audio` metadata).
+
+* **OpenAI Realtime (`openai:gpt-4o-transcribe`, `openai:gpt-transcribe`, or custom `openai:*`):**
+  connects to `wss://api.openai.com/v1/realtime?intent=transcription` with
+  `Authorization: Bearer <OPENAI_API_KEY>`, sends GA `session.update` with
+  `session.type: "transcription"`, `session.audio.input.format: {"type": "audio/pcm", "rate": 24000}`,
+  `session.audio.input.transcription: {"model": model}`, and `server_vad`
+  (`silence_duration_ms: 450`), resamples incoming 16 kHz PCM16 to 24 kHz mono PCM16 in
+  pure Python, streams `input_audio_buffer.append`, broadcasts live partial words as
+  `caption` on `drive_hud` and `desktop_status`, and dispatches finalized utterances on
+  `conversation.item.input_audio_transcription.completed`.
+* **Local / OpenAI-compatible Realtime (`openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602`
+  defaulting to `http://127.0.0.1:8123`, `openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b`
+  defaulting to `http://127.0.0.1:8124`, or custom `openai-compatible:*`):** connects to
+  `<ws_base>/v1/realtime` (never sends server OpenAI keys), waits for `session.created`,
+  sends `{"type": "session.update", "model": model}` followed by an initial non-final
+  `{"type": "input_audio_buffer.commit"}` to open streaming generation, streams native
+  16 kHz mono PCM16 via `input_audio_buffer.append`, finalizes on speech pauses with
+  `{"type": "input_audio_buffer.commit", "final": true}`, streams partial deltas as live
+  captions, and emits finalized utterances on `done` / `transcription.done`.
+* **On-demand local GPU supervision & live state:** for loopback (`127.0.0.1` / `::1`)
+  `openai-compatible:` endpoints, `LocalRealtimeSupervisor` first probes whether a
+  user-managed server is already listening; if not and a launcher is configured
+  (`PARTYLINE_REALTIME_STT_LAUNCHERS` JSON map, `PARTYLINE_VOXTRAL_REALTIME_CMD`,
+  `PARTYLINE_NEMOTRON_REALTIME_CMD`, or executable `/mnt/ai/run-voxtral-realtime.sh` /
+  `/mnt/ai/run-nemotron-realtime.sh`), it spawns the server on demand (showing
+  `"Loading speech model…"`), tracks active session leases, unloads the managed process
+  group after 30 s idle so 0 MB VRAM stays occupied when unused, and cleans up on server
+  shutdown. Live model state (`not_loaded`, `loading`, `loaded`, `error`) is returned by
+  `GET /api/settings/desktop-drive` and `GET /api/desktop/status` and broadcast over
+  `desktop_status` WebSocket events with zero polling.
+* Streaming realtime sockets close cleanly on session stop, hands-free toggle off
+  (`cancel: true`), or disconnect.
+
+### Continuous Hands-Free speech filtering (`is_for_me`)
+Continuous Hands-Free utterances (live realtime transcripts, helper hands-free audio takes
+with `hands_free: true`, and `/api/desktop/utterance?hands_free=true` audio uploads — never
+explicit typed text or push-to-talk) first run `evaluate_addressed` against the configured
+**Decision model** (`openai:gpt-6-luna` via `/v1/decisions`, `gemini:gemini-decision-2`/`1`
+via `/v1beta/decisions`, structured third-party/local JSON, or offline `local` heuristics)
+with the transcript, recent conversation, `awaiting_input` flag, and current screen. Side
+chatter and self-talk (`is_for_me = false`) are silently ignored (clearing transient captions
+with zero clicks, planner calls, chat entries, or errors); addressed commands (`true`) run
+immediately.
+
+### Floating desktop text overlays (`overlay` / `clear`)
+Planners may emit `overlay {"text": "...", "x": 640, "y": 420, "color": "white", "size": "md", "theme": "dark"}`
+(only `text` required; `x`/`y` clamped to frame bounds, `color` in safe palette or `#RRGGBB`,
+`size` in `sm|md|lg|xl`, `theme` in `dark|light`, `text` non-empty up to 1,000 chars) or
+`clear` (no arguments). Either verb alone completes a directive cleanly with zero pointer or
+keyboard actions. `say` and `ask` automatically send `drive_overlay` (`action: "set"`) unless
+the turn explicitly called `overlay` or `clear`. The current `active_overlay` is included in
+subsequent planner prompts for follow-up edits, and disconnecting sends `drive_overlay`
+(`action: "clear"`).
 
 ### Conversational replies, `ask`, and session transcript
 Each `DriveSession` keeps a rolling in-memory transcript (up to 24 bounded `ChatEntry`
@@ -109,9 +171,14 @@ and socket. See `partyline/desktop_drive_protocol.py` for field names and bounds
 A binary message contains one kind byte, a four-byte unsigned big-endian metadata
 length, that many bytes of UTF-8 JSON, then the payload. Kind 1 carries a JPEG
 with increasing sequence number. Kind 2 carries chunks of one WAV or interleaved
-little-endian signed PCM16 take. Set `final` on the last chunk. To discard a
-partial take, send an empty audio packet with `cancel: true` and `final: false`.
-The helper enables Hands-free only when `drive_start` advertises `audio_cancel: true`.
+little-endian signed PCM16 take (with optional `stream: true` for live realtime
+transcription and `hands_free: true` for continuous hands-free speech filtering). Set
+`final` on the last chunk. To discard a partial take or stop a live stream, send an
+empty audio packet with `cancel: true` and `final: false`. The helper enables Hands-free
+only when `drive_start` advertises `audio_cancel: true`, and continuous live audio
+streaming when `drive_start` advertises `live_audio: true`. `drive_hud` carries live
+partial `caption` text alongside `messages`, and `drive_overlay` (`action: "set" | "clear"`)
+controls floating desktop text overlays.
 
 | Command verb | Fields in the JSON `args` object |
 | --- | --- |

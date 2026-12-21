@@ -8,7 +8,9 @@ from uuid import uuid4
 
 from fastapi import HTTPException, WebSocketDisconnect
 
+from .desktop_drive_audio_stream import SessionAudioBridge
 from .desktop_drive_events import Owner
+from .desktop_drive_local_realtime import LocalRealtimeSupervisor
 from .desktop_drive_loop import Result, execute
 from .desktop_drive_protocol import (
     HUD_CHAT_ENTRIES,
@@ -16,12 +18,12 @@ from .desktop_drive_protocol import (
     ChatEntry,
     Command,
     Hud,
+    Overlay,
     Start,
     Stop,
 )
-from .desktop_drive_stt import as_wav
+from .desktop_drive_settings import DriveSettings, realtime_stt_configured
 from .op_timing import pushed
-from .transcriber import DEFAULT_MAX_BYTES
 
 SOCKET_ERRORS = (OSError, RuntimeError, WebSocketDisconnect, TimeoutError)
 MAX_TYPE_CHUNK = 250  # At 15 ms per character, allow 3.75 s of the 8 s ACK window for typing.
@@ -35,23 +37,16 @@ class DriveSession:
         self.owner = owner
         self.line_name = line_name
         self.id = uuid4().hex
-        self.status = "idle"
-        self.text = ""
-        self.stopped = False
-        self.task = None
-        self.result = None
-        self.held = set()
-        self.releasing = False
-        self.queued = None
-        self.pending = {}
-        self.latest = None
+        self.status, self.text, self.caption = "idle", "", ""
+        self.active_overlay, self.realtime_stt_model = None, "off"
+        self.stopped, self.releasing, self.awaiting_input = False, False, False
+        self.task = self.result = self.queued = self.latest = self.audio_meta = None
+        self.held, self.pending = set(), {}
         self.ack_seq = -1
         self.changed = asyncio.Event()
-        self.clicks = deque(maxlen=16)
-        self.chat = deque(maxlen=24)
-        self.awaiting_input = False
+        self.clicks, self.chat = deque(maxlen=16), deque(maxlen=24)
         self.audio = bytearray()
-        self.audio_meta = None
+        self.audio_stream = SessionAudioBridge(self)
 
     def record_chat(self, role, text, kind="message"):
         cleaned = text.strip()
@@ -69,8 +64,12 @@ class DriveSession:
                 for entry in self.recent_messages(limit)]
 
     def view(self):
+        supervisor = getattr(self.hub, "realtime_supervisor", None)
+        rt_state = (supervisor.state_for(self.realtime_stt_model)
+                    if isinstance(supervisor, LocalRealtimeSupervisor) else None)
         return {**self.owner.view(), "session_id": self.id, "line_name": self.line_name,
-                "status": self.status, "text": self.text,
+                "status": self.status, "text": self.text, "caption": self.caption,
+                "realtime_stt_model": self.realtime_stt_model, "realtime_stt_state": rt_state,
                 "messages": [entry.model_dump() for entry in self.recent_messages()]}
 
     async def send(self, message):
@@ -78,26 +77,51 @@ class DriveSession:
             await pushed("screen", self.device["socket"].send_json(message.model_dump()))
 
     async def start(self):
-        await self.send(Start(session_id=self.id))
+        settings = DriveSettings.load(self.db, self.device["owner_id"])
+        self.realtime_stt_model = settings.realtime_stt_model
+        await self.send(Start(session_id=self.id, live_audio=realtime_stt_configured(settings)))
         await self.hud("idle", "Connected")
 
     async def stop(self, reason, online):
         self.stopped = True
+        self.caption = ""
+        self.active_overlay = None
         self.interrupt("aborted", reason)
+        await self.audio_stream.close()
         if online:
             with suppress(*SOCKET_ERRORS):
+                await self.send(Overlay(session_id=self.id, action="clear"))
                 await self.send(Stop(session_id=self.id, reason=reason))
-                await self.hud("disconnected", reason)
+                await self.hud("disconnected", reason, caption="")
 
-    async def hud(self, status, text, target=None):
+    async def set_overlay(self, *, text, x=None, y=None, color="white", size="md", theme="dark"):
+        if self.stopped:
+            return
+        self.active_overlay = {"text": text, "x": x, "y": y, "color": color, "size": size, "theme": theme}
+        await self.send(Overlay(session_id=self.id, action="set", **self.active_overlay))
+
+    async def clear_overlay(self):
+        self.active_overlay = None
+        if not self.stopped:
+            await self.send(Overlay(session_id=self.id, action="clear"))
+
+    async def set_caption(self, caption: str):
+        cleaned = caption.strip()
+        if cleaned == self.caption:
+            return
+        await self.hud(self.status, self.text, caption=cleaned)
+
+    async def hud(self, status, text, target=None, caption=None):
         if self.stopped and status != "disconnected":
             return
+        if caption is not None:
+            self.caption = caption
         self.status, self.text = status, text
         wire_status = ("idle" if status == "needs_input"
                        and "drive_needs_input" not in self.device.get("capabilities", ()) else status)
         await self.send(Hud(status=wire_status, text=text, session_id=self.id, target=target,
                             owner_label=self.owner.owner_label, line_name=self.line_name,
-                            messages=self.recent_messages()))
+                            messages=self.recent_messages(), caption=self.caption))
         self.hub.changed(self.device["owner_id"])
 
     def frame(self, meta, data):
@@ -116,29 +140,7 @@ class DriveSession:
         return self.latest
 
     async def audio_chunk(self, meta, data):
-        if meta.cancel:
-            if self.audio_meta is not None:
-                self.audio.clear()
-                self.audio_meta = None
-                await self.hud("idle", "Voice instruction cancelled")
-            return
-        if self.audio_meta is None:
-            self.audio_meta = meta
-            if self.busy:
-                await self.pause()
-            await self.hud("listening", "Listening")
-        if (self.audio_meta.model_dump(exclude={"final"}) != meta.model_dump(exclude={"final"})
-                or len(self.audio) + len(data) > DEFAULT_MAX_BYTES):
-            raise ValueError("invalid audio stream")
-        self.audio.extend(data)
-        if meta.final:
-            audio = as_wav(bytes(self.audio), meta) if self.audio else None
-            self.audio.clear()
-            self.audio_meta = None
-            if audio:
-                await self.submit_hud(audio=audio)
-            else:
-                await self.hud("idle", "No audio")
+        await self.audio_stream.ingest(meta, data)
 
     def breadcrumbs(self):
         now = time.monotonic()
@@ -187,14 +189,15 @@ class DriveSession:
         try:
             self.submit(**kwargs)
         except HTTPException as exc:
-            await self.hud(self.status, exc.detail)
+            if not kwargs.get("hands_free"):
+                await self.hud(self.status, exc.detail)
 
-    def submit(self, text=None, audio=None, timeout=60, mime="audio/wav"):
+    def submit(self, text=None, audio=None, timeout=60, mime="audio/wav", hands_free=False):
         if self.stopped or self.busy or self.held or self.audio_meta is not None:
             raise HTTPException(409, f"Desktop busy with {self.owner.owner_label}")
         self.queued = None
         self.result = Result()
-        self.task = asyncio.create_task(execute(self, text, audio, timeout, self.result, mime))
+        self.task = asyncio.create_task(execute(self, text, audio, timeout, self.result, mime, hands_free))
         self.task.add_done_callback(self._finished)
         return self.task, self.result
 

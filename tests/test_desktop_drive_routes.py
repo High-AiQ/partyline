@@ -83,6 +83,9 @@ class Routes(DesktopFixture):
         return start["session_id"]
 
     def stop(self, ws):
+        overlay = ws.receive_json()
+        self.assertEqual(overlay["type"], "drive_overlay")
+        self.assertEqual(overlay["action"], "clear")
         self.assertEqual(ws.receive_json()["type"], "drive_stop")
         self.assertEqual(ws.receive_json()["status"], "disconnected")
 
@@ -107,8 +110,12 @@ class Routes(DesktopFixture):
             self.assertEqual(ws.receive_json()["type"], "pong")
             result = self.client.post(BASE + "/utterance", json={"text": "describe the view"})
             self.assertTrue(result.json()["ok"])
-            huds = [ws.receive_json() for _ in range(3)]
+            events = [ws.receive_json() for _ in range(4)]
+            huds = [e for e in events if e["type"] == "drive_hud"]
+            overlays = [e for e in events if e["type"] == "drive_overlay"]
             self.assertEqual([h["text"] for h in huds], ["Thinking", "Ready", "Complete"])
+            self.assertEqual(len(overlays), 1)
+            self.assertEqual((overlays[0]["action"], overlays[0]["text"]), ("set", "Ready"))
             self.assertEqual([(m["role"], m["kind"], m["text"]) for m in huds[-1]["messages"]], [
                 ("user", "message", "describe the view"),
                 ("assistant", "reply", "Ready"),
@@ -137,6 +144,9 @@ class Routes(DesktopFixture):
             self.assertTrue(res["needs_input"])
             self.assertEqual(res["status"], "needs_input")
             self.assertEqual(ws.receive_json()["status"], "thinking")
+            overlay = ws.receive_json()
+            self.assertEqual(overlay["type"], "drive_overlay")
+            self.assertEqual((overlay["action"], overlay["text"]), ("set", "Which account should I use?"))
             final_hud = ws.receive_json()
             self.assertEqual(final_hud["status"], "idle")
             self.assertEqual(final_hud["text"], "Which account should I use?")

@@ -79,29 +79,49 @@ class WaveIn:
 
 
 class Microphone:
-    def __init__(self, session_id, send, source=WaveIn):
+    def __init__(self, session_id, send, source=WaveIn, live_audio=False):
         self.meta = dict(session_id=session_id, format="pcm16", sample_rate=RATE, channels=1)
         self.send, self.source = send, source
+        self.live_audio = bool(live_audio)
         self.holds = set()
         self.device = None
         self.queue = asyncio.Queue()
         self.size = 0
         self.endpoint = None
+        self.streaming = False
+
+    @property
+    def active_hands_free(self):
+        return bool(self.endpoint or self.streaming)
 
     @property
     def speaking(self):
         return bool(self.endpoint and self.endpoint.speaking)
 
-    def put(self, data, final=False, cancel=False):
-        self.size += len(data)
-        if self.size > MAX_AUDIO or self.queue.qsize() >= 64:
-            raise ValueError("Microphone stream exceeded limit")
+    def put(self, data, final=False, cancel=False, *, stream=False, hands_free=False,
+            stop_listening=False):
+        if stream:
+            if len(data) > MAX_AUDIO or self.queue.qsize() >= 64:
+                raise ValueError("Microphone stream exceeded limit")
+        else:
+            self.size += len(data)
+            if self.size > MAX_AUDIO or self.queue.qsize() >= 64:
+                raise ValueError("Microphone stream exceeded limit")
         meta = dict(self.meta, final=final)
         if cancel:
             meta["cancel"] = True
+        if stream:
+            meta["stream"] = True
+        if hands_free:
+            meta["hands_free"] = True
+        if stop_listening:
+            meta["stop_listening"] = True
         self.queue.put_nowait(encode_binary(AUDIO, meta, data))
-        if final or cancel:
+        if final or cancel or stream:
             self.size = 0
+
+    def _put_hands_free(self, data, final=False, cancel=False):
+        self.put(data, final=final, cancel=cancel, hands_free=True)
 
     def open(self):
         loop = asyncio.get_running_loop()
@@ -112,17 +132,22 @@ class Microphone:
     def toggle(self, changed):
         if self.holds:
             return
-        if self.endpoint:
-            if self.speaking:
-                self.put(b"", cancel=True)
+        if self.streaming:
+            self.put(b"", final=False, cancel=True, stream=True, stop_listening=True)
+            self.close()
+        elif self.endpoint:
+            self.put(b"", cancel=True, hands_free=True, stop_listening=True)
             self.close()
         else:
-            self.endpoint = Endpoint(self.put, changed)
+            if self.live_audio:
+                self.streaming = True
+            else:
+                self.endpoint = Endpoint(self._put_hands_free, changed)
             self.open()
         changed()
 
     def hold(self, source, pressed):
-        if self.endpoint:
+        if self.active_hands_free:
             return
         if pressed:
             self.holds.add(source)
@@ -140,6 +165,7 @@ class Microphone:
     def close(self):
         self.holds.clear()
         self.endpoint = None
+        self.streaming = False
         device, self.device = self.device, None
         return device.stop() if device else []
 
@@ -150,7 +176,9 @@ class Microphone:
                 await self.send(item)
             elif item is self.device:
                 for data in item.read():
-                    if self.endpoint:
+                    if self.streaming:
+                        self.put(data, final=False, stream=True, hands_free=True)
+                    elif self.endpoint:
                         self.endpoint.feed(data)
                     else:
                         self.put(data)

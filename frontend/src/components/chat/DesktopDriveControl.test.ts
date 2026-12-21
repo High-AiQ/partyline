@@ -59,6 +59,7 @@ describe("DesktopDriveControl", () => {
       line_name: "ops",
       status: "idle",
       text: "Connected",
+      caption: "",
       messages: [],
     });
 
@@ -94,6 +95,7 @@ describe("DesktopDriveControl", () => {
       line_name: null,
       status: "idle",
       text: "Connected",
+      caption: "",
       messages: [],
     });
 
@@ -131,6 +133,7 @@ describe("DesktopDriveControl", () => {
       line_name: "release",
       status: "driving",
       text: "Clicking Run Tests",
+      caption: "",
       messages: [],
     };
 
@@ -218,6 +221,7 @@ async function listening() {
     line_name: null,
     status: "idle",
     text: "Connected",
+    caption: "",
     messages: [],
   };
   handsFree.update({ pauseMs: 800 });
@@ -264,6 +268,7 @@ describe("desktop hands-free", () => {
       expect(send).toHaveBeenCalledOnce();
       expect(send.mock.calls[0]?.[0].type).toBe("audio/wav");
       expect(send.mock.calls[0]?.[1].sessionId).toBe("original");
+      expect(send.mock.calls[0]?.[1].handsFree).toBe(true);
       expect(micButton()?.textContent).toContain("sending…");
       if (desktopDrive.active) desktopDrive.active = { ...desktopDrive.active, status: "driving" };
       await vad.frames(1, 20);
@@ -359,6 +364,7 @@ describe("DesktopDriveLiveBar conversation panel", () => {
       line_name: "ops",
       status: "idle",
       text: "Connected",
+      caption: "",
       messages: [],
     };
 
@@ -422,6 +428,92 @@ describe("DesktopDriveLiveBar conversation panel", () => {
         await settle();
         expect(transcript.scrollTop).toBe(420);
       }
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("displays live streaming caption when non-empty and hides it when cleared", async () => {
+    desktopDrive.devices = [{ device_id: "dev-1", name: "Workstation", os: "linux" }];
+    desktopDrive.active = {
+      owner_label: "Human",
+      device_id: "dev-1",
+      conv_id: "conv-1",
+      attachment_id: null,
+      session_id: "sess-live-cap",
+      line_name: "ops",
+      status: "listening",
+      text: "Listening",
+      caption: "",
+      messages: [],
+    };
+
+    const component = mount(DesktopDriveControl, { target: document.body });
+    try {
+      await settle();
+      expect(document.querySelector("[data-desktop-live-caption]")).toBeNull();
+
+      desktopDrive.active = { ...desktopDrive.active, caption: "scroll down and click" };
+      await settle();
+      const cap = document.querySelector("[data-desktop-live-caption]");
+      expect(cap?.textContent).toContain("scroll down and click");
+      expect(document.querySelector("[title]")).toBeNull();
+
+      desktopDrive.active = { ...desktopDrive.active, caption: "" };
+      await settle();
+      expect(document.querySelector("[data-desktop-live-caption]")).toBeNull();
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("displays live local speech model status badge in the live bar and updates via WebSocket", async () => {
+    const model = "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b";
+    desktopDrive.devices = [{ device_id: "dev-1", name: "Workstation", os: "linux" }];
+    desktopDrive.active = {
+      owner_label: "Human",
+      device_id: "dev-1",
+      conv_id: "conv-1",
+      attachment_id: null,
+      session_id: "sess-stt-badge",
+      line_name: "ops",
+      status: "idle",
+      text: "Connected",
+      caption: "",
+      realtime_stt_model: model,
+      realtime_stt_state: { state: "not_loaded", detail: null },
+      messages: [],
+    };
+
+    const component = mount(DesktopDriveControl, { target: document.body });
+    try {
+      await settle();
+      const badge = () => document.querySelector("[data-desktop-live-stt-state]");
+      expect(badge()?.getAttribute("data-desktop-live-stt-state")).toBe("not_loaded");
+      expect(badge()?.textContent).toContain("Not loaded");
+
+      desktopDrive.applyEvent({
+        type: "desktop_status",
+        devices: desktopDrive.devices,
+        active: { ...desktopDrive.active, realtime_stt_state: { state: "loading", detail: "Loading…" } },
+        pending: [],
+        realtime_stt_states: { [model]: { state: "loading", detail: "Loading…" } },
+      });
+      await settle();
+      expect(badge()?.getAttribute("data-desktop-live-stt-state")).toBe("loading");
+      expect(badge()?.textContent).toContain("Loading…");
+
+      desktopDrive.applyEvent({
+        type: "desktop_status",
+        devices: desktopDrive.devices,
+        active: { ...desktopDrive.active, realtime_stt_state: { state: "loaded", detail: null } },
+        pending: [],
+        realtime_stt_states: { [model]: { state: "loaded", detail: null } },
+      });
+      await settle();
+      expect(badge()?.getAttribute("data-desktop-live-stt-state")).toBe("loaded");
+      expect(badge()?.textContent).toContain("Loaded");
+      expect(document.querySelector("[title]")).toBeNull();
     } finally {
       await unmount(component);
     }

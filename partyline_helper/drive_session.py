@@ -11,19 +11,19 @@ from .drive_hooks import Hooks
 from .drive_hud import Card
 from .drive_hud_win32 import Window
 from .drive_input import Actions, Injector
+from .drive_overlay_win32 import OverlayController, OverlayWindow
 
-MESSAGES = {"drive_start", "drive_stop", "drive_hud", "drive_cmd"}
+MESSAGES = {"drive_start", "drive_stop", "drive_hud", "drive_cmd", "drive_overlay"}
 
 
 class Drive:
     def __init__(self, session, window=Window, hooks=Hooks, injector=Injector, frames=capture,
-                 microphone=Microphone):
+                 microphone=Microphone, overlay=OverlayWindow):
         self.session = session
         self.window, self.hooks, self.injector = window, hooks, injector
-        self.frames, self.microphone = frames, microphone
+        self.frames, self.microphone, self.overlays = frames, microphone, OverlayController(overlay)
         self.hud = self.active = None
-        self.tasks = set()
-        self.last_id = ""
+        self.tasks, self.last_id = set(), ""
 
     @property
     def pending_release(self):
@@ -50,6 +50,7 @@ class Drive:
             self.hud = None
             self.session.status.attention("Desktop Drive requires capture-excluded controls.")
             return []
+        self.overlays.open()
         self.session.status.drive_toggle = lambda: self.loop.call_soon_threadsafe(
             self.control, {"toggle": True})
         return ["drive"]
@@ -86,14 +87,11 @@ class Drive:
                               self.active)
 
     def disconnect(self, reason, emergency=False):
-        grant = self.active
-        if grant:
+        if grant := self.active:
             self.stop(reason)
-            if emergency:
-                self.spawn(self.session.send("drive_user_input", session_id=grant.id, kind="escape_double",
-                                             ts=time.time()))
-            else:
-                self.spawn(self.session.send("drive_disconnect", session_id=grant.id))
+            msg = (dict(kind="escape_double", ts=time.time()) if emergency else {})
+            kind = "drive_user_input" if emergency else "drive_disconnect"
+            self.spawn(self.session.send(kind, session_id=grant.id, **msg))
 
     def stop(self, reason):
         grant = self.active
@@ -115,6 +113,7 @@ class Drive:
     async def close(self):
         self.stop("Disconnected")
         self.session.status.drive_toggle = None
+        self.overlays.close()
         if self.hud:
             self.hud.close()
             self.hud = None
@@ -146,6 +145,8 @@ class Drive:
                 self.active.update(Card.from_hud(message))
             elif kind == "drive_cmd":
                 self.active.command(message)
+            elif kind == "drive_overlay":
+                self.active.overlay(message)
         elif (not self.active and kind == "drive_hud" and message["status"] == "disconnected"
               and ident in ("", self.last_id) and self.hud):
             self.hud.update(Card.from_hud(message))
@@ -161,11 +162,10 @@ class Grant:
         self.hooks = drive.hooks(geo, drive.hud, lambda e: drive.loop.call_soon_threadsafe(self.event, e))
         self.card = Card("idle", "Connected")
         self.can_cancel = options.get("audio_cancel") is True
-        self.mic = drive.microphone(self.id, drive.session.send_binary)
-        self.workers = []
-        self.action = self.move = None
-        self.paused = False
-        self.busy = self.awaiting_pause = False
+        self.live_audio = options.get("live_audio") is True
+        self.mic = drive.microphone(self.id, drive.session.send_binary, live_audio=self.live_audio)
+        self.workers, self.action, self.move = [], None, None
+        self.paused = self.busy = self.awaiting_pause = False
 
     def start(self):
         self.hooks.start()
@@ -192,15 +192,19 @@ class Grant:
             worker.cancel()
         with suppress(OSError):
             self.mic.close()
+        self.drive.overlays.clear()
         self.hooks.stop()
+
+    def overlay(self, message):
+        self.drive.overlays.apply(message, self.encoder.geometry)
 
     def update(self, card):
         if card.status == "disconnected":
             self.drive.stop(card.text)
             return
-        if card.status in ("paused", "listening", "idle"):
-            self.busy = self.awaiting_pause = False
-            self.paused = card.status != "idle"
+        if card.status in ("paused", "listening", "idle", "needs_input"):
+            self.busy, self.awaiting_pause = False, False
+            self.paused = card.status not in ("idle", "needs_input")
             self.interrupt()
         elif card.status in ("driving", "thinking"):
             self.busy = True
@@ -212,13 +216,10 @@ class Grant:
 
     def show_card(self):
         if self.drive.active is self:
-            phase = "Speaking" if self.mic.speaking else "Listening" if self.mic.endpoint else ""
+            phase = "Speaking" if self.mic.speaking else "Listening" if self.mic.active_hands_free else ""
             self.drive.hud.update(replace(self.card, mic=phase, hands_free=self.can_cancel))
 
     def mic_changed(self):
-        if self.mic.speaking:
-            self.paused = True
-            self.interrupt()
         self.show_card()
 
     def event(self, event):
@@ -226,10 +227,9 @@ class Grant:
             return
         if "talk" in event or "hands_free" in event:
             try:
-                if "hands_free" in event:
-                    if self.can_cancel:
-                        self.mic.toggle(self.mic_changed)
-                elif not self.mic.endpoint:
+                if "hands_free" in event and self.can_cancel:
+                    self.mic.toggle(self.mic_changed)
+                elif "talk" in event and not self.mic.active_hands_free:
                     if event["talk"]:
                         self.paused = True
                         self.interrupt()
@@ -243,12 +243,9 @@ class Grant:
             return
         moving = event["kind"] == "move"
         if not moving or self.actions.held or (self.action and not self.action.done()):
-            self.awaiting_pause = self.busy
-            self.paused = True
+            self.awaiting_pause, self.paused = self.busy, True
         self.interrupt()
-        if self.drive.active is not self:
-            return
-        if moving and self.move and not self.move.done():
+        if self.drive.active is not self or (moving and self.move and not self.move.done()):
             return
         sent = self.drive.spawn(self.drive.session.send("drive_user_input", session_id=self.id,
                                                        ts=time.time(), **event), self)
@@ -257,8 +254,7 @@ class Grant:
 
     def command(self, message):
         verb, args = message["verb"], message["args"]
-        action = None
-        error = "Interrupted"
+        action, error = None, "Interrupted"
         if verb == "release":
             # Never queue cleanup behind typing or reject it while paused.
             if self.action and not self.action.done():
@@ -269,8 +265,7 @@ class Grant:
             except Exception:
                 error = "Release failed"
                 self.interrupt()
-        elif (not self.paused and not self.mic.holds and not self.mic.speaking
-              and (not self.action or self.action.done())):
+        elif not self.paused and not self.mic.holds and (not self.action or self.action.done()):
             action = self.action = asyncio.create_task(self.execute(verb, args))
         self.drive.spawn(self.ack(message["cmd_id"], action, error), self)
 

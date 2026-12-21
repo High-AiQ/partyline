@@ -23,7 +23,9 @@ def validate(kind, meta, length):
             raise ValueError("Invalid frame bounds")
     elif (length > MAX_AUDIO or meta.get("format") not in ("wav", "pcm16")
           or not isinstance(meta.get("final"), bool) or meta.get("channels") not in (1, 2)
-          or not isinstance(meta.get("sample_rate"), int) or not 8000 <= meta["sample_rate"] <= 192000):
+          or not isinstance(meta.get("sample_rate"), int) or not 8000 <= meta["sample_rate"] <= 192000
+          or any(key in meta and not isinstance(meta[key], bool)
+                 for key in ("cancel", "stream", "hands_free", "stop_listening"))):
         raise ValueError("Invalid audio packet")
 
 

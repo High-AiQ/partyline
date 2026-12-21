@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .auth_guard import request_principal
 from .desktop_drive_loop import Result
 from .desktop_drive_protocol import Utterance
-from .desktop_drive_settings import DriveSettings
+from .desktop_drive_settings import DriveSettings, local_realtime_targets
 from .transcribe_routes import bounded_body
 from .transcriber import DEFAULT_MAX_BYTES
 
@@ -48,7 +48,19 @@ def desktop_router(hub):
     @router.get(base + "/status")
     async def status(request: Request):
         owner = human(request).user_id
-        return {**hub.status(owner).model_dump(), "settings": DriveSettings.load(hub.runtime.db, owner)}
+        settings = DriveSettings.load(hub.runtime.db, owner)
+        states = await hub.realtime_supervisor.refresh_states(local_realtime_targets(settings))
+        current_state = (
+            states.get(settings.realtime_stt_model)
+            if settings.realtime_stt_model.startswith("openai-compatible:")
+            else None
+        )
+        return {
+            **hub.status(owner).model_dump(),
+            "settings": settings,
+            "realtime_stt_states": states,
+            "realtime_stt_state": current_state,
+        }
 
     @router.post(base + "/connect")
     async def connect(request: Request, body: Connect | None = None):
@@ -60,14 +72,15 @@ def desktop_router(hub):
         return await hub.stop(hub.session(request_principal(request)), "Disconnected")
 
     @router.post(base + "/utterance", response_model=Result)
-    async def utterance(request: Request, session_id: str | None = None):
+    async def utterance(request: Request, session_id: str | None = None, hands_free: bool = False):
         session = hub.session(human(request))
         if session_id is not None and session.id != session_id:
             raise HTTPException(409, "Desktop session changed")
         mime = request.headers.get("content-type", "").strip()
         if mime.lower().startswith("audio/"):
             audio = await bounded_body(request, DEFAULT_MAX_BYTES)
-            return await session.run(audio=audio, mime=mime, receive=request.receive)
+            return await session.run(audio=audio, mime=mime, hands_free=hands_free,
+                                     receive=request.receive)
         try:
             body = Utterance.model_validate_json(await bounded_body(request, 65536))
         except ValidationError as exc:

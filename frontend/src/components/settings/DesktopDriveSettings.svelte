@@ -1,9 +1,10 @@
 <script lang="ts">
-  /** Planner, decision, voice status, and paired computers settings for live desktop drive. */
+  /** Planner, decision, live transcription, voice status, and paired computers settings for Desktop Drive. */
   import { onDestroy, onMount } from "svelte";
   import SettingsSection from "./SettingsSection.svelte";
-  import SettingRow from "./SettingRow.svelte";
+  import DesktopDrivePlannerRow from "./DesktopDrivePlannerRow.svelte";
   import DesktopDriveDecisionRow from "./DesktopDriveDecisionRow.svelte";
+  import DesktopDriveRealtimeRow from "./DesktopDriveRealtimeRow.svelte";
   import DesktopDriveVoiceRow from "./DesktopDriveVoiceRow.svelte";
   import DesktopDriveComputers from "./DesktopDriveComputers.svelte";
   import SaveIndicator from "./SaveIndicator.svelte";
@@ -11,14 +12,18 @@
   import type { DesktopDriveSettings, DesktopDriveSettingsListing } from "../../lib/desktop-drive-contracts";
   import {
     DECISION_CUSTOM_VALUE,
-    DESKTOP_DRIVE_PROVIDERS,
     PLANNER_CUSTOM_VALUE,
+    REALTIME_STT_CUSTOM_VALUE,
     buildDecisionGroups,
     buildPlannerGroups,
+    buildRealtimeSttGroups,
+    defaultRealtimeUrlFor,
     isCompatibleDecision,
     isCompatiblePlanner,
+    isCompatibleRealtimeStt,
     knownDecisionModels,
     knownPlannerModels,
+    knownRealtimeSttModels,
     normalizeBaseUrl,
     validateDriveSettings,
   } from "../../lib/desktop-drive-helpers";
@@ -35,6 +40,9 @@
   let decisionChoice = $state("");
   let customDecision = $state("");
   let decisionBaseUrl = $state("");
+  let realtimeChoice = $state("off");
+  let customRealtime = $state("");
+  let realtimeBaseUrl = $state("");
   let save = $state<SaveSnapshot>({ phase: "idle", message: "" });
   let tried = $state(false);
   let loadedVoiceRevision = $state(0);
@@ -42,7 +50,6 @@
   let refreshGen = 0;
   const tracker = new SaveTracker((next) => (save = next));
 
-  const groups = $derived(listing ? buildPlannerGroups(listing) : []);
   const effectivePlanner = $derived(
     plannerChoice === PLANNER_CUSTOM_VALUE ? customPlanner.trim() : plannerChoice,
   );
@@ -51,11 +58,20 @@
     decisionChoice === DECISION_CUSTOM_VALUE ? customDecision.trim() : decisionChoice,
   );
   const needsDecisionUrl = $derived(isCompatibleDecision(effectiveDecision));
+  const effectiveRealtime = $derived(
+    realtimeChoice === REALTIME_STT_CUSTOM_VALUE ? customRealtime.trim() : realtimeChoice,
+  );
+  const needsRealtimeUrl = $derived(isCompatibleRealtimeStt(effectiveRealtime));
+  const resolvedRealtimeBaseUrl = $derived(
+    needsRealtimeUrl ? (normalizeBaseUrl(realtimeBaseUrl) ?? defaultRealtimeUrlFor(effectiveRealtime)) : null,
+  );
   const draft = $derived<DesktopDriveSettings>({
     planner_model: effectivePlanner,
     planner_base_url: needsPlannerUrl ? normalizeBaseUrl(plannerBaseUrl) : null,
     decision_model: effectiveDecision,
     decision_base_url: needsDecisionUrl ? normalizeBaseUrl(decisionBaseUrl) : null,
+    realtime_stt_model: effectiveRealtime,
+    realtime_stt_base_url: resolvedRealtimeBaseUrl,
   });
   const errors = $derived(listing ? validateDriveSettings(draft) : {});
   const shown = $derived(tried ? errors : {});
@@ -65,7 +81,9 @@
       (draft.planner_model !== listing.planner_model ||
         draft.planner_base_url !== listing.planner_base_url ||
         draft.decision_model !== listing.decision_model ||
-        draft.decision_base_url !== listing.decision_base_url),
+        draft.decision_base_url !== listing.decision_base_url ||
+        draft.realtime_stt_model !== listing.realtime_stt_model ||
+        draft.realtime_stt_base_url !== listing.realtime_stt_base_url),
     ),
   );
   const busy = $derived(!listing || save.phase === "saving");
@@ -96,8 +114,18 @@
         providers: fresh.providers,
         available_planners: fresh.available_planners,
         decision_options: fresh.decision_options,
+        realtime_stt_providers: fresh.realtime_stt_providers,
+        realtime_stt_options: fresh.realtime_stt_options,
+        realtime_stt_state: fresh.realtime_stt_state,
+        realtime_stt_states: fresh.realtime_stt_states,
         voice_preset: fresh.voice_preset,
       };
+      if (fresh.realtime_stt_states && Object.keys(fresh.realtime_stt_states).length > 0) {
+        desktopDrive.realtimeSttStates = {
+          ...desktopDrive.realtimeSttStates,
+          ...fresh.realtime_stt_states,
+        };
+      }
     } catch {
       // Keep the existing summary visible if a background refresh fails.
     }
@@ -130,13 +158,27 @@
       ? [next.decision_model, ""]
       : [DECISION_CUSTOM_VALUE, next.decision_model];
     decisionBaseUrl = next.decision_base_url ?? "";
+
+    const knownRealtime = knownRealtimeSttModels(buildRealtimeSttGroups(next));
+    [realtimeChoice, customRealtime] = knownRealtime.has(next.realtime_stt_model)
+      ? [next.realtime_stt_model, ""]
+      : [REALTIME_STT_CUSTOM_VALUE, next.realtime_stt_model];
+    realtimeBaseUrl = next.realtime_stt_base_url ?? "";
     tried = false;
     desktopDrive.settings = {
       planner_model: next.planner_model,
       planner_base_url: next.planner_base_url,
       decision_model: next.decision_model,
       decision_base_url: next.decision_base_url,
+      realtime_stt_model: next.realtime_stt_model,
+      realtime_stt_base_url: next.realtime_stt_base_url,
     };
+    if (next.realtime_stt_states && Object.keys(next.realtime_stt_states).length > 0) {
+      desktopDrive.realtimeSttStates = {
+        ...desktopDrive.realtimeSttStates,
+        ...next.realtime_stt_states,
+      };
+    }
   }
 
   async function submit(event: SubmitEvent): Promise<void> {
@@ -155,115 +197,16 @@
 
 <SettingsSection id="desktop-drive">
   <form id="desktopDriveSettingsForm" class="flex flex-col gap-3" onsubmit={submit} novalidate>
-    <SettingRow
-      id="setting-desktop-drive-planner"
-      label="Planner model"
-      control="desktopDrivePlanner"
-      description="Model that turns desktop screenshots and directives into pointer and keyboard actions. API keys stay on the server."
-      stacked
-    >
-      {#if listing}
-        <div class="flex flex-col gap-3">
-          <div class="flex flex-wrap gap-1.5" aria-label="Configured planner providers">
-            {#each DESKTOP_DRIVE_PROVIDERS as provider (provider.id)}
-              {@const configured = provider.requiresKey ? listing.providers.includes(provider.id) : true}
-              <span
-                data-provider-status={provider.id}
-                class="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] {provider.requiresKey
-                  ? configured
-                    ? 'border-green/50 bg-green/10 text-green'
-                    : 'border-line bg-ink-3 text-cream-faint'
-                  : 'border-copper/45 bg-copper/10 text-copper-hot'}"
-              >
-                <span>{provider.label}</span>
-                <span class="opacity-80">
-                  · {provider.requiresKey ? (configured ? "API key set" : "no key") : "custom URL"}
-                </span>
-              </span>
-            {/each}
-          </div>
-
-          <select
-            id="desktopDrivePlanner"
-            class="w-full"
-            bind:value={plannerChoice}
-            disabled={busy}
-            aria-invalid={Boolean(shown.planner_model)}
-            aria-describedby={shown.planner_model ? "desktopDrivePlanner-error" : undefined}
-          >
-            {#each groups as group (group.provider)}
-              <optgroup
-                label={`${group.label} (${
-                  group.requiresKey
-                    ? group.configured
-                      ? "API key configured"
-                      : "not configured"
-                    : "custom endpoint"
-                })`}
-              >
-                {#each group.models as model (model)}
-                  <option value={model}>{model}</option>
-                {/each}
-              </optgroup>
-            {/each}
-            <option value={PLANNER_CUSTOM_VALUE}>Custom (vendor:model)…</option>
-          </select>
-
-          {#if plannerChoice === PLANNER_CUSTOM_VALUE}
-            <div class="flex flex-col gap-1">
-              <label for="desktopDriveCustomPlanner" class="text-[11px] text-cream-dim">
-                Custom planner (vendor:model)
-              </label>
-              <input
-                id="desktopDriveCustomPlanner"
-                type="text"
-                class="w-full {shown.planner_model ? 'border-red' : ''}"
-                placeholder="openai:gpt-6-luna or openai-compatible:vision-model"
-                bind:value={customPlanner}
-                disabled={busy}
-                aria-invalid={Boolean(shown.planner_model)}
-              />
-            </div>
-          {/if}
-
-          {#if needsPlannerUrl}
-            <div class="flex flex-col gap-1">
-              <label for="desktopDriveBaseUrl" class="text-[11px] text-cream-dim">
-                Compatible planner base URL
-              </label>
-              <input
-                id="desktopDriveBaseUrl"
-                type="url"
-                class="w-full {shown.planner_base_url ? 'border-red' : ''}"
-                placeholder="https://planner.example.com/v1"
-                bind:value={plannerBaseUrl}
-                disabled={busy}
-                aria-invalid={Boolean(shown.planner_base_url)}
-                aria-describedby={shown.planner_base_url ? "desktopDriveBaseUrl-error" : undefined}
-              />
-              <p class="text-[10.5px] text-cream-faint">
-                Use an HTTP(S) base URL without credentials, query, or fragment. No server API keys are sent
-                to compatible endpoints.
-              </p>
-              {#if shown.planner_base_url}
-                <p id="desktopDriveBaseUrl-error" class="text-[10.5px] text-red" role="alert">
-                  {shown.planner_base_url}
-                </p>
-              {/if}
-            </div>
-          {/if}
-        </div>
-      {:else}
-        <p class="text-[11.5px] text-cream-faint">Loading planner options…</p>
-      {/if}
-      {#snippet status()}
-        {#if shown.planner_model}
-          <p id="desktopDrivePlanner-error" class="text-[10.5px] text-red" role="alert">
-            {shown.planner_model}
-          </p>
-        {/if}
-      {/snippet}
-    </SettingRow>
+    <DesktopDrivePlannerRow
+      {listing}
+      bind:choice={plannerChoice}
+      bind:custom={customPlanner}
+      bind:baseUrl={plannerBaseUrl}
+      needsBaseUrl={needsPlannerUrl}
+      {busy}
+      modelError={shown.planner_model}
+      baseUrlError={shown.planner_base_url}
+    />
 
     <DesktopDriveDecisionRow
       {listing}
@@ -274,6 +217,17 @@
       {busy}
       modelError={shown.decision_model}
       baseUrlError={shown.decision_base_url}
+    />
+
+    <DesktopDriveRealtimeRow
+      {listing}
+      bind:choice={realtimeChoice}
+      bind:custom={customRealtime}
+      bind:baseUrl={realtimeBaseUrl}
+      needsBaseUrl={needsRealtimeUrl}
+      {busy}
+      modelError={shown.realtime_stt_model}
+      baseUrlError={shown.realtime_stt_base_url}
     />
 
     <DesktopDriveVoiceRow preset={listing?.voice_preset ?? null} loadedRevision={loadedVoiceRevision} />

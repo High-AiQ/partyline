@@ -13,7 +13,15 @@ BADGES = {
     "thinking": ("Thinking", "#c4b4ff"),
     "driving": ("Driving", "#8ecaff"),
     "paused": ("Paused — Your Turn", "#ffd08a"),
+    "needs_input": ("Needs input", "#ffd08a"),
 }
+OVERLAY_COLORS = {
+    "white": "#f8fafc", "black": "#0f172a", "red": "#f87171", "orange": "#fb923c",
+    "yellow": "#facc15", "gold": "#fbbf24", "green": "#4ade80", "cyan": "#22d3ee",
+    "blue": "#60a5fa", "purple": "#c084fc", "pink": "#f472b6", "gray": "#94a3b8",
+    "grey": "#94a3b8", "cream": "#f1f5f9",
+}
+OVERLAY_SIZES = {"sm": 15, "md": 20, "lg": 28, "xl": 38}
 WIDTH, HEIGHT = 386, 218
 CONNECT = (18, 157, 172, 199)
 TALK = (183, 157, 367, 199)
@@ -27,10 +35,17 @@ class Card:
     line: str | None = None
     mic: str = ""
     hands_free: bool = True
+    caption: str = ""
 
     @classmethod
     def from_hud(cls, message):
-        return cls(message["status"], message["text"], message["owner_label"], message["line_name"])
+        return cls(
+            message["status"],
+            message["text"],
+            message["owner_label"],
+            message["line_name"],
+            caption=message.get("caption") or "",
+        )
 
     @property
     def connected(self):
@@ -45,6 +60,27 @@ class Card:
             if left <= x <= right and top <= y <= bottom and (
                     name == "connect" or self.connected and self.hands_free):
                 return name
+
+
+@dataclass(frozen=True)
+class OverlayCard:
+    text: str
+    x: int | None = None
+    y: int | None = None
+    color: str = "white"
+    size: str = "md"
+    theme: str = "dark"
+
+    @classmethod
+    def from_message(cls, message):
+        return cls(
+            text=str(message.get("text") or ""),
+            x=message.get("x"),
+            y=message.get("y"),
+            color=str(message.get("color") or "white"),
+            size=str(message.get("size") or "md"),
+            theme=str(message.get("theme") or "dark"),
+        )
 
 
 @lru_cache(maxsize=32)
@@ -95,20 +131,21 @@ def render(card, scale=1.0):
     def label(x, y, text, size=14, bold=False, color="#f1f6ff", anchor="lm"):
         draw.text(box(x, y), text, font=font(px(size), bold), fill=color, anchor=anchor)
 
-    title, accent = BADGES[card.status]
+    title, accent = BADGES.get(card.status, BADGES["idle"])
     end = 56 + font(px(13), True).getlength(title)/scale
     draw.rounded_rectangle(box(18, 16, end, 44), px(14), "#121a2b")
     draw.ellipse(box(29, 26, 37, 34), accent)
     label(44, 29, title, 13, True, accent)
     label(366, 29, "Esc×2 to stop", 13, color="#c1cde1", anchor="rm")
     label(20, 65, next(wrap(card.label, font(px(14), True), px(346), 1), ""), 14, True, "#b8c9e4")
-    message = card.text
-    if card.status == "listening" and message == "Listening":
+    message = card.caption.strip() if card.caption.strip() else card.text
+    if not card.caption.strip() and card.status == "listening" and message == "Listening":
         message = "Pause to send automatically." if card.mic else "Release to send your voice instruction."
-    elif card.status == "thinking" and message == "Thinking":
+    elif not card.caption.strip() and card.status == "thinking" and message == "Thinking":
         message = "Reviewing the screen and your instruction."
+    body_color = "#8ecaff" if card.caption.strip() else "#f1f6ff"
     for row, line in enumerate(wrap(message, font(px(17), False), px(346), 3)):
-        label(20, 91+row*22, line, 17)
+        label(20, 91+row*22, line, 17, color=body_color)
 
     draw.rounded_rectangle(box(*CONNECT), px(11), "#36445e" if card.connected else "#70ebc6")
     label(95, 177, "Disconnect" if card.connected else "Connect", 15, True,
@@ -124,4 +161,35 @@ def render(card, scale=1.0):
         label(289, 186, "Click to stop", 12, False, ink, "mm")
     else:
         label(289, 177, "Hands-free" if card.hands_free else "Hotkey only", 15, True, ink, "mm")
+    return image
+
+
+def render_overlay(overlay: OverlayCard, scale=1.0):
+    def px(n):
+        return max(1, round(n * scale))
+
+    font_size = OVERLAY_SIZES.get(overlay.size, OVERLAY_SIZES["md"])
+    face = font(px(font_size), True)
+    pad_x, pad_y = px(18), px(12)
+    max_text_w = px(560)
+    lines = list(wrap(overlay.text, face, max_text_w, 8)) or [overlay.text[:80]]
+    line_h = px(round(font_size * 1.32))
+    content_w = max((round(face.getlength(line)) for line in lines), default=px(80))
+    width = max(px(140), min(max_text_w + pad_x * 2, content_w + pad_x * 2))
+    height = max(px(44), len(lines) * line_h + pad_y * 2)
+    light = overlay.theme == "light"
+    bg = "#f8fafc" if light else "#0f172a"
+    border = "#94a3b8" if light else "#475569"
+    raw_color = overlay.color.strip().lower()
+    if raw_color.startswith("#") and len(raw_color) == 7:
+        fg = raw_color
+    else:
+        fg = OVERLAY_COLORS.get(raw_color, "#0f172a" if light else "#f8fafc")
+        if light and raw_color == "white":
+            fg = "#0f172a"
+    image = Image.new("RGB", (width, height), bg)
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((0, 0, width - 1, height - 1), px(14), fill=bg, outline=border, width=px(2))
+    for idx, line in enumerate(lines):
+        draw.text((pad_x, pad_y + idx * line_h), line, font=face, fill=fg, anchor="lt")
     return image
