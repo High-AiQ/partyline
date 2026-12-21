@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 import socket
+import sys
 from pathlib import Path
 from urllib.error import URLError
 
@@ -102,8 +103,12 @@ def main(argv=None):
                 asyncio.run(guarded(serve(load_config(), desktop, terminal, status=status), status))
     except KeyboardInterrupt:
         print("Helper stopped.")
-    except ImportError:
-        fail("Install the helper extra with: uv sync --extra helper. Also check desktop/display access.")
+    except ImportError as exc:
+        if getattr(sys, "frozen", False):
+            missing = f" ({exc.name})" if exc.name else ""
+            fail(f"Partyline Helper is missing a bundled component{missing}. Reinstall Partyline Helper.")
+        else:
+            fail("Install the helper extra with: uv sync --extra helper. Also check desktop/display access.")
         raise SystemExit(1) from None
     except RuntimeError as exc:
         fail(str(exc))

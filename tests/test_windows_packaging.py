@@ -130,13 +130,17 @@ class FreezeSpecTests(unittest.TestCase):
         self.assertIn("COLLECT(", SPEC)
         for package in ("partyline_helper", "pynput", "pystray", "windows_capture"):
             self.assertIn(f'collect_submodules("{package}")', SPEC)
+        for module in ("win32com", "win32com.client", "pythoncom", "pywintypes"):
+            self.assertIn(f'"{module}"', SPEC)
         self.assertNotIn('copy_metadata("partyline")', SPEC)
         self.assertIn("uac_admin=False", SPEC)
 
     def test_helper_extra_lists_every_dependency_the_spec_collects(self):
-        extras = re.search(r"^helper = \[(.*?)\]", (ROOT / "pyproject.toml").read_text(), re.M).group(1)
+        pyproject = (ROOT / "pyproject.toml").read_text()
+        extras = re.search(r"^helper = \[(.*?)\]", pyproject, re.M).group(1)
         for package in ("windows-capture", "pynput", "pystray", "websockets", "pillow"):
             self.assertIn(package, extras)
+        self.assertIn("pywin32", pyproject)
 
 
 class VersionResourceTests(unittest.TestCase):
@@ -207,6 +211,8 @@ class WorkflowTests(unittest.TestCase):
     def test_the_frozen_build_is_checked_before_it_is_packed(self):
         self.assertLess(WORKFLOW.index("selfcheck"), WORKFLOW.index("build the installer"))
         self.assertIn("silently", WORKFLOW)
+        self.assertIn('-ArgumentList "install"', WORKFLOW)
+        self.assertIn("$install.ExitCode -ne 0", WORKFLOW)
         self.assertIn("unins000.exe", WORKFLOW)
 
 

@@ -54,7 +54,8 @@ def start_helper(paired, ensure, tell=None):
 CHECKED = ("partyline_helper.client", "partyline_helper.desktop", "partyline_helper.inputs",
            "partyline_helper.tray", "partyline_helper.dialog_proc",
            "websockets.asyncio.client", "pynput.keyboard", "pynput.mouse", "pystray", "PIL.ImageDraw")
-WINDOWS_CHECKED = ("windows_capture", "PIL.ImageWin", "partyline_helper.drive_session",
+WINDOWS_CHECKED = ("windows_capture", "PIL.ImageWin", "win32com.client",
+                   "partyline_helper.windows_shortcut", "partyline_helper.drive_session",
                    "partyline_helper.drive_protocol", "partyline_helper.drive_hooks",
                    "partyline_helper.drive_input", "partyline_helper.drive_audio",
                    "partyline_helper.drive_capture", "partyline_helper.drive_hud",
@@ -66,13 +67,20 @@ WINDOWS_CHECKED = ("windows_capture", "PIL.ImageWin", "partyline_helper.drive_se
 def selfcheck(modules=CHECKED, load=importlib.import_module, windows=None):
     """Problems that would break a frozen build: missing modules, Tcl/Tk files, WebP. [] when all is well."""
     problems = []
-    if modules is CHECKED and (os.name == "nt" if windows is None else windows):
+    check_windows = modules is CHECKED and (os.name == "nt" if windows is None else windows)
+    if check_windows:
         modules += WINDOWS_CHECKED
     for name in modules:
         try:
             load(name)
         except Exception as exc:  # noqa: BLE001 - report whatever failed to import
             problems.append(f"{name}: {exc.__class__.__name__}: {exc}")
+    if check_windows:
+        try:
+            from . import windows_shortcut
+            windows_shortcut.shell()
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"windows_shortcut.shell: {exc.__class__.__name__}: {exc}")
     try:
         import tkinter
         tkinter.Tcl().eval("info patchlevel")

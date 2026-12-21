@@ -5,9 +5,9 @@ UNINSTALL = (r"Software\Microsoft\Windows\CurrentVersion\Uninstall" "\\"
              r"{B6F1D2A4-5C1E-4E0B-9C57-3A7E2D0F4A61}_is1")
 
 
-def shell():  # pragma: no cover - Windows automation; tests supply the same COM boundary
-    from comtypes.client import CreateObject
-    return CreateObject("WScript.Shell", dynamic=True)
+def shell():
+    from win32com.client import Dispatch
+    return Dispatch("WScript.Shell")
 
 
 def repair(executable, registry, programs=None, create=shell):

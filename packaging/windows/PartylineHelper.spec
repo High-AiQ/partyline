@@ -17,9 +17,10 @@ from make_version_info import main as write_version_info  # noqa: E402
 VERSION_FILE = os.path.join(ROOT, "build", "version_info.txt")
 write_version_info([VERSION_FILE])
 
-# Capture, input, tray and border backends are chosen at runtime, so import them all explicitly.
+# Capture, input, tray, border and shortcut backends are chosen at runtime, so import them all explicitly.
 hidden = (collect_submodules("partyline_helper") + collect_submodules("pynput")
-          + collect_submodules("pystray") + collect_submodules("windows_capture"))
+          + collect_submodules("pystray") + collect_submodules("windows_capture")
+          + ["win32com", "win32com.client", "pythoncom", "pywintypes"])
 
 a = Analysis(
     [os.path.join(ROOT, "packaging", "windows", "entry.py")],
