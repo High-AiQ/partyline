@@ -192,7 +192,7 @@ class RealtimeTranscriptionStream:
         has_text = bool(self.partial.strip())
         action = self.vad.feed(pcm16_rms(pcm), len(pcm) / (2 * self.target_rate), has_transcript=has_text)
         if action == "commit" or (action == "reset" and not has_text and not self._awaiting_done):
-            self.vad.arm_commit("force")
+            self.vad.arm_commit(action)
             self._schedule_commit()
         elif self.vad.has_speech:
             self._arm_timer("silence_timer", max(0.01, self.silence_duration_s - self.vad.silent_s))

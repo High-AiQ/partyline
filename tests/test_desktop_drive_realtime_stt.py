@@ -752,6 +752,81 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(usage_events), 1)
         self.assertAlmostEqual(usage_events[0]["audio_seconds"], 0.16, places=6)
 
+    async def test_fresh_partial_cancels_queued_dead_air_reset_under_send_lock(self):
+        wire = []
+        finals = []
+        append_paused = asyncio.Event()
+        release_drain = asyncio.Event()
+        pause_next_append = False
+
+        class PausingWS:
+            async def send(self, raw: str) -> None:
+                nonlocal pause_next_append
+                msg = json.loads(raw)
+                wire.append(msg)
+                if msg["type"] == "input_audio_buffer.append" and pause_next_append:
+                    pause_next_append = False
+                    append_paused.set()
+                    await release_drain.wait()
+
+            async def close(self) -> None:
+                return None
+
+        async def noop(_text):
+            return None
+
+        async def on_final(text):
+            finals.append(text)
+
+        clock = _FakeTimerClock()
+        settings = DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL)
+        stream = RealtimeTranscriptionStream(
+            settings, on_partial=noop, on_final=on_final,
+            silence_duration_s=0.55, transcript_idle_s=1.0, max_idle_audio_s=12.0,
+            call_later=clock.call_later,
+        )
+        stream.ws = PausingWS()
+        stream._generation_open = True
+
+        # 11.84 s silence + 160 ms speech hits the 12.0 s dead-air threshold and queues reset,
+        # while the next back-to-back append acquires _send_lock and pauses at drain.
+        silent = _silence_pcm16(1280)      # 80 ms at 0 RMS
+        speech = _tone_pcm16(1280, 2500)   # 80 ms at 2500 RMS
+        for _ in range(148):
+            await stream.send_audio(silent, 16000, 1)
+        await stream.send_audio(speech, 16000, 1)
+
+        async def send_threshold_then_pause():
+            nonlocal pause_next_append
+            await stream.send_audio(speech, 16000, 1)  # 12.0 s -> queues stale reset task
+            pause_next_append = True
+            await stream.send_audio(speech, 16000, 1)  # acquires _send_lock before reset runs
+
+        append_task = asyncio.create_task(send_threshold_then_pause())
+        await asyncio.wait_for(append_paused.wait(), 2.0)
+        stale_reset_task = stream.commit_task
+        self.assertIsNotNone(stale_reset_task)
+        await asyncio.sleep(0)  # Let stale_reset_task block on _send_lock.
+        await stream._handle_event({"type": "transcription.delta", "delta": "open"})
+        self.assertEqual(stream.vad.idle_audio_s, 0.0)
+        self.assertIsNotNone(stream.transcript_idle_timer)
+
+        # Releasing the append must NOT send the stale dead-air reset or cancel the idle timer.
+        release_drain.set()
+        await asyncio.wait_for(append_task, 2.0)
+        await asyncio.wait_for(stale_reset_task, 2.0)
+        self.assertFalse(any(m["type"] == "input_audio_buffer.commit" for m in wire))
+        self.assertIsNotNone(stream.transcript_idle_timer)
+        self.assertFalse(stream.transcript_idle_timer.cancelled)
+
+        # Utterance still commits cleanly after transcript_idle_s.
+        clock.advance(1.0)
+        await asyncio.wait_for(stream.commit_task, 2.0)
+        self.assertEqual(wire[-1], {"type": "input_audio_buffer.commit", "final": True})
+        await stream._handle_event({"type": "transcription.done", "text": "open"})
+        await stream.close()
+        self.assertEqual(finals, ["open"])
+
     def test_adaptive_endpoint_preserves_speech_and_floor_adaptation(self):
         # 1. Immediate speech at 1200 RMS (240 ms) followed by 560 ms at 0 RMS must commit at 0.55 s.
         vad1 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)

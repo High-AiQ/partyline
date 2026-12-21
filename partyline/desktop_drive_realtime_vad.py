@@ -15,18 +15,16 @@ _INITIAL_AMBIENT_MULT, _EPS = 5.0, 1e-9
 class AdaptiveEndpoint:
     """Track ambient RMS noise floor, post-speech silence, dead-air, and commit gating."""
 
-    def __init__(
-        self, *, silence_duration_s: float = DEFAULT_SILENCE_S,
-        base_rms: float = DEFAULT_SILENCE_RMS, speech_ratio: float = DEFAULT_SPEECH_RATIO,
-        max_idle_audio_s: float = DEFAULT_MAX_IDLE_AUDIO_S,
-    ) -> None:
+    def __init__(self, *, silence_duration_s: float = DEFAULT_SILENCE_S,
+                 base_rms: float = DEFAULT_SILENCE_RMS, speech_ratio: float = DEFAULT_SPEECH_RATIO,
+                 max_idle_audio_s: float = DEFAULT_MAX_IDLE_AUDIO_S) -> None:
         self.silence_duration_s, self.base_rms = float(silence_duration_s), float(base_rms)
         self.speech_ratio, self.max_idle_audio_s = float(speech_ratio), float(max_idle_audio_s)
         self.floor, self._seeded, self._speculative_seed = 0.0, False, False
         self.has_speech, self.silent_s, self.idle_audio_s = False, 0.0, 0.0
         self._peak_rms = self._steady_rms = self._steady_s = 0.0
         self._steady_frames = self.transcript_gen = 0
-        self._force_commit = self._silence_commit = False
+        self._pending_commits: set[str] = set()
         self._idle_commit_gen: int | None = None
 
     @property
@@ -35,33 +33,35 @@ class AdaptiveEndpoint:
 
     def note_transcript(self) -> None:
         self.idle_audio_s, self._idle_commit_gen = 0.0, None
+        self._pending_commits.discard("reset")
         self.transcript_gen += 1
 
     def arm_commit(self, kind: str) -> None:
         if kind == "idle":
             self._idle_commit_gen = self.transcript_gen
-        elif kind == "silence":
-            self._silence_commit = True
         else:
-            self._force_commit = True
+            self._pending_commits.add(kind)
 
     def consume_commit(self, *, has_transcript: bool) -> bool:
-        idle_ok = self._idle_commit_gen == self.transcript_gen and has_transcript
-        ok = self._force_commit or self._silence_commit or idle_ok
-        self._force_commit, self._silence_commit, self._idle_commit_gen = False, False, None
-        return ok
+        pending, idle_gen = self._pending_commits.copy(), self._idle_commit_gen
+        self._pending_commits.clear()
+        self._idle_commit_gen = None
+        idle_ok = idle_gen == self.transcript_gen and has_transcript
+        reset_ok = ("reset" in pending and not has_transcript and self.max_idle_audio_s > 0
+                    and self.idle_audio_s + _EPS >= self.max_idle_audio_s)
+        return "commit" in pending or "silence" in pending or idle_ok or reset_ok
 
     def reset_utterance(self) -> None:
-        self.has_speech = self._speculative_seed = self._force_commit = self._silence_commit = False
+        self.has_speech = self._speculative_seed = False
         self.silent_s = self.idle_audio_s = self._peak_rms = 0.0
+        self._pending_commits.clear()
         self._idle_commit_gen, self.transcript_gen = None, self.transcript_gen + 1
 
     def _update_steady(self, rms: float, duration_s: float) -> None:
         band = max(_STEADY_MIN_BAND, self._steady_rms * _STEADY_TOLERANCE)
         if self._steady_frames and abs(rms - self._steady_rms) <= band:
             self._steady_rms += (rms - self._steady_rms) * 0.2
-            self._steady_s += duration_s
-            self._steady_frames += 1
+            self._steady_s, self._steady_frames = self._steady_s + duration_s, self._steady_frames + 1
         else:
             self._steady_rms, self._steady_s, self._steady_frames = rms, duration_s, 1
 
@@ -83,8 +83,7 @@ class AdaptiveEndpoint:
             return is_speech
         if self._speculative_seed and rms < self.floor and rms * self.speech_ratio < self._peak_rms:
             self.floor, self._speculative_seed = rms, False
-            if self._peak_rms >= self.threshold:
-                self.has_speech = True
+            self.has_speech = self.has_speech or self._peak_rms >= self.threshold
             return rms >= self.threshold
         if is_speech:
             if self._is_steady_ambient(_STEADY_ADAPT_S, has_transcript=has_transcript):
@@ -108,7 +107,8 @@ class AdaptiveEndpoint:
         self._peak_rms = max(self._peak_rms, rms)
         self._update_steady(rms, duration_s)
         if self._adapt_floor(rms, duration_s, has_transcript=has_transcript):
-            self.has_speech, self.silent_s, self._silence_commit = True, 0.0, False
+            self.has_speech, self.silent_s = True, 0.0
+            self._pending_commits.difference_update(("commit", "silence"))
         elif self.has_speech:
             self.silent_s += duration_s
             if self.silent_s + _EPS >= self.silence_duration_s:
