@@ -8,12 +8,10 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 from urllib.error import URLError
 
-
 from partyline_helper import cli, config, desktop, terminal
-from partyline_helper.client import Session
 from partyline_helper.transport import CertificateError, certificate_failure
 from tests.screen_helper_fakes import (
-    FakeDesktop, FakeSocket, FakeTerminal, ManualTime, REGION, checkpoint, request, serve,
+    FakeDesktop, FakeTerminal, ManualTime, checkpoint, serve,
 )
 
 
@@ -76,29 +74,20 @@ class ConsentReviewTests(unittest.IsolatedAsyncioTestCase):
         self.terminal = terminal.Terminal(clock=self.clock, sleep=self.clock.sleep, read_stdin=False)
 
     async def test_terminal_metadata_cannot_forge_lines_or_control_sequences(self):
-        req = request()
-        req["requested_by"] = "\x1b[2J\x1b]0;forged title\x07Person\r\nForged prompt\x00" + "x" * 200
-        req["region"]["extra"] = "\nShare a different screen? [y/N]\x1b[2J"
-        req["line_name"] = "\x1b[31mLine\x1b[0m\n\r\u202e" + "z" * 200
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertTrue(await self.terminal.consent(req, yes=True))
-        rendered = output.getvalue()
+        name = "\x1b[2J\x1b]0;forged title\x07Person\r\nForged prompt\x00" + "x" * 200
+        line = "\x1b[31mLine\x1b[0m\n\r\u202e" + "z" * 200
+        rendered = terminal.display_text(name) + terminal.display_text(line)
         self.assertNotIn("\x1b", rendered)
         self.assertNotIn("forged title", rendered)
         self.assertNotIn("\r", rendered)
         self.assertNotIn("\u202e", rendered)
-        lines = rendered.strip().splitlines()
-        self.assertEqual(len(lines), 4)
-        self.assertEqual(lines[-1], f"OS region: {REGION}")
-        self.assertNotIn("extra", rendered)
-        self.assertNotIn("different screen", rendered)
-        self.assertLessEqual(len(lines[1].removeprefix("Requested by: ")), 120)
-        self.assertLessEqual(len(lines[2].removeprefix("Line: ")), 120)
+        self.assertNotIn("\n", rendered)
+        self.assertEqual(len(rendered), 240)
 
     async def test_every_prompt_ignores_input_for_its_first_second(self):
         for index in range(2):
             with self.subTest(prompt=index):
-                pending = asyncio.create_task(self.terminal.consent(request(), timeout=60))
+                pending = asyncio.create_task(self.terminal.ask("Allow?", timeout=60))
                 self.assertEqual(await self.clock.sleep_calls.get(), 1)
                 self.terminal.lines.put("y")
                 self.clock.advance(.5)
@@ -111,42 +100,10 @@ class ConsentReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.terminal.lines.put("n")
                 self.clock.advance(.05)
                 self.assertFalse(await pending)
-        pending = asyncio.create_task(self.terminal.consent(request(), timeout=60))
+        pending = asyncio.create_task(self.terminal.ask("Allow?", timeout=60))
         await self.clock.sleep_calls.get()
         self.clock.advance(60)
         self.assertFalse(await pending)
-
-    async def test_pending_prompt_declines_new_share_without_changing_consent_target(self):
-        socket, desktop = FakeSocket(), FakeDesktop()
-        session = Session(socket, desktop, self.terminal, "desktop", clock=self.clock, sleep=self.clock.sleep)
-        original = request()
-        original["share_id"] = "original"
-        other = request()
-        other.update(share_id="bait", line_name="bait line", requested_by="bait requester",
-                     region=dict(x=0, y=0, width=100, height=100))
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            await session.dispatch(original)
-            worker = session.worker
-            try:
-                await self.clock.sleep_calls.get()
-                await session.dispatch(other)
-                self.assertEqual(await socket.next("share_declined"),
-                                 dict(type="share_declined", share_id="bait", reason="prompt pending"))
-                self.assertIs(session.worker, worker)
-                self.assertEqual(session.pending_id, "original")
-                self.assertNotIn("bait", output.getvalue())
-                self.assertFalse(desktop.grabs)
-                self.clock.advance(1)
-                await self.clock.sleep_calls.get()
-                self.terminal.lines.put("y")
-                self.clock.advance(.05)
-                self.assertEqual((await socket.next("share_accepted"))["share_id"], "original")
-                self.assertEqual(await desktop.captured.get(), REGION)
-                frame = await socket.next("frame")
-                self.assertEqual(frame["share_id"], "original")
-                self.assertEqual(frame["region"], REGION)
-            finally:
-                await session.stop(notify=False)
 
 
 class PlatformReviewTests(unittest.TestCase):

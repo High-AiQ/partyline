@@ -17,6 +17,7 @@ from pathlib import Path
 from partyline.adapters.events import watch_files
 
 from partyline.adapters import Adapter
+from partyline.adapters.argv_budget import bound_argv_prompt, bounded_startup_prompt, stage_resume_prompt
 from partyline.adapters.bundled.antigravity import errors as provider_errors
 from partyline.adapters.bundled.antigravity import interrupt as interrupts
 from partyline.adapters.compaction import is_compaction_record
@@ -45,6 +46,7 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
     kind = "antigravity"
     turn_parser = AntigravityTurns
     jsonl_paste_receipts = True
+    jsonl_paste_require_payload = True
 
     MAX_NOTICES = 2
 
@@ -171,26 +173,22 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
         if self.resume and self.att.get("cli_session"):
             if "--conversation" not in cmd:
                 cmd += ["--conversation", str(self.att["cli_session"])]
-                if prompt := getattr(self, "_startup_prompt", ""):
+                if prompt := bounded_startup_prompt(self):
                     cmd += ["--prompt-interactive", prompt]
         elif not any(
             arg in ("--prompt-interactive", "-i") or arg.startswith("--prompt-interactive=")
             for arg in cmd
         ):
             self._silent_until_wake = False
-            cmd += ["--prompt-interactive", self.briefing()]
+            cmd += ["--prompt-interactive", bound_argv_prompt(
+                self, self.briefing(), prefix="startup-briefing", label="joining briefing")]
         return cmd
 
     def stage_startup_delivery(self, messages: list[dict]) -> bool:
         """Stage a continuation on the interactive resume command."""
         if not self.resume or not self.att.get("cli_session") or not messages:
             return False
-        prompt = self.format_digest(messages)
-        if not prompt.strip():
-            return False
-        self._startup_prompt = prompt
-        self._silent_until_wake = False
-        return True
+        return stage_resume_prompt(self, messages)
 
     def _conversation_from_log(self, after: int = 0) -> str | None:
         return conversation_from_log(Path(self.log_path()), after=after, mark=self._log_mark)

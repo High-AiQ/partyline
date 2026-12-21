@@ -79,7 +79,8 @@ def track_staged_receipt(runtime, adapter, att_id: str, messages: list[dict]) ->
 async def continuation_after_ready(runtime, adapter, att_id: str, messages: list[dict], timeout: float):
     """Wait as long as necessary for readiness, then deliver the reserved batch."""
     owner = adapter.att.get("runtime_owner")
-    if not await adapter.wait_ready():
+    waiter = getattr(adapter, "wait_continuation_ready", adapter.wait_ready)
+    if not await waiter():
         return False
     await deliver_continuation(runtime, adapter, att_id, messages, timeout)
     clear_unconfirmed_reattaching(runtime, att_id, owner, adapter=adapter)

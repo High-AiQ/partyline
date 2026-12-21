@@ -1,15 +1,26 @@
+import asyncio
+import io
 import json
 import os
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import httpx
+from PIL import Image
 
+from partyline.asr_presets import Broken
+from partyline.desktop_drive_decisions import (
+    DecisionAnswer,
+    DecisionError,
+    DecisionQuestion,
+    ask_decisions,
+    evaluate_step,
+)
 from partyline.desktop_drive_providers import stream_plan
-from partyline.desktop_drive_settings import DriveSettings
+from partyline.desktop_drive_settings import DECIDERS, PLANNERS, DriveSettings
 from partyline.desktop_drive_stt import transcribe
-from partyline.transcriber import TranscribeSettings, Transcriber
 from tests.test_desktop_drive_routes import DesktopFixture
 
 PATH = "/api/settings/desktop-drive"
@@ -24,52 +35,97 @@ class Settings(DesktopFixture):
         response = self.client.get(PATH)
         self.assertNotIn("test-key", response.text)
         self.assertNotIn("other-key", response.text)
-        self.assertIn("openai", response.json()["providers"])
-        self.assertIn("gemini", response.json()["providers"])
-        self.assertIn("gpu_available", response.json())
-        self.assertIn("local:medium", [item["model"] for item in response.json()["stt_options"]])
-        values = {"planner_model": "openai-compatible:local", "planner_base_url": "https://example.test/v1",
-                  "stt_model": "local:base"}
+        body = response.json()
+        self.assertEqual(body["planner_model"], "openai:gpt-6-luna")
+        self.assertEqual(body["decision_model"], "openai:gpt-6-luna")
+        self.assertIn("openai", body["providers"])
+        self.assertIn("gemini", body["providers"])
+        self.assertIn("openai:gpt-6.3-astra", body["available_planners"])
+        self.assertIn("gemini:gemini-helium", body["available_planners"])
+        self.assertEqual([item["model"] for item in body["decision_options"]], list(DECIDERS))
+        self.assertIn("voice_preset", body)
+        self.assertIn("name", body["voice_preset"])
+        values = {
+            "planner_model": "openai-compatible:local",
+            "planner_base_url": "https://example.test/v1",
+            "decision_model": "openai-compatible:fast-judge",
+            "decision_base_url": "https://decisions.example.test/v1",
+        }
         self.assertEqual(self.client.put(PATH, json=values).status_code, 200)
         for key, value in values.items():
             self.assertEqual(self.client.get(PATH).json()[key], value)
         self.assertNotEqual(self.client.get(PATH, headers=self.other).json()["planner_model"],
                             values["planner_model"])
-        for invalid in ({"planner_model": "unrecognized:model"}, {"planner_base_url": "file:///tmp"},
-                        {"planner_base_url": "https://user:pass@example.test"},
-                        {"stt_model": "other:model"}, {"planner_model": "openai-compatible:model"}):
+        for invalid in (
+            {"planner_model": "unrecognized:model"},
+            {"planner_base_url": "file:///tmp"},
+            {"planner_base_url": "https://user:pass@example.test"},
+            {"planner_model": "openai-compatible:model"},
+            {"decision_model": "unrecognized:model"},
+            {"decision_model": "openai-compatible:local"},
+            {"decision_base_url": "https://user:pass@decisions.example.test"},
+            {"unexpected_field": "nope"},
+        ):
             self.assertEqual(self.client.put(PATH, json=invalid).status_code, 422)
+
+    def test_legacy_saved_settings_with_stt_and_without_decision_loads_cleanly(self):
+        legacy = json.dumps({
+            "planner_model": "openai:gpt-5.4-mini",
+            "planner_base_url": None,
+            "stt_model": "local:small",
+        })
+        self.db.set_setting("desktop_drive:1", legacy)
+        with patch.dict(os.environ, {}, clear=True):
+            loaded = DriveSettings.load(self.db, 1)
+            self.assertEqual(loaded.planner_model, "openai:gpt-5.4-mini")
+            self.assertEqual(loaded.decision_model, "local")
+            self.assertIsNone(loaded.decision_base_url)
+            listing = loaded.listing(self.db)
+            avail = {item["model"]: item["available"] for item in listing["decision_options"]}
+            self.assertFalse(avail["openai:gpt-6-luna"])
+            self.assertFalse(avail["gemini:gemini-decision-2"])
+            self.assertTrue(avail["openai-compatible:local"])
+            self.assertTrue(avail["local"])
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "k"}, clear=True):
+            self.assertEqual(DriveSettings.load(self.db, 1).decision_model, "openai:gpt-6-luna")
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "g"}, clear=True):
+            self.assertEqual(DriveSettings.load(self.db, 1).decision_model, "gemini:gemini-decision-2")
+
+    def test_planner_presets_match_latest_catalog(self):
+        for expected in (
+            "openai:gpt-6-luna", "openai:gpt-6.1-terra", "openai:gpt-6.2-sol", "openai:gpt-6.3-astra",
+            "anthropic:claude-haiku-5-5", "anthropic:claude-sonnet-5-5",
+            "anthropic:claude-opus-5-5", "anthropic:claude-fable-5-2",
+            "gemini:gemini-4-hydrogen", "gemini:gemini-helium", "gemini:gemini-4-neon",
+            "openrouter:anthropic/claude-haiku-5.5", "openrouter:openai/gpt-6-luna",
+            "openrouter:google/gemini-helium", "openai-compatible:local",
+        ):
+            self.assertIn(expected, PLANNERS)
+        for excluded in ("gemini:gemini-3.8-flash", "gemini:gemini-3.5-flash-lite",
+                         "gemini:gemini-4-carbon", "openrouter:google/gemini-3.8-flash"):
+            self.assertNotIn(excluded, PLANNERS)
 
 
 class Providers(unittest.IsolatedAsyncioTestCase):
-    async def test_override_shares_one_model_and_restores_default(self):
-        model = Mock()
-        model.transcribe.return_value = ([SimpleNamespace(start=0, end=1, text=" words ")],
-                                         SimpleNamespace(duration=1, language="en"))
-        factory = Mock(return_value=model)
-        backend = Transcriber(TranscribeSettings(device="cpu", model="small"), factory=factory,
-                              installed=lambda: True)
-        self.addCleanup(backend._cancel_timer)
+    async def test_transcribe_uses_default_voice_preset_and_refuses_unavailable(self):
+        backend = Mock()
+        backend.status.return_value = {"available": True, "model": "gpt-transcribe"}
+        backend.transcribe.return_value = SimpleNamespace(text="  click submit  ")
         with patch("partyline.desktop_drive_stt.shared_registry") as registry:
             registry.return_value.get.return_value = backend
-            backend.transcribe(b"test")
-            for _ in range(2):
-                self.assertEqual(await transcribe(None, "local:medium", b"take"), "words")
-            backend.transcribe(b"test")
-        self.assertEqual([c.args[0] for c in factory.call_args_list], ["small", "medium", "small"])
+            self.assertEqual(await transcribe(None, b"audio-wav"), "click submit")
+            registry.return_value.get.assert_called_once_with(None)
+            backend.transcribe.assert_called_once_with(b"audio-wav", "audio/wav")
+            for mime in ("audio/ogg", "audio/webm;codecs=opus"):
+                with self.subTest(mime=mime):
+                    self.assertEqual(await transcribe(None, b"take", mime=mime), "click submit")
+                    backend.transcribe.assert_called_with(b"take", mime)
 
-    @patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"})
-    async def test_hosted_speech(self):
-        def respond(request):
-            self.assertEqual(request.url.path, "/v1/audio/transcriptions")
-            self.assertEqual(request.headers["authorization"], "Bearer test-key")
-            self.assertIn(b"whisper-1", request.content)
-            self.assertIn(b"audio take", request.content)
-            return httpx.Response(200, json={"text": "hello"})
-
-        client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
-        with patch("httpx.AsyncClient", return_value=client):
-            self.assertEqual(await transcribe(None, "openai:whisper-1", b"audio take"), "hello")
+        broken = Broken("openai-compatible", "missing API key")
+        with patch("partyline.desktop_drive_stt.shared_registry") as registry:
+            registry.return_value.get.return_value = broken
+            with self.assertRaises(ValueError):
+                await transcribe(None, b"audio-wav")
 
     @patch.dict(os.environ, {"OPENAI_API_KEY": "vendor-key", "ANTHROPIC_API_KEY": "anthropic-key",
                              "GEMINI_API_KEY": "gemini-key", "OPENROUTER_API_KEY": "router-key"})
@@ -77,6 +133,27 @@ class Providers(unittest.IsolatedAsyncioTestCase):
         def respond(request):
             body = json.loads(request.content)
             self.assertIn("anBlZw==", json.dumps(body))
+            if request.url.host == "api.openai.com":
+                self.assertEqual(request.url.path, "/v1/responses")
+                self.assertEqual(request.headers["authorization"], "Bearer vendor-key")
+                self.assertTrue(body["stream"])
+                self.assertIs(body["store"], False)
+                self.assertEqual(body["max_output_tokens"], 1024)
+                self.assertEqual(body["input"][0]["role"], "system")
+                self.assertEqual(body["input"][0]["content"][0]["type"], "input_text")
+                self.assertEqual(body["input"][1]["content"][1]["image_url"],
+                                 "data:image/jpeg;base64,anBlZw==")
+                sse = (
+                    'event: response.created\ndata: {"type":"response.created"}\n\n'
+                    'event: response.output_text.delta\n'
+                    'data: {"type":"response.output_text.delta","delta":"h"}\n\n'
+                    'event: response.output_text.delta\n'
+                    'data: {"type":"response.output_text.delta","delta":"i"}\n\n'
+                    'event: response.completed\ndata: {"type":"response.completed"}\n\n'
+                    'event: response.output_text.delta\n'
+                    'data: {"type":"response.output_text.delta","delta":"ignored"}\n\n'
+                )
+                return httpx.Response(200, text=sse)
             if "x-goog-api-key" in request.headers:
                 event = {"candidates": [{"content": {"parts": [{"text": "hi"}]}}]}
             elif "x-api-key" in request.headers:
@@ -92,5 +169,317 @@ class Providers(unittest.IsolatedAsyncioTestCase):
             settings = DriveSettings(planner_model=vendor + ":model",
                                      planner_base_url="https://example.test/v1")
             async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
-                result = [token async for token in stream_plan(client, settings, "prompt", b"jpeg")]
-                self.assertEqual(result, ["hi"])
+                result = "".join([token async for token in stream_plan(client, settings, "prompt", b"jpeg")])
+                self.assertEqual(result, "hi")
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "vendor-key"})
+    async def test_openai_responses_error_and_truncated_events(self):
+        for event_type in ("error", "response.failed", "response.incomplete", "response.refusal.done"):
+            sse = f'event: {event_type}\ndata: {json.dumps({"type": event_type})}\n\n'
+            transport = httpx.MockTransport(lambda _req, text=sse: httpx.Response(200, text=text))
+            settings = DriveSettings(planner_model="openai:gpt-6-luna")
+            async with httpx.AsyncClient(transport=transport) as client:
+                with self.assertRaises(ValueError):
+                    _ = [t async for t in stream_plan(client, settings, "prompt", b"jpeg")]
+
+        truncated = (
+            'event: response.output_text.delta\n'
+            'data: {"type":"response.output_text.delta","delta":"click 1 2"}\n\n'
+        )
+        transport = httpx.MockTransport(lambda _req: httpx.Response(200, text=truncated))
+        async with httpx.AsyncClient(transport=transport) as client:
+            with self.assertRaises(ValueError):
+                _ = [t async for t in stream_plan(client, DriveSettings(planner_model="openai:gpt-6-luna"),
+                                                  "prompt", b"jpeg")]
+
+
+class Decisions(unittest.IsolatedAsyncioTestCase):
+    QUESTIONS = (
+        DecisionQuestion(
+            "step_done", "predicate", "Did the step finish?",
+            true_description="Goal is complete.", false_description="Goal is not complete.",
+        ),
+        DecisionQuestion(
+            "next_mode", "choice", "Pick mode",
+            choices=(("keep", "Keep queued actions"), ("replan", "Replan from scratch")),
+        ),
+        DecisionQuestion(
+            "progress", "score", "Progress rubric",
+            levels=(("low", "Not started"), ("mid", "In progress"), ("high", "Finished")),
+        ),
+    )
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "oa-secret-key"})
+    async def test_openai_decisions_request_and_parsing(self):
+        seen = {}
+
+        def respond(request):
+            seen["url"] = str(request.url)
+            seen["auth"] = request.headers["authorization"]
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json={
+                "model": "gpt-6-luna",
+                "answers": [
+                    {"type": "predicate", "name": "step_done", "probability": 0.95},
+                    {"type": "choice", "name": "next_mode", "choice": "keep", "confidence": 0.88},
+                    {"type": "score", "name": "progress", "score": 2.85, "confidence": 0.92},
+                ],
+            })
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            answers = await ask_decisions(client, "openai:gpt-6-luna", "goal", b"jpeg", self.QUESTIONS)
+            verdict = await evaluate_step(
+                client, DriveSettings(decision_model="openai:gpt-6-luna"),
+                instruction="submit", actions=[], remaining=[], jpeg=b"jpeg", include_replan=False,
+            )
+        self.assertEqual(seen["url"], "https://api.openai.com/v1/decisions")
+        self.assertEqual(seen["auth"], "Bearer oa-secret-key")
+        self.assertEqual(seen["body"]["model"], "gpt-6-luna")
+        self.assertEqual(seen["body"]["input"][0]["content"][1]["image_url"],
+                         "data:image/jpeg;base64,anBlZw==")
+        self.assertEqual(answers["step_done"], DecisionAnswer(True, 0.95))
+        self.assertEqual(answers["next_mode"], DecisionAnswer("keep", 0.88))
+        self.assertEqual(answers["progress"], DecisionAnswer(2.85, 0.92))
+        self.assertTrue(verdict.step_done)
+
+        # Verify request schema for choice objects and score levels on the first call.
+        def capture(request):
+            seen["full_questions"] = json.loads(request.content)["questions"]
+            return httpx.Response(200, json={"answers": [
+                {"type": "predicate", "name": "step_done", "probability": 0.12},
+            ]})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(capture)) as client:
+            low = await ask_decisions(client, "openai:gpt-6-luna", "goal", b"jpeg", self.QUESTIONS)
+        self.assertEqual(seen["full_questions"][1]["choices"], [
+            {"value": "keep", "description": "Keep queued actions"},
+            {"value": "replan", "description": "Replan from scratch"},
+        ])
+        self.assertEqual(seen["full_questions"][2]["levels"], [
+            {"label": "low", "description": "Not started"},
+            {"label": "mid", "description": "In progress"},
+            {"label": "high", "description": "Finished"},
+        ])
+        self.assertEqual(low["step_done"], DecisionAnswer(False, 0.88))
+
+        # Reject NaN, infinite, and out-of-range probabilities/confidences cleanly.
+        for bad_json in (
+            '{"answers":[{"type":"predicate","name":"step_done","probability":NaN}]}',
+            '{"answers":[{"type":"predicate","name":"step_done","probability":Infinity}]}',
+            '{"answers":[{"type":"predicate","name":"step_done","probability":1.5}]}',
+            '{"answers":[{"type":"predicate","name":"step_done","probability":-0.1}]}',
+        ):
+            transport = httpx.MockTransport(
+                lambda _req, text=bad_json: httpx.Response(200, text=text)
+            )
+            async with httpx.AsyncClient(transport=transport) as client:
+                with self.assertRaises(DecisionError):
+                    await ask_decisions(client, "openai:gpt-6-luna", "goal", b"jpeg", self.QUESTIONS[:1])
+                verdict = await evaluate_step(
+                    client, DriveSettings(decision_model="openai:gpt-6-luna"),
+                    instruction="submit", actions=[], remaining=[], jpeg=b"jpeg", include_replan=False,
+                )
+                self.assertFalse(verdict.step_done)
+
+    @patch.dict(os.environ, {"GEMINI_API_KEY": "gem-secret-key"})
+    async def test_gemini_decisions_request_and_parsing(self):
+        seen = {}
+
+        def respond(request):
+            seen["url"] = str(request.url)
+            seen["key"] = request.headers["x-goog-api-key"]
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json={
+                "answers": {
+                    "step_done": {"type": "noul", "noul": 0.99, "confidence": 0.98},
+                    "next_mode": {"type": "choice", "choice": "replan", "confidence": 0.85},
+                    "progress": {"type": "score", "score": 1.12, "confidence": 0.8},
+                }
+            })
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            answers = await ask_decisions(client, "gemini:gemini-decision-2", "goal", b"jpeg",
+                                          self.QUESTIONS)
+            verdict = await evaluate_step(
+                client, DriveSettings(decision_model="gemini:gemini-decision-2"),
+                instruction="submit", actions=[], remaining=[], jpeg=b"jpeg", include_replan=False,
+            )
+        self.assertEqual(seen["url"], "https://generativelanguage.googleapis.com/v1beta/decisions")
+        self.assertEqual(seen["key"], "gem-secret-key")
+        self.assertEqual(seen["body"]["model"], "gemini-decision-2")
+        self.assertEqual(seen["body"]["input"][1],
+                         {"type": "image", "data": "anBlZw==", "mime_type": "image/jpeg"})
+        self.assertEqual(answers["step_done"], DecisionAnswer(True, 0.98))
+        self.assertEqual(answers["next_mode"], DecisionAnswer("replan", 0.85))
+        self.assertEqual(answers["progress"], DecisionAnswer(1.12, 0.8))
+        self.assertTrue(verdict.step_done)
+
+        def capture(request):
+            seen["full_questions"] = json.loads(request.content)["questions"]
+            return httpx.Response(200, json={
+                "answers": {"step_done": {"type": "noul", "noul": 0.03, "confidence": 0.97}}
+            })
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(capture)) as client:
+            neg = await ask_decisions(client, "gemini:gemini-decision-2", "goal", b"jpeg", self.QUESTIONS)
+        self.assertEqual(seen["full_questions"]["step_done"]["criteria"], {
+            "true_description": "Goal is complete.", "false_description": "Goal is not complete.",
+        })
+        self.assertEqual(seen["full_questions"]["next_mode"]["criteria"], {
+            "keep": "Keep queued actions", "replan": "Replan from scratch",
+        })
+        self.assertEqual(seen["full_questions"]["progress"]["criteria"],
+                         ["Not started", "In progress", "Finished"])
+        self.assertEqual(neg["step_done"], DecisionAnswer(False, 0.97))
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "oa-key", "ANTHROPIC_API_KEY": "an-key",
+                             "GEMINI_API_KEY": "gm-key", "OPENROUTER_API_KEY": "or-key"})
+    async def test_third_party_and_local_structured_json_decisions(self):
+        payload = json.dumps({"answers": {"step_done": {"value": True, "confidence": 0.93}}})
+        seen_urls = []
+
+        def respond(request):
+            seen_urls.append(str(request.url))
+            if request.url.host == "decisions.example.test":
+                self.assertNotIn("authorization", request.headers)
+                return httpx.Response(200, json={
+                    "choices": [{"message": {"content": f"```json\n{payload}\n```"}}]
+                })
+            if request.url.host == "api.openai.com":
+                return httpx.Response(200, json={"output_text": payload})
+            if request.url.host == "api.anthropic.com":
+                return httpx.Response(200, json={"content": [{"type": "text", "text": payload}]})
+            if request.url.host == "generativelanguage.googleapis.com":
+                return httpx.Response(200, json={
+                    "candidates": [{"content": {"parts": [{"text": payload}]}}]
+                })
+            return httpx.Response(200, json={"choices": [{"message": {"content": payload}}]})
+
+        cases = (
+            ("anthropic:claude-haiku-5-5", None, "https://api.anthropic.com/v1/messages"),
+            ("openrouter:openai/gpt-6-luna", None, "https://openrouter.ai/api/v1/chat/completions"),
+            ("openai-compatible:local", "https://decisions.example.test/v1",
+             "https://decisions.example.test/v1/chat/completions"),
+            ("openai:gpt-6.1-terra", None, "https://api.openai.com/v1/responses"),
+            ("gemini:gemini-helium", None,
+             "https://generativelanguage.googleapis.com/v1beta/models/gemini-helium:generateContent"),
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            for model, base_url, expected_url in cases:
+                ans = await ask_decisions(client, model, "goal", b"jpeg", self.QUESTIONS[:1],
+                                          base_url=base_url)
+                self.assertEqual(ans["step_done"], DecisionAnswer(True, 0.93))
+                self.assertEqual(seen_urls[-1], expected_url)
+
+    async def test_local_heuristics_and_fake_use_no_network(self):
+        def boom(_request):
+            raise AssertionError("network must not be called")
+
+        def make_jpeg(rgb):
+            buf = io.BytesIO()
+            Image.new("RGB", (64, 36), rgb).save(buf, format="JPEG")
+            return buf.getvalue()
+
+        light = make_jpeg((245, 245, 245))
+        slightly_changed = make_jpeg((235, 235, 235))
+        dark = make_jpeg((15, 15, 15))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(boom)) as client:
+            settings = DriveSettings(decision_model="local")
+            # Major visual shift before queued pointer action triggers conservative replan.
+            diverged = await evaluate_step(
+                client, settings, instruction="open dialog",
+                actions=[{"verb": "click", "args": {"x": 10, "y": 10}}],
+                remaining=[{"verb": "click", "args": {"x": 30, "y": 30}}],
+                jpeg=dark, prev_jpeg=light, include_replan=True,
+            )
+            self.assertFalse(diverged.step_done)
+            self.assertTrue(diverged.replan)
+
+            # Small UI change or non-pointer action continues normally.
+            minor = await evaluate_step(
+                client, settings, instruction="focus field",
+                actions=[{"verb": "click", "args": {"x": 10, "y": 10}}],
+                remaining=[{"verb": "click", "args": {"x": 30, "y": 30}}],
+                jpeg=slightly_changed, prev_jpeg=light, include_replan=True,
+            )
+            self.assertFalse(minor.replan)
+            self.assertFalse(minor.step_done)
+
+            typing = await evaluate_step(
+                client, settings, instruction="type text",
+                actions=[{"verb": "click", "args": {"x": 10, "y": 10}}],
+                remaining=[{"verb": "type", "args": {"text": "hello"}}],
+                jpeg=dark, prev_jpeg=light, include_replan=True,
+            )
+            self.assertFalse(typing.replan)
+
+            # Identical frame with repeated identical action triggers stuck-action replan.
+            stuck = await evaluate_step(
+                client, settings, instruction="click again",
+                actions=[{"verb": "click", "args": {"x": 10, "y": 10}}],
+                remaining=[{"verb": "click", "args": {"x": 10, "y": 10}}],
+                jpeg=light, prev_jpeg=light, include_replan=True,
+            )
+            self.assertTrue(stuck.replan)
+            self.assertFalse(stuck.step_done)
+
+            # Unreadable / corrupt frame bytes (distinct or identical) are inconclusive.
+            for prev_bad, next_bad in ((light, b"not-a-valid-jpeg"), (b"corrupt", b"corrupt")):
+                corrupt = await evaluate_step(
+                    client, settings, instruction="open dialog",
+                    actions=[{"verb": "click", "args": {"x": 10, "y": 10}}],
+                    remaining=[{"verb": "click", "args": {"x": 10, "y": 10}}],
+                    jpeg=next_bad, prev_jpeg=prev_bad, include_replan=True,
+                )
+                self.assertFalse(corrupt.replan)
+                self.assertFalse(corrupt.step_done)
+
+            # Turn-boundary completion stays conservatively inconclusive (planner decides).
+            boundary = await evaluate_step(
+                client, settings, instruction="finish",
+                actions=[{"verb": "click", "args": {"x": 10, "y": 10}}],
+                remaining=[], jpeg=dark, prev_jpeg=light, include_replan=False,
+            )
+            self.assertFalse(boundary.step_done)
+            self.assertFalse(boundary.replan)
+
+            fake_done = await ask_decisions(client, "fake:done", "goal", light, self.QUESTIONS[:1])
+            self.assertEqual(fake_done["step_done"], DecisionAnswer(True, 1.0))
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "super-secret-token"})
+    async def test_decision_errors_and_timeouts_never_leak_secrets(self):
+        def server_err(_request):
+            return httpx.Response(500, text="internal secret dump super-secret-token")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(server_err)) as client:
+            with self.assertRaises(DecisionError) as ctx:
+                await ask_decisions(client, "openai:gpt-6-luna", "goal", b"jpeg", self.QUESTIONS[:1])
+            self.assertNotIn("super-secret-token", str(ctx.exception))
+            self.assertNotIn("internal secret dump", str(ctx.exception))
+
+        def timeout_err(_request):
+            raise httpx.ReadTimeout("timed out")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(timeout_err)) as client:
+            with self.assertRaises(DecisionError) as ctx:
+                await ask_decisions(client, "openai:gpt-6-luna", "goal", b"jpeg", self.QUESTIONS[:1],
+                                    timeout=0.05)
+            self.assertIn("timed out", str(ctx.exception))
+
+        async def slow_respond(_request):
+            await asyncio.sleep(1.0)
+            return httpx.Response(200, json={"answers": []})
+
+        started = time.monotonic()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(slow_respond)) as client:
+            with self.assertRaises(DecisionError) as ctx:
+                await ask_decisions(client, "openai:gpt-6-luna", "goal", b"jpeg", self.QUESTIONS[:1],
+                                    timeout=0.05)
+            self.assertIn("timed out", str(ctx.exception))
+        self.assertLess(time.monotonic() - started, 0.5)
+
+        with patch.dict(os.environ, {}, clear=True):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(server_err)) as client:
+                with self.assertRaises(DecisionError):
+                    await ask_decisions(client, "openai:gpt-6-luna", "goal", b"jpeg", self.QUESTIONS[:1])

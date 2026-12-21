@@ -3,6 +3,7 @@ import asyncio
 import sys
 import time
 from contextlib import suppress
+from dataclasses import replace
 
 from .drive_audio import Microphone
 from .drive_capture import Encoder, capture, select_monitor
@@ -134,7 +135,7 @@ class Drive:
                 self.active.start()
                 self.session.status.drive_active = True
                 self.session.status.changed()
-                self.hud.update(Card("idle", "Connected"))
+                self.active.show_card()
             except Exception:
                 self.stop("Could not start desktop control")
                 await self.session.send("drive_disconnect", session_id=ident)
@@ -158,12 +159,13 @@ class Grant:
         geo = self.encoder.geometry
         self.actions = Actions(geo, drive.injector())
         self.hooks = drive.hooks(geo, drive.hud, lambda e: drive.loop.call_soon_threadsafe(self.event, e))
+        self.card = Card("idle", "Connected")
+        self.can_cancel = options.get("audio_cancel") is True
         self.mic = drive.microphone(self.id, drive.session.send_binary)
         self.workers = []
-        self.action = None
+        self.action = self.move = None
         self.paused = False
         self.busy = self.awaiting_pause = False
-        self.move = None
 
     def start(self):
         self.hooks.start()
@@ -205,19 +207,34 @@ class Grant:
             # A targeting HUD may already be in flight when physical input arrives.
             if card.status == "driving" and not self.awaiting_pause:
                 self.paused = False
+        self.card = card
+        self.show_card()
+
+    def show_card(self):
         if self.drive.active is self:
-            self.drive.hud.update(card)
+            phase = "Speaking" if self.mic.speaking else "Listening" if self.mic.endpoint else ""
+            self.drive.hud.update(replace(self.card, mic=phase, hands_free=self.can_cancel))
+
+    def mic_changed(self):
+        if self.mic.speaking:
+            self.paused = True
+            self.interrupt()
+        self.show_card()
 
     def event(self, event):
         if self.drive.active is not self:
             return
-        if "talk" in event:
-            if event["talk"]:
-                self.paused = True
-                self.interrupt()
+        if "talk" in event or "hands_free" in event:
             try:
-                if self.drive.active is self:
-                    self.mic.hold(event.get("source", "keyboard"), event["talk"])
+                if "hands_free" in event:
+                    if self.can_cancel:
+                        self.mic.toggle(self.mic_changed)
+                elif not self.mic.endpoint:
+                    if event["talk"]:
+                        self.paused = True
+                        self.interrupt()
+                    if self.drive.active is self:
+                        self.mic.hold("keyboard", event["talk"])
             except Exception:
                 self.drive.disconnect("Microphone unavailable")
             return
@@ -252,7 +269,8 @@ class Grant:
             except Exception:
                 error = "Release failed"
                 self.interrupt()
-        elif not self.paused and not self.mic.holds and (not self.action or self.action.done()):
+        elif (not self.paused and not self.mic.holds and not self.mic.speaking
+              and (not self.action or self.action.done())):
             action = self.action = asyncio.create_task(self.execute(verb, args))
         self.drive.spawn(self.ack(message["cmd_id"], action, error), self)
 

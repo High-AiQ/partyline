@@ -15,7 +15,6 @@ export interface RoomWireSink extends RefusalTarget {
   conversation: Conversation | null;
   conversations: Conversation[];
   reattachOffer: { token: string } | null;
-  screenShare: import("../lib/helper-api").ScreenShare | null;
   attachments: Attachment[];
   attention: { add(id: string): void; delete(id: string): void };
   archiveOpen: boolean;
@@ -39,10 +38,6 @@ export function onRoomWireEvent(room: RoomWireSink, event: WireEvent, context: W
       break;
     case "screen_snapshot":
       pairedDevices.devices = event.devices;
-      room.screenShare = event.share;
-      break;
-    case "screen_share":
-      room.screenShare = event.share;
       break;
     case "screen_devices_changed":
       break;

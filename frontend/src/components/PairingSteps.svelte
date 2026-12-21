@@ -70,9 +70,9 @@
           <strong>More info</strong>, then <strong>Run anyway</strong>.
         </li>
         <li>
-          Back in Partyline, open Settings → Computers, choose “Pair this computer with Partyline” and click <strong
-            >Pair with installed helper</strong
-          >, then answer the dialogs. Look for the round icon in the system tray.
+          Back in Partyline, open Settings → Desktop control, choose “Pair this computer with Partyline” and
+          click <strong>Pair with installed helper</strong>, then answer the dialogs. Look for the round icon
+          in the system tray.
         </li>
       </ol>
       <p class="dialog-note">Prefer a terminal, or not on Windows? Use the commands below.</p>
@@ -135,8 +135,8 @@
     Keep the <code>run</code> terminal open and answer <code>y</code> only for requests you approve.
   </p>
   <p class="dialog-note">
-    Walkthrough capture requires Windows. On Linux, use an X11 session, not Wayland. Details:
-    docs/screen-helper.md.
+    Desktop Drive requires Windows. Local tools work on Windows, macOS, and Linux (use an X11 session on
+    Linux, not Wayland). Details: docs/screen-helper.md.
   </p>
 </div>
 

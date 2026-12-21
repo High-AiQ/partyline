@@ -13,7 +13,6 @@ function dummyRoomSink(): RoomWireSink {
     conversation: null,
     conversations: [],
     reattachOffer: null,
-    screenShare: null,
     attachments: [],
     attention: { add: vi.fn(), delete: vi.fn() },
     archiveOpen: false,
@@ -63,7 +62,12 @@ describe("desktopDrive reactive store", () => {
       devices: [{ device_id: "d1", name: "Stale Box", os: "linux" }],
       active: null,
       pending: [],
-      settings: { planner_model: "openai:gpt-5.4-mini", planner_base_url: null, stt_model: "local:small" },
+      settings: {
+        planner_model: "openai:gpt-6-luna",
+        planner_base_url: null,
+        decision_model: "openai:gpt-6-luna",
+        decision_base_url: null,
+      },
     });
     await loading;
 
@@ -353,7 +357,7 @@ describe("desktopDrive reactive store", () => {
     const res = await desktopDrive.sendAudio(new Blob(["RIFF"], { type: "audio/wav" }), "sess-a");
     expect(res).toBeNull();
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
-      "/api/desktop/utterance",
+      "/api/desktop/utterance?session_id=sess-a",
       "/api/auth/refresh",
     ]);
     expect(desktopDrive.active).toMatchObject({ session_id: "sess-b" });
@@ -423,9 +427,9 @@ describe("desktopDrive reactive store", () => {
     const res = await desktopDrive.sendAudio(new Blob(["RIFF"], { type: "audio/wav" }), "sess-a");
     expect(res?.ok).toBe(true);
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
-      "/api/desktop/utterance",
+      "/api/desktop/utterance?session_id=sess-a",
       "/api/auth/refresh",
-      "/api/desktop/utterance",
+      "/api/desktop/utterance?session_id=sess-a",
     ]);
   });
 
@@ -536,7 +540,12 @@ describe("desktopDrive reactive store", () => {
         text: "Alice secret",
       },
       pending: [],
-      settings: { planner_model: "openai:gpt-5.4-mini", planner_base_url: null, stt_model: "local:small" },
+      settings: {
+        planner_model: "openai:gpt-6-luna",
+        planner_base_url: null,
+        decision_model: "openai:gpt-6-luna",
+        decision_base_url: null,
+      },
     });
     await loading;
     expect(desktopDrive.devices).toEqual([]);

@@ -9,14 +9,14 @@ import webbrowser
 
 from PIL import Image, ImageDraw
 
-COLORS = {"offline": (128, 128, 128), "paired": (46, 160, 67), "sharing": (240, 165, 0),
+COLORS = {"offline": (128, 128, 128), "paired": (46, 160, 67),
           "tools": (130, 80, 220)}
 TITLE = "Partyline Helper"
 TIP_LIMIT = 127  # szTip holds 127 UTF-16 units and a terminator; pystray raises on more
 
 
 def draw_icon(state, size=64):
-    """A round badge in the state's colour (grey offline, green paired, amber sharing, purple local tools)."""
+    """A round badge in the state's colour (grey offline, green paired, purple local tools)."""
     image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     pad = size // 16
     ImageDraw.Draw(image).ellipse((pad, pad, size - pad, size - pad), fill=COLORS[state] + (255,),
@@ -55,9 +55,6 @@ class Tray:
         self.drawing = threading.Lock()
         self.reported = set()
 
-    def sharing(self, item=None):
-        return self.status.state == "sharing"
-
     def tools(self, item=None):
         return self.status.tools_active
 
@@ -77,8 +74,6 @@ class Tray:
             item(lambda _: self.status.label, None, enabled=False),
             *([item(f"Update available ({self.status.update[0]})", self.open_update)]
               if self.status.update else []),
-            item("Stop screen sharing", lambda *_: self.status.request_stop_share(),
-                 enabled=lambda _: self.sharing()),
             item("End agent session", lambda *_: self.status.request_stop_tools(),
                  enabled=lambda _: self.tools()),
             item("Stop render checks", lambda *_: self.status.request_stop_checks(),

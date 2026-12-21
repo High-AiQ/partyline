@@ -117,10 +117,6 @@ class Adapter(TimedCallbacks, AdapterEvents, JsonlPasteReceipts, activation.Acti
         self.memory_scope = process_exit.new_scope() if sys.platform.startswith("linux") else None
         # Soft cap: the scope's only kernel limit is the backstop above it.
         hard = process_memory.backstop_limit(self.memory_limit) if self.memory_scope else self.memory_limit
-        self.spawn_argv = process_memory.scope_argv(fence.launch_argv(self), hard, unit=self.memory_scope)
-        if None in self.spawn_argv:
-            i = self.spawn_argv.index(None)
-            raise ValueError(f"spawn argv element {i} is None (after {self.spawn_argv[i - 1]!r})")
         env = dict(child_env(os.environ, self.att), TERM="xterm-256color")
         env.update(self.spawn_env())
         # Adapters declare what to strip so a spawned CLI doesn't mistake itself
@@ -132,8 +128,12 @@ class Adapter(TimedCallbacks, AdapterEvents, JsonlPasteReceipts, activation.Acti
                     env.pop(existing, None)
             else:
                 env.pop(key, None)
-
-        if docker_shim_env.prepare(env, self.memory_limit):
+        use_windows = docker_shim_env.prepare(env, self.memory_limit)
+        self.spawn_argv = process_memory.scope_argv(
+            fence.launch_argv(self, env=env), hard, unit=self.memory_scope,
+        )
+        process_memory.validate_spawn(self.spawn_argv, env)
+        if use_windows:
             from .windows_runtime import start
             return await start(self, env)
 

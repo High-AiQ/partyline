@@ -8,11 +8,10 @@ import time
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
-from .bounds import MAX_MESSAGE_BYTES, validate_request
+from .bounds import MAX_MESSAGE_BYTES
 from .inputs import Inputs
 from .drive_session import Drive, MESSAGES as DRIVE_MESSAGES
 from .drive_protocol import decode_binary
-from .capture_frames import frame_from_capture as capture_frame_from_event
 from .status import Status
 from .updates import Updates, MESSAGES as UPDATE_MESSAGES
 from .update_recovery import path as recovery_path
@@ -27,104 +26,24 @@ class Revoked(Exception):
 
 
 class Session(SessionTransport):
-    def __init__(self, socket, desktop, terminal, name, yes=False,
-                 clock=time.monotonic, sleep=asyncio.sleep, border=None,
-                 inputs=None, status=None, capture_factory=None):
+    def __init__(self, socket, desktop, terminal, name,
+                 clock=time.monotonic, sleep=asyncio.sleep,
+                 inputs=None, status=None):
         self.socket, self.desktop, self.terminal = socket, desktop, terminal
         self.status = status or Status()
-        self.name, self.yes, self.border = name, yes, border
+        self.name = name
         self.clock, self.sleep = clock, sleep
-        self.capture_factory = capture_factory or getattr(desktop, "capture_factory", None)
         self.lock = asyncio.Lock()
-        self.frame_lock = asyncio.Lock()
-        self.accepted = False
-        self.share = None
-        self.worker = None
-        self.pending_id = None
         self.last_received = self.clock()
         self.make_inputs = inputs or (lambda desktop: Inputs())
         self.tools = Tools(self)
         self.updates = Updates(self)
         self.drive = Drive(self)
 
-    async def stop(self, reason="remote", notify=True):
-        if self.border:
-            self.border.hide()
-        self.status.set("tools" if self.status.tools_active else "paired")
-        worker, self.worker = self.worker, None
-        self.pending_id = None
-        if worker:
-            cancellations = asyncio.current_task().cancelling()
-            worker.cancel()
-            try:
-                await worker
-            except asyncio.CancelledError:
-                if asyncio.current_task().cancelling() > cancellations:
-                    raise
-            except ConnectionClosed:
-                pass
-        share, self.share = self.share, None
-        self.accepted = False
-        if share and notify:
-            await self.send("share_stopped", share_id=share["share_id"], reason=reason)
-        if share:
-            print(f"Sharing stopped: {reason}", flush=True)
-
-    def validate(self, request):
-        validate_request(self.desktop, request)
-
-    async def start(self, request):
-        try:
-            self.validate(request)
-            if not await self.terminal.consent(request, self.yes):
-                await self.send("share_declined", share_id=request["share_id"],
-                                reason="Local consent declined or timed out")
-                return
-            self.accepted = False
-            self.started = self.clock()
-            self.share = request
-            if self.border:
-                self.border.show(request["region"])
-            await self.send("share_accepted", share_id=request["share_id"])
-            self.accepted = True
-            self.status.set("sharing")
-            self.terminal.clear()
-            print("SHARING ACTIVE — type s Enter or press Ctrl+C to stop", flush=True)
-            from .capture_loop import capture
-            await capture(self, request, self.capture_factory, self.clock)
-        except (ValueError, TypeError, KeyError, RuntimeError, OSError) as exc:
-            accepted = self.share is not None
-            self.share = None
-            self.accepted = False
-            print(f"Share ended: {exc}", flush=True)
-            await self.send("share_stopped" if accepted else "share_declined",
-                            share_id=request.get("share_id"), reason=str(exc))
-        finally:
-            if self.border:
-                self.border.hide()
-            self.status.set("tools" if self.status.tools_active else "paired")
-
-    async def frame_from_capture(self, request, image):
-        return await capture_frame_from_event(self, request, image)
-
     async def dispatch(self, message):
         kind = message["type"]
-        if await self.updates.paused_request(message):
-            return
         if kind in DRIVE_MESSAGES:
             await self.drive.dispatch(message)
-        elif kind == "start_share":
-            if (self.worker and not self.worker.done() and not self.accepted
-                    and self.pending_id is not None):
-                await self.send("share_declined", share_id=message["share_id"], reason="prompt pending")
-                return
-            await self.stop("replaced")
-            self.pending_id = message["share_id"]
-            self.worker = asyncio.create_task(self.start(message))
-        elif kind == "stop_share":
-            # Also cancel consent before acceptance.
-            if message["share_id"] == self.pending_id:
-                await self.stop()
         elif kind in TOOL_MESSAGES:
             await self.tools.dispatch(message)
         elif kind in UPDATE_MESSAGES:
@@ -152,15 +71,14 @@ class Session(SessionTransport):
             await self.drive.close()
 
     async def connected(self, capabilities):
+        # Released protocol-1 servers require this list even when no monitors are advertised.
         await self.send("hello", protocol=1, device_name=self.name, os=platform.system(),
-                        helper_version=helper_version(), monitors=self.desktop.monitors(),
+                        helper_version=helper_version(), monitors=[],
                         tools=TOOLS_VERSION, update_check=True, capabilities=capabilities,
                         auto_update=self.updates.enabled, update_recovery=recovery_path().exists())
         self.status.set("paired")
         self.status.ready()  # the tray has been up for a while by now
         loop = asyncio.get_running_loop()
-        # The tray's Stop sharing runs on another thread: hand the stop to this loop.
-        self.status.stop_share = lambda: asyncio.run_coroutine_threadsafe(self.stop("local"), loop)
         self.status.auto_update_toggle = lambda value: asyncio.run_coroutine_threadsafe(
             self.updates.setting(value), loop)
         heartbeat = asyncio.create_task(self.heartbeat())
@@ -181,25 +99,22 @@ class Session(SessionTransport):
                     print(f"Helper request failed: {exc!r}", flush=True)
                     request_id = message.get("request_id") if isinstance(message, dict) else None
                     await self.send("error", request_id=request_id,
-                                    message="Invalid request or capture failed; see local terminal")
+                                    message="Invalid request; see local terminal")
         finally:
             self.drive.stop("Disconnected")
             await self.updates.close()
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat
-            with contextlib.suppress(ConnectionClosed):
-                await self.stop("disconnected")
             await self.tools.end("disconnected")
-            self.status.stop_share = None
             self.status.auto_update_toggle = None
             self.status.set("offline")
         if self.socket.close_code in (1008, 4001, 4003, 4401, 4403):
             raise Revoked
 
 
-async def serve(config, desktop, terminal, yes=False, sleep=asyncio.sleep,
-                clock=time.monotonic, session_sleep=asyncio.sleep, border=None,
+async def serve(config, desktop, terminal, sleep=asyncio.sleep,
+                clock=time.monotonic, session_sleep=asyncio.sleep,
                 inputs=None, status=None):
     from .config import server_url
     server = server_url(config["server"])
@@ -212,7 +127,7 @@ async def serve(config, desktop, terminal, yes=False, sleep=asyncio.sleep,
                                ping_interval=None, max_size=MAX_MESSAGE_BYTES) as socket:
                 connected_at = clock()
                 session = Session(socket, desktop, terminal, config.get("device_name", "Desktop"),
-                                  yes, clock, session_sleep, border=border,
+                                  clock, session_sleep,
                                   inputs=inputs, status=status)
                 session.file_server, session.file_token = server, config["token"]
                 await session.run()
@@ -232,7 +147,7 @@ async def serve(config, desktop, terminal, yes=False, sleep=asyncio.sleep,
         except (OSError, TimeoutError, InvalidHandshake) as exc:
             if message := certificate_failure(exc, server):
                 raise CertificateError(message) from None
-        print(f"Disconnected. Reconnecting in {delay}s; active share ended.", flush=True)
+        print(f"Disconnected. Reconnecting in {delay}s.", flush=True)
         # no-poll (e): reconnect after transport failure; success ends retries
         await sleep(delay)
         delay = min(60, delay * 2)

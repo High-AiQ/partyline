@@ -4,9 +4,11 @@ import sys
 import threading
 from ctypes import wintypes as w
 
-from .border_native import WDA_EXCLUDEFROMCAPTURE, WINDOWS_CAPTURE_BUILD
 from .drive_hud import HEIGHT, WIDTH, Card, render
 from .drive_input import EVENT_TAG
+
+WINDOWS_CAPTURE_BUILD = 19041  # Windows 10 2004
+WDA_EXCLUDEFROMCAPTURE = 0x11
 
 
 def exclude(user, hwnd, build):
@@ -153,7 +155,7 @@ class Window:
                 if button == "connect":
                     self.emit({"toggle": True})
                 elif button != "talk":
-                    # Only the global hook owns Talk. Window messages can lag behind the next press.
+                    # Only the physical mouse hook may toggle hands-free.
                     u.DefWindowProcW(hwnd, 0xA1, 2, u.GetMessagePos())  # drag by caption
                 return 0
             if msg == 2:

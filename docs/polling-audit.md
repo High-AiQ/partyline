@@ -50,10 +50,10 @@ or explicit process-exit/stop notification without a timer.
 
 - **(b), scheduled one-shot:** `goal_stall.py:25,154`, `return_path.py:243`,
   `runtime_delivery_credit.py:61,145`, audit flushes in `local_tools.py:252`, transcriber idle unload,
-  walkthrough expiry, restart exit, adapter startup/paste/action pacing and
-  wake-settlement grace periods. Helper consent guards, picker/dialog expiry,
+  restart exit, adapter startup/paste/action pacing and
+  wake-settlement grace periods. Helper consent guards, dialog expiry,
   action/drag pacing and tools idle expiry are deadlines too.
-- **(c), protocol keepalive:** helper `client.py:199` sends a websocket ping
+- **(c), protocol keepalive:** helper `client.py:64` sends a websocket ping
   through otherwise idle proxies and enforces its heartbeat deadline. Helper
   `tools.py:227` and `restart_lease.py:45` renew an existing ownership lease;
   these are protocol renewal messages, not requests to discover changed state.
@@ -91,12 +91,8 @@ Greg decided all three; none remains as an allowed timer:
    does no work. The only surface the old numbers had was the log; no endpoint,
    MCP resource or UI read them. The watchdog's stack sample is replaced by
    `SIGUSR1` (`faulthandler`), a signal handler rather than a timer.
-3. **Windows screen capture — resolved:** Windows shares now use a
-   `Windows.Graphics.Capture` window item selected by HWND. The frame-arrived
-   callback forwards changed frames and drops bursts above the upload cap; it
-   never samples images or schedules a capture timer. The capture item closing
-   stops and revokes the share. macOS and Linux capture are explicitly
-   unsupported pending ScreenCaptureKit and XDG desktop-portal backends.
+3. **Desktop Drive** uses Windows Graphics Capture for one monitor. Frame
+   arrival events trigger uploads, with bursts limited by the frame rate cap.
 
 The guard pins no exceptions now; the sibling-owned screen intervals were removed by 969006e8. It rejects additional calls; these audit
 exceptions are not (b)–(e) approvals. Windows-only native hook code is isolated

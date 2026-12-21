@@ -177,8 +177,12 @@ async def stage_resume_delivery(
                 else False
             )
 
+    def mark_demoted() -> None:
+        state["staged"] = False
+
     try:
         adapter._revalidate_before_launch = revalidate_at_launch
+        adapter._on_startup_prompt_demoted = mark_demoted
     except AttributeError:
         pass
     return messages, staged, state
@@ -186,11 +190,12 @@ async def stage_resume_delivery(
 
 def finish_resume_launch(adapter, state: dict) -> tuple[list[dict], bool]:
     """Clear the pre-launch validator and return the final staged state."""
-    if hasattr(adapter, "_revalidate_before_launch"):
-        try:
-            adapter._revalidate_before_launch = None
-        except AttributeError:
-            pass
+    for attr in ("_revalidate_before_launch", "_on_startup_prompt_demoted"):
+        if hasattr(adapter, attr):
+            try:
+                setattr(adapter, attr, None)
+            except AttributeError:
+                pass
     return state["messages"], state["staged"]
 
 

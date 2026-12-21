@@ -25,6 +25,8 @@ import json
 import os
 from partyline.adapters.events import watch_files
 
+from partyline.adapters.argv_budget import bounded_startup_prompt, stage_resume_prompt
+from partyline.adapters.delivery_proof import wait_codex_composer_ready
 from partyline.adapters.base import Adapter as BaseAdapter
 from partyline.adapters.session_seed import seed, seed_private_file
 from partyline.adapters.bundled.codex.resume_usage import tail_history_with_usage
@@ -47,6 +49,7 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
     kind = "codex"
     turn_parser = CodexTurns
     jsonl_paste_receipts = True
+    jsonl_paste_require_payload = True
 
     def codex_home(self) -> str:
         home = os.path.join(HOME_ROOT, self.att["id"])
@@ -98,7 +101,7 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
         cmd = list(self.att["command"]) or ["codex"]
         if self.resume:
             cmd = [cmd[0], "resume", self.att["cli_session"], *cmd[1:]]
-            if prompt := getattr(self, "_startup_prompt", ""):
+            if prompt := bounded_startup_prompt(self):
                 cmd.append(prompt)
         cmd = self.mcp_argv(cmd)
         if limit := int(self.att.get("auto_compact_tokens") or 0):
@@ -107,22 +110,8 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
         return cmd
 
     def stage_startup_delivery(self, messages: list[dict]) -> bool:
-        """Make a continuation part of Codex's interactive resume command.
-
-        Codex creates its resumed rollout lazily, so transcript readiness can
-        take minutes. Pasting before then loses input. The CLI's positional
-        PROMPT is accepted at process creation and avoids that TUI race.
-        """
-        if not self.resume or not messages:
-            return False
-        prompt = self.format_digest(messages)
-        if not prompt.strip():
-            return False
-        self._startup_prompt = prompt
-        # The startup prompt is the first real wake after a resume, so output
-        # from this turn is no longer leftover speech from before the restart.
-        self._silent_until_wake = False
-        return True
+        """Stage a small continuation on Codex's resume command; defer oversized ones."""
+        return stage_resume_prompt(self, messages) if self.resume and messages else False
 
     def _find_rollout(self) -> str | None:
         """The rollout that records this activation's claim token.
@@ -178,6 +167,10 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
             self.narrow_watch(path)  # a long-lived home has a rollout per activation
             return path
         return None
+
+    async def wait_continuation_ready(self) -> bool:
+        """Gate deferred resume pastes on Codex's composer actually being ready for input."""
+        return await wait_codex_composer_ready(self) if self.resume else await self.wait_ready()
 
     @watch_files(lambda self: [
         os.path.join(getattr(self, "_home", "") or HOME_ROOT + "/" + self.att.get("id", ""),

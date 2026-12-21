@@ -39,6 +39,7 @@ class HudTests(unittest.TestCase):
         u.SetWindowDisplayAffinity.return_value = 1
         exclude(u, 77, 22000)
         self.assertIn("partyline_helper.drive_hud_win32", runtime.WINDOWS_CHECKED)
+        self.assertIn("partyline_helper.drive_vad", runtime.WINDOWS_CHECKED)
 
     def test_card_moves_away_from_both_drag_endpoints(self):
         area = RECT(0, 0, 1920, 1080)

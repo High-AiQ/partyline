@@ -13,7 +13,6 @@ export const SECTION_IDS = [
   "processes",
   "resources",
   "storage",
-  "computers",
   "desktop-drive",
   "advanced",
   "about",
@@ -22,6 +21,9 @@ export type SectionId = (typeof SECTION_IDS)[number];
 export const DEFAULT_SECTION: SectionId = "general";
 
 const ROUTE = /^#\/settings(?:\/([^/?#]*))?\/?$/;
+const LEGACY_SECTIONS: Record<string, SectionId> = {
+  computers: "desktop-drive",
+};
 
 export function isSectionId(value: string): value is SectionId {
   return (SECTION_IDS as readonly string[]).includes(value);
@@ -36,7 +38,8 @@ export function isSettingsRoute(hash: string): boolean {
 export function parseSettingsRoute(hash: string): SectionId | null {
   const match = ROUTE.exec(hash);
   if (!match) return null;
-  const section = (match[1] ?? "").toLowerCase();
+  const raw = (match[1] ?? "").toLowerCase();
+  const section = LEGACY_SECTIONS[raw] ?? raw;
   return isSectionId(section) ? section : DEFAULT_SECTION;
 }
 

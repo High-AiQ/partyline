@@ -37,6 +37,7 @@ class DriveSession:
         self.queued = None
         self.pending = {}
         self.latest = None
+        self.ack_seq = -1
         self.changed = asyncio.Event()
         self.clicks = deque(maxlen=16)
         self.audio = bytearray()
@@ -82,9 +83,16 @@ class DriveSession:
             # A stationary desktop may produce no new frame.
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.changed.wait(), 0.25)
+        self.changed.clear()
         return self.latest
 
     async def audio_chunk(self, meta, data):
+        if meta.cancel:
+            if self.audio_meta is not None:
+                self.audio.clear()
+                self.audio_meta = None
+                await self.hud("idle", "Voice instruction cancelled")
+            return
         if self.audio_meta is None:
             self.audio_meta = meta
             if self.busy:
@@ -152,12 +160,12 @@ class DriveSession:
         except HTTPException as exc:
             await self.hud(self.status, exc.detail)
 
-    def submit(self, text=None, audio=None, timeout=60):
+    def submit(self, text=None, audio=None, timeout=60, mime="audio/wav"):
         if self.stopped or self.busy or self.held or self.audio_meta is not None:
             raise HTTPException(409, f"Desktop busy with {self.owner.owner_label}")
         self.queued = None
         self.result = Result()
-        self.task = asyncio.create_task(execute(self, text, audio, timeout, self.result))
+        self.task = asyncio.create_task(execute(self, text, audio, timeout, self.result, mime))
         self.task.add_done_callback(self._finished)
         return self.task, self.result
 
@@ -171,8 +179,18 @@ class DriveSession:
         elif self.queued is not None and self.audio_meta is None:
             self.submit(**self.queued)
 
-    async def run(self, **kwargs):
+    async def _watch_disconnect(self, task, receive):
+        # The upload has been consumed. ASGI now blocks until the client leaves.
+        while (await receive())["type"] != "http.disconnect":
+            pass
+        if self.task is task and self.busy and not self.stopped and not self.result.paused_by_user:
+            self.interrupt("aborted", "Request cancelled")
+            return True
+        return False
+
+    async def run(self, *, receive=None, **kwargs):
         task, result = self.submit(**kwargs)
+        watcher = asyncio.create_task(self._watch_disconnect(task, receive)) if receive else None
         try:
             await asyncio.shield(task)
         except SOCKET_ERRORS:
@@ -182,6 +200,13 @@ class DriveSession:
                 if self.task is task:
                     self.interrupt("aborted", "Request cancelled")
                 raise
+        finally:
+            if watcher:
+                watcher.cancel()
+                await asyncio.gather(watcher, return_exceptions=True)
+        if (watcher and not watcher.cancelled() and watcher.result() and self.task is task
+                and not result.paused_by_user and not self.held and self.audio_meta is None):
+            await self.hud("idle", "Request cancelled")
         return result
 
     def ack(self, message):
@@ -191,6 +216,7 @@ class DriveSession:
             # after the ACK, before the command coroutine gets scheduled again.
             if message.ok:
                 self.changed.clear()
+                self.ack_seq = self.latest[0].seq if self.latest is not None else -1
             future.set_result(message.ok)
 
     async def command(self, verb, args):

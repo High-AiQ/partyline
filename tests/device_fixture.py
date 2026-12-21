@@ -29,7 +29,7 @@ class DeviceFixture:
         device_id, _, _, _ = self.hub.claim_pair_code(code, "Computer", "test")
         self.sent = []
         self.device = {"id": device_id, "owner_id": self.owner["id"], "conv_id": "alpha",
-                       "name": "Computer", "monitors": [], "helper_version": "1.2.0",
+                       "name": "Computer", "helper_version": "1.2.0",
                        "socket": SimpleNamespace(send_json=self.receive)}
         self.hub.devices[device_id] = self.device
 

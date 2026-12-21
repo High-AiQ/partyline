@@ -10,6 +10,7 @@ describe("settings routes", () => {
   it("opens the first tab for bare or unknown settings links, and ignores everything else", () => {
     expect(parseSettingsRoute("#/settings")).toBe("general");
     expect(parseSettingsRoute("#/settings/")).toBe("general");
+    expect(parseSettingsRoute("#/settings/computers")).toBe("desktop-drive");
     expect(parseSettingsRoute("#/settings/nope")).toBe("general");
     expect(parseSettingsRoute("#/c/abc")).toBeNull();
     expect(parseSettingsRoute("")).toBeNull();

@@ -1,24 +1,24 @@
-"""Push-to-talk audio stays in memory."""
+"""Desktop voice input uses Partyline's default Voice preset."""
 
 import asyncio
 import io
-import os
 import wave
 
-import httpx
-
-from .asr_presets import shared_registry
-from .transcriber import TranscribeSettings, Transcriber
-
-_fallback = Transcriber(TranscribeSettings.from_env())
+from .asr_presets import Broken, shared_registry
 
 
-def local_backend(db):
+def voice_preset_summary(db) -> dict:
     registry = shared_registry(db)
-    default = registry.get(None)
-    if isinstance(default, Transcriber):
-        return default
-    return next((entry for entry in registry.entries.values() if isinstance(entry, Transcriber)), _fallback)
+    name = registry.default
+    backend = registry.get(None)
+    status = backend.status()
+    return {
+        "name": name,
+        "kind": backend.kind,
+        "model": status.get("model"),
+        "available": bool(status.get("available")),
+        "reason": status.get("reason"),
+    }
 
 
 def as_wav(data, meta):
@@ -35,16 +35,9 @@ def as_wav(data, meta):
     return out.getvalue()
 
 
-async def transcribe(db, selection, data):
-    provider, model = selection.split(":", 1)
-    if provider == "local":
-        def local():
-            return local_backend(db).transcribe(data, "audio/wav", model=model).text
-        return await asyncio.to_thread(local)
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(
-            "https://api.openai.com/v1/audio/transcriptions",
-            headers={"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]},
-            data={"model": model}, files={"file": ("voice.wav", data, "audio/wav")})
-        response.raise_for_status()
-        return response.json()["text"].strip()
+async def transcribe(db, data, mime="audio/wav"):
+    backend = shared_registry(db).get(None)
+    status = backend.status()
+    if isinstance(backend, Broken) or not status.get("available"):
+        raise ValueError(status.get("reason") or "voice preset unavailable")
+    return (await asyncio.to_thread(backend.transcribe, data, mime)).text.strip()

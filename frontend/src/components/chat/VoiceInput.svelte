@@ -126,7 +126,7 @@
       if (takeLine !== null && takeLine !== line) dropTake();
     });
   });
-  // Unmounting with a take live (hands-free, walkthrough) must not leave the phone menu hidden.
+  // Unmounting with a take live must not leave the phone menu hidden.
   onDestroy(() => {
     dropTake();
     onstatus?.({ busy: false, blocked: true, label: "" });

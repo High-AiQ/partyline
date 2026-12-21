@@ -7,9 +7,7 @@ from .machine_scope import allows
 def connected_device(device, socket, hello):
     """Merge the helper's authenticated hello with the paired device record."""
     return {**device, "socket": socket, "name": hello.device_name, "os": hello.os,
-            "helper_version": hello.helper_version,
-            "tools": hello.tools,
-            "monitors": [item.model_dump() for item in hello.monitors]}
+            "helper_version": hello.helper_version, "tools": hello.tools}
 
 
 def line_devices(hub, conv_id: str, name: str | None = None, db=None) -> list[dict]:

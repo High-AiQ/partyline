@@ -48,16 +48,21 @@ export function visibleMessageBody(
   return lines.slice(0, end).join("\n").trimEnd();
 }
 
-/** Walkthroughs carry agent-only timeline lines alongside their image digests. */
-export function isWalkthrough(message: Pick<ChatMessage, "body" | "files">): boolean {
+/** Older galleries put agent-only timeline entries beside their image digests. */
+export function hasContactSheet(message: Pick<ChatMessage, "body" | "files">): boolean {
+  // These exact titles are part of the stored format. Ordinary uploads can
+  // have a similar title or quote the instructions in their caption.
+  const [sheet, ...frames] = message.files;
   return (
-    message.body.includes("Contact sheet first: open it, then fetch only the frames you need") &&
-    message.files[0]?.title === "Walkthrough contact sheet" &&
-    message.files.slice(1).every((file) => file.title === "Walkthrough frame")
+    sheet?.kind === "image" &&
+    sheet.title === "Walkthrough contact sheet" &&
+    frames.length > 0 &&
+    frames.every((file) => file.kind === "image" && file.title === "Walkthrough frame") &&
+    message.body.includes("Contact sheet first: open it, then fetch only the frames you need")
   );
 }
 
-export function visibleWalkthroughBody(message: Pick<ChatMessage, "body" | "files">): string {
+export function visibleGalleryBody(message: Pick<ChatMessage, "body" | "files">): string {
   return visibleMessageBody(message)
     .split("\n")
     .filter((line) => !line.startsWith("Contact sheet first:") && !/^\[\d+:\d{2}\] → frame \d+/.test(line))

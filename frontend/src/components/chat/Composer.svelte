@@ -19,13 +19,10 @@
   import ComposerHint from "./ComposerHint.svelte";
   import type { VoiceStatus } from "../../lib/voice";
   import { handsFree } from "../../state/hands-free.svelte.js";
-  import WalkthroughControl from "./WalkthroughControl.svelte";
-  import { walkthrough } from "../../state/walkthrough.svelte.js";
   import { room } from "../../state/room.svelte.js";
   import { draft } from "../../state/draft.svelte.js";
   import { layout } from "../../state/layout.svelte.js";
   import { session } from "../../state/session.svelte.js";
-  import { sendFailures } from "../../state/send-failures.svelte.js";
   import { composerPlaceholder, insertNewline, MAX_MESSAGE_BODY } from "../../lib/composer";
   import { api } from "../../lib/api";
   import type { FileIntake, PendingFiles } from "../../lib/files";
@@ -144,7 +141,6 @@
       if (room.conversation?.id !== conversation.id) return;
       draft.clear();
       closeToken();
-      sendFailures.sent(conversation.id);
       await room.resync();
       requestAnimationFrame(resize);
     } catch (error) {
@@ -195,7 +191,7 @@
     // line. On a phone it must not: the on-screen return key is the only way
     // to break a line, and a composer that fires off a half-written message
     // every time someone reaches for a paragraph is unusable. Tap send.
-    if (event.key === "Enter" && !event.shiftKey && !layout.narrow && !walkthrough.active) {
+    if (event.key === "Enter" && !event.shiftKey && !layout.narrow) {
       event.preventDefault();
       void send();
     }
@@ -230,14 +226,14 @@
         disabled={!room.conversation || uploading}
         onclick={() => openPicker++}
       />{/if}
-    {#if !walkthrough.active && !handsFree.value.enabled}<VoiceInput
+    {#if !handsFree.value.enabled}<VoiceInput
         bind:this={voiceControl}
         {box}
         collapsed={layout.narrow}
         onstatus={(status: VoiceStatus) => (voice = status)}
         oninserted={resize}
       />{/if}
-    {#if !walkthrough.active && (!layout.narrow || handsFree.value.enabled)}<HandsFreeInput />{/if}
+    {#if !layout.narrow || handsFree.value.enabled}<HandsFreeInput />{/if}
     {#if layout.narrow && !voice.busy && !handsFree.value.enabled}
       <ComposerMoreMenu
         attachDisabled={!room.conversation || uploading}
@@ -247,7 +243,6 @@
         ondictate={() => voiceControl?.dictate()}
       />
     {/if}
-    <WalkthroughControl />
     <div class="flex min-w-[10rem] flex-1 items-end gap-2 min-[900px]:gap-3">
       <textarea
         id="input"
@@ -272,7 +267,6 @@
         class="primary min-h-11 self-end disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:border-line disabled:hover:bg-ink-3 disabled:hover:text-cream-dim"
         type="button"
         disabled={uploading ||
-          walkthrough.active ||
           (!hasLiveProcess && Boolean(draft.text.trim())) ||
           (!pendingFiles.files.length && !draft.text.trim())}
         onclick={() => void send()}>{uploading ? "uploading…" : "send"}</button

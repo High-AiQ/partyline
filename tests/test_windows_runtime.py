@@ -83,7 +83,8 @@ class WindowsRuntimeTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('code 7', self.adapter._post_to_chat.call_args.args[-1])
 
     async def test_windows_start_uses_console_and_still_calls_fence(self):
-        with patch('partyline.adapters.base.sys.platform', 'win32'), \
+        with patch.dict(os.environ, {'PATH': '/usr/bin'}, clear=True), \
+             patch('partyline.adapters.base.sys.platform', 'win32'), \
              patch('partyline.adapters.windows_runtime.windows_scope.prepare') as scope, \
              patch('partyline.adapters.base.fence.launch_argv', return_value=['fixture']) as fence, \
              patch('partyline.adapters.windows_runtime.WindowsConsole.spawn',
@@ -92,7 +93,9 @@ class WindowsRuntimeTest(unittest.IsolatedAsyncioTestCase):
             self.console.wait = AsyncMock(return_value=0)
             scope.return_value.token = None
             await self.adapter.start()
-            fence.assert_called_once_with(self.adapter)
+            fence.assert_called_once()
+            self.assertEqual(fence.call_args.args, (self.adapter,))
+            self.assertIsInstance(fence.call_args.kwargs.get('env'), dict)
             self.assertEqual(spawn.call_args.args[0], ['fixture'])
             await self.adapter.stop()
             await asyncio.gather(*self.adapter._tasks, return_exceptions=True)

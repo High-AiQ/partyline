@@ -1,4 +1,4 @@
-"""Authenticated native helper connections and walkthrough recording."""
+"""Authenticated native helper connections."""
 
 import asyncio
 import hashlib
@@ -15,14 +15,10 @@ from fastapi import WebSocket, WebSocketDisconnect
 from .desktop_drive_hub import DesktopDriveHub, capable
 from .screen_connections import device_valid
 from .local_tools import TOOL_MESSAGES, LocalTools
-from .screen_frames import BufferedFrame, ShareBuffer
 from .screen_device_access import connected_device
 from .screen_pair_limits import PairLimits
-from .walkthrough_takes import Takes
 from .screen_protocol import (
-    DEFAULT_LONG_EDGE, DEFAULT_MAX_FPS, DEFAULT_MIN_CHANGE, HEARTBEAT_SECONDS,
-    HEARTBEAT_TIMEOUT, MAX_FRAME_BYTES, PAIR_CODE_TTL, PROTOCOL_VERSION, HelperFrame,
-    HelperHello, ShareAccepted, ShareCommand, ShareEnded,
+    HEARTBEAT_SECONDS, HEARTBEAT_TIMEOUT, PAIR_CODE_TTL, PROTOCOL_VERSION, HelperHello,
 )
 from .op_timing import pushed
 from .screen_helper_updates import HelperUpdates, MESSAGES as UPDATE_MESSAGES
@@ -35,8 +31,6 @@ class ScreenHub:
         self.pending_sockets: dict[str, set[WebSocket]] = {}
         self.registrations: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.limits = PairLimits()
-        self.shares: dict[str, ShareBuffer] = {}
-        self.walkthroughs = Takes(self)
         self.pending_codes: dict[str, tuple[int, str | None, float]] = {}
         self.drive = DesktopDriveHub(self)
         self.tools = LocalTools(self)
@@ -93,9 +87,6 @@ class ScreenHub:
                         await self.drive.invalidate(device=old, online=True)
                     await old["socket"].close(code=4409, reason="reconnected")
                     await self.tools.end_device(ident, "the computer reconnected")
-                    share = next((v for v in self.shares.values() if v.device_id == ident), None)
-                    if share:
-                        await self.stop_share(share.share_id, "device reconnected")
                 if not device_valid(self, ident):
                     await ws.close(code=4403, reason="device revoked")
                     return
@@ -139,26 +130,7 @@ class ScreenHub:
                 if kind in UPDATE_MESSAGES:
                     await self.updates.receive(current, message)
                     continue
-                if kind == "frame":
-                    meta = HelperFrame.model_validate(message)
-                    data = await asyncio.wait_for(ws.receive_bytes(), HEARTBEAT_TIMEOUT)
-                    if len(data) > MAX_FRAME_BYTES:
-                        await pushed("screen", ws.send_json({"type": "error", "request_id": meta.request_id,
-                                            "message": "frame exceeds 4 MB"}))
-                        continue
-                    self._frame(current, meta, data)
-                elif kind == "share_accepted":
-                    result = ShareAccepted.model_validate(message)
-                    share = self._share(result.share_id, ident)
-                    if share and share.status == "waiting":
-                        share.status = "active"
-                        await self._line_event(share.conv_id, self._share_view(share, current))
-                elif kind in ("share_declined", "share_stopped"):
-                    result = ShareEnded.model_validate(message)
-                    share = self._share(result.share_id, ident)
-                    if share:
-                        await self.stop_share(share.share_id, result.reason)
-                elif kind in TOOL_MESSAGES:
+                if kind in TOOL_MESSAGES:
                     await self.tools.from_helper(current, message)
         except (WebSocketDisconnect, asyncio.CancelledError, TimeoutError,
                 ValidationError, ValueError, KeyError, RuntimeError):
@@ -174,82 +146,6 @@ class ScreenHub:
                 await self.drive.invalidate(device=current)
                 await self._device_event(device, False)
                 await self.tools.end_device(ident, "the computer disconnected")
-                share = next((item for item in self.shares.values() if item.device_id == ident), None)
-                if share:
-                    await self.stop_share(share.share_id, "device disconnected")
-
-    def _share(self, share_id: str | None, device_id: str) -> ShareBuffer | None:
-        return next((share for share in self.shares.values()
-                     if share.share_id == share_id and share.device_id == device_id), None)
-
-    def _frame(self, device, meta, data):
-        share = self._share(meta.share_id, device["id"])
-        if not share or share.status != "active" or meta.region.model_dump() != share.region:
-            return
-        frame = BufferedFrame(data, meta.ts_ms, share.region, meta.out_width, meta.out_height,
-                              meta.pointer.model_dump(exclude_defaults=True) if meta.pointer else None,
-                              meta.mime)
-        share.frames[:] = [frame]
-        self.walkthroughs.add(share, frame)
-
-    async def start_share(self, conv_id: str, owner_id: int, requested_by: str,
-                          device_id: str, region: dict, line_name: str) -> ShareBuffer:
-        device = self.devices.get(device_id)
-        if not device or device["owner_id"] != owner_id:
-            raise ValueError("choose one of your online computers")
-        if conv_id in self.shares or any(item.device_id == device_id for item in self.shares.values()):
-            raise ValueError("this line or computer already has an active share")
-        if not any(region["x"] >= m["x"] and region["y"] >= m["y"]
-                   and region["x"] + region["width"] <= m["x"] + m["width"]
-                   and region["y"] + region["height"] <= m["y"] + m["height"]
-                   for m in device["monitors"]):
-            raise ValueError("region must fit inside a monitor")
-        share = ShareBuffer(str(uuid.uuid4()), conv_id, device_id, owner_id, requested_by, region)
-        self.shares[conv_id] = share
-        self.walkthroughs.create(share)
-        command = ShareCommand(type="start_share", share_id=share.share_id, conv_id=conv_id,
-                               line_name=line_name, requested_by=requested_by,
-                               region=region, max_fps=DEFAULT_MAX_FPS,
-                               long_edge=DEFAULT_LONG_EDGE, min_change=DEFAULT_MIN_CHANGE)
-        try:
-            await pushed("screen", device["socket"].send_json(command.model_dump()))
-        except Exception:
-            self.shares.pop(conv_id, None)
-            self.walkthroughs.discard(share.share_id)
-            raise
-        await self._line_event(conv_id, self._share_view(share, device))
-        return share
-
-    async def stop_share(self, share_id: str | None, reason: str = "stopped") -> None:
-        share = next((item for item in self.shares.values() if item.share_id == share_id), None)
-        if not share:
-            return
-        self.shares.pop(share.conv_id)
-        self.walkthroughs.share_ended(share_id)
-        device = self.devices.get(share.device_id)
-        if device:
-            try:
-                await pushed("screen", device["socket"].send_json({
-                    "type": "stop_share", "share_id": share_id}))
-            except (RuntimeError, OSError, WebSocketDisconnect):
-                pass
-        if share.status == "waiting" and device:
-            view = self._share_view(share, device)
-            view["share"].update(status="declined", reason=reason)
-        else:
-            view = {"type": "screen_share", "share": None}
-        await self._line_event(share.conv_id, view)
-
-    async def _line_event(self, conv_id: str, payload: dict) -> None:
-        share = self.shares.get(conv_id)
-        if share:
-            await self._device_event({"id": share.device_id, "owner_id": share.owner_id},
-                                     share.device_id in self.devices)
-        for ws in list(self.runtime.sockets.get(conv_id, ())):
-            try:
-                await pushed("screen", ws.send_json(payload))
-            except Exception:
-                pass
 
     async def _device_event(self, device: dict, online: bool) -> None:
         payload = {"type": "screen_devices_changed", "device_id": device["id"],
@@ -257,7 +153,7 @@ class ScreenHub:
         from .device_events import owner_devices, snapshot
 
         state = None
-        for conv_id, sockets in list(self.runtime.sockets.items()):
+        for sockets in list(self.runtime.sockets.values()):
             for ws in list(sockets):
                 if getattr(ws, "screen_owner_id", None) != device["owner_id"]:
                     continue
@@ -265,16 +161,6 @@ class ScreenHub:
                     if state is None:
                         state = owner_devices(self, device["owner_id"])
                     await pushed("screen", ws.send_json(payload))
-                    await pushed("screen", ws.send_json(snapshot(self, device["owner_id"], conv_id, state)))
+                    await pushed("screen", ws.send_json(snapshot(state)))
                 except Exception:
                     pass
-
-    def _share_view(self, share: ShareBuffer, device: dict) -> dict:
-        take = self.walkthroughs.items.get(share.share_id)
-        return {"type": "screen_share", "share": {
-            "share_id": share.share_id, "handle": share.requested_by,
-            "device_name": device["name"], "region": share.region,
-            "status": share.status,
-            "walkthrough": take is not None,
-            "recording": bool(take and take.started is not None and not take.stopped),
-        }}

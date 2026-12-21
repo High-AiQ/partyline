@@ -4,53 +4,16 @@ import asyncio
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 from partyline.file_events import Changes
 from partyline import retention_events
-from partyline_helper.capture_loop import capture
 from tests.adapter_event_clock import FixtureFiles
 from tests.screen_helper_fakes import checkpoint
 
 
 class HelperEventsTests(unittest.IsolatedAsyncioTestCase):
-    async def test_local_stop_wakes_capture_without_frame_deadline(self):
-        request = {'share_id': 'share', 'max_fps': 30}
-        inputs = asyncio.Queue()
-        reading = asyncio.Event()
-
-        class Capture:
-            def start(self, on_frame, on_closed):
-                self.on_frame, self.on_closed = on_frame, on_closed
-            def stop(self):
-                self.stopped = True
-
-        source = Capture()
-
-        async def read(_):
-            reading.set()
-            return await inputs.get()
-
-        session = SimpleNamespace(
-            share=request, accepted=True, pending_id='share',
-            terminal=SimpleNamespace(read=read), frame_from_capture=AsyncMock(), send=AsyncMock(),
-            sleep=lambda _: asyncio.Event().wait())
-        task = asyncio.create_task(capture(session, request, lambda _: source))
-        try:
-            await reading.wait()
-            inputs.put_nowait('s')
-            await task
-            self.assertIsNone(session.share)
-            self.assertIsNone(session.pending_id)
-            session.send.assert_awaited_once_with('share_stopped', share_id='share', reason='local')
-            session.frame_from_capture.assert_not_awaited()
-            self.assertTrue(source.stopped)
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-
     async def test_retained_process_exit_notifies_maintenance(self):
         changes = Changes()
         exited = asyncio.Event()

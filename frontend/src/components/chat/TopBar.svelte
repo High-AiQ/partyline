@@ -19,7 +19,6 @@
   import ResourceIndicator from "./ResourceIndicator.svelte";
   import DesktopDriveControl from "./DesktopDriveControl.svelte";
   import DesktopDriveLiveBar from "./DesktopDriveLiveBar.svelte";
-  import WalkthroughPicker from "./WalkthroughPicker.svelte";
   import { tooltip } from "../../lib/tooltip";
 
   const topic = $derived((room.conversation?.topic ?? "").trim());
@@ -91,7 +90,6 @@
 </div>
 
 <DesktopDriveLiveBar />
-<WalkthroughPicker />
 <TaskLineHeader />
 
 <style>

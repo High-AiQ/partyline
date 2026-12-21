@@ -24,6 +24,7 @@ from pathlib import Path
 from partyline.adapters.events import watch_files
 
 from partyline.adapters import Adapter
+from partyline.adapters.argv_budget import bound_argv_prompt
 from partyline.adapters.compaction import is_compaction_record
 
 
@@ -98,7 +99,10 @@ class PartylineAdapter(Adapter):
             return [cmd[0], "resume", session_id, *cmd[1:]]
         # The structured copy of this exact prompt is an unforgeable link from
         # this attachment to the new session, even when two TUIs start together.
-        return [*cmd, self.briefing()]
+        self._startup_briefing = bound_argv_prompt(
+            self, self.briefing(), prefix="startup-briefing", label="joining briefing"
+        )
+        return [*cmd, self._startup_briefing]
 
     async def on_output(self, data: bytes):
         combined = self._probe_tail + data
@@ -183,7 +187,8 @@ class PartylineAdapter(Adapter):
                     if record is None:
                         continue
                     workspace = self._workspace(record) or workspace
-                    matched_prompt = matched_prompt or self._user_prompt(record) == self.briefing()
+                    expected = getattr(self, "_startup_briefing", "") or self.briefing()
+                    matched_prompt = matched_prompt or self._user_prompt(record) == expected
         except OSError:
             return False
         if not matched_prompt or not workspace:

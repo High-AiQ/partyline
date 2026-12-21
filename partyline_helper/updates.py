@@ -30,12 +30,6 @@ class Updates:
         self.enabled = enabled()
         self.session.status.auto_update = self.enabled
 
-    async def paused_request(self, message):
-        if not self.installing or message["type"] != "start_share":
-            return False
-        await self.session.send("share_declined", share_id=message["share_id"], reason="helper updating")
-        return True
-
     async def setting(self, value):
         self.enabled = set_enabled(value)
         self.session.status.auto_update = self.enabled
@@ -83,7 +77,6 @@ class Updates:
             await session.send("helper_updating", version=version)
             await asyncio.wait_for(self.ack, budget.ACK)
             async with asyncio.timeout(budget.QUIESCE):
-                await session.stop("helper updating")
                 await session.tools.end("helper updating")
             data = {"version": version}
             # Persist everything before starting a supervisor that could outlive this helper.

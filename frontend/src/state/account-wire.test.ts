@@ -1,6 +1,6 @@
 import { mount, tick, unmount } from "svelte";
 import { afterEach, expect, it, vi } from "vitest";
-import ComputersSection from "../components/settings/sections/ComputersSection.svelte";
+import DesktopDriveComputers from "../components/settings/DesktopDriveComputers.svelte";
 import { connectAccountWire } from "./account-wire.svelte.js";
 import { clearStoredTokens } from "../lib/http";
 import { desktopDrive } from "./desktop-drive.svelte.js";
@@ -22,7 +22,7 @@ afterEach(() => {
 
 it("populates the home page and computer settings without an open line", async () => {
   room.conversation = null;
-  const component = mount(ComputersSection, { target: document.body });
+  const component = mount(DesktopDriveComputers, { target: document.body });
   const connect = vi.spyOn(wire, "connect").mockImplementation(() => undefined);
   connectAccountWire({ clientId: "tab" }, vi.fn());
   expect(connect.mock.calls[0]?.[0]).toBe("~account");
@@ -31,8 +31,7 @@ it("populates the home page and computer settings without an open line", async (
   onEvent(
     WireEventSchema.parse({
       type: "screen_snapshot",
-      devices: [{ id: "d", name: "Desk", os: "test", online: true, monitors: [] }],
-      share: null,
+      devices: [{ id: "d", name: "Desk", os: "test", online: true }],
     }),
     { wasReady: true, claimRejected: false, rejectClaim: vi.fn() },
   );

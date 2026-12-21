@@ -16,7 +16,6 @@ import { ReactionResponseSchema } from "./reaction-contracts";
 import { PinsChangedEventSchema } from "./pin-contracts";
 import { StorageCleanupStatusEventSchema } from "./storage-cleanup-contracts";
 import { ResourceSnapshotSchema } from "./resource-contracts";
-import { ScreenShareSchema } from "./walkthrough-capture";
 import { ScreenDeviceSchema } from "./device-contracts";
 import { DesktopApprovalEventSchema, DesktopStatusEventSchema } from "./desktop-drive-contracts";
 export { DesktopApprovalEventSchema, DesktopStatusEventSchema } from "./desktop-drive-contracts";
@@ -205,14 +204,9 @@ export const ResourcesEventSchema = z.object({
   snapshot: ResourceSnapshotSchema,
 });
 export type ResourcesEvent = z.infer<typeof ResourcesEventSchema>;
-export const ScreenShareEventSchema = z.object({
-  type: z.literal("screen_share"),
-  share: ScreenShareSchema.nullable().default(null),
-});
 export const ScreenSnapshotEventSchema = z.object({
   type: z.literal("screen_snapshot"),
   devices: z.array(ScreenDeviceSchema),
-  share: ScreenShareSchema.nullable().default(null),
 });
 export const ScreenDevicesChangedEventSchema = z.object({
   type: z.literal("screen_devices_changed"),
@@ -252,7 +246,6 @@ const CurrentWireEventSchema = z.discriminatedUnion("type", [
   MemoryUsageEventSchema,
   ResourcesEventSchema,
   StorageCleanupStatusEventSchema,
-  ScreenShareEventSchema,
   ScreenDevicesChangedEventSchema,
   ScreenSnapshotEventSchema,
   PinsChangedEventSchema,

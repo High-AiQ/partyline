@@ -22,7 +22,7 @@ class HelperUpdatesTests(DeviceFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent[-1]["type"], "helper_update_paused")
         self.device["helper_version"] = __version__
         hello = HelperHello(type="hello", protocol=1, helper_version=__version__, device_name="Computer",
-                            os="test", monitors=[], update_recovery=True)
+                            os="test", update_recovery=True)
         await self.hub.updates.connected(self.device, hello)
         self.assertEqual(self.sent[-1], {"type": "helper_update_restore", "grants": []})
         await self.hub.updates.receive(self.device, {"type": "helper_update_restored", "grants": []})
@@ -68,7 +68,7 @@ class HelperUpdatesTests(DeviceFixture, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(listing.json()["devices"][0]["auto_update"])
         self.hub.devices[self.device["id"]] = self.device
         hello = HelperHello(type="hello", protocol=1, helper_version="1.5.0", device_name="Computer",
-                            os="test", monitors=[], auto_update=False, update_check=True)
+                            os="test", auto_update=False, update_check=True)
         await self.hub.updates.connected(self.device, hello)
         self.assertEqual(self.sent[-1], {"type": "set_auto_update", "enabled": True})
         await self.hub.updates.receive(self.device, {"type": "auto_update_changed", "enabled": False})
@@ -79,7 +79,7 @@ class HelperUpdatesTests(DeviceFixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_connect_mirrors_local_preference_and_rejects_downgrade_announcements(self):
         hello = HelperHello(type="hello", protocol=1, helper_version="1.5.0", device_name="Computer",
-                            os="test", monitors=[], auto_update=True, update_check=True)
+                            os="test", auto_update=True, update_check=True)
         await self.hub.updates.connected(self.device, hello)
         self.assertTrue(self.sent[-1]["helper_update"]["available"])
         self.device["helper_version"] = __version__
@@ -92,7 +92,7 @@ class HelperUpdatesTests(DeviceFixture, unittest.IsolatedAsyncioTestCase):
 
     async def test_unchanged_reconnect_and_setting_ack_do_not_duplicate_the_change_audit(self):
         hello = HelperHello(type="hello", protocol=1, helper_version="1.5.0", device_name="Computer",
-                            os="test", monitors=[], auto_update=True)
+                            os="test", auto_update=True)
         for _ in range(3):
             await self.hub.updates.connected(self.device, hello)
         rows = self.db._exec("SELECT id FROM screen_helper_update_audit").fetchall()

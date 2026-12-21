@@ -1,11 +1,10 @@
-"""Event-driven waveIn capture. One take spans overlapping hotkey and HUD holds."""
+"""Event-driven waveIn capture. Push-to-talk and hands-free share one device."""
 import asyncio
 import ctypes as c
 from collections import deque
 
 from .drive_protocol import AUDIO, MAX_AUDIO, encode_binary
-
-RATE = 16000
+from .drive_vad import FRAME_BYTES, RATE, Endpoint
 
 
 class Format(c.Structure):
@@ -44,7 +43,7 @@ class WaveIn:
         fmt = Format(1, 1, RATE, RATE * 2, 2, 16, 0)
         check(self.mm.waveInOpen(c.byref(self.device), -1, c.byref(fmt), received, 0, 0x30000))
         for _ in range(6):
-            buffer = c.create_string_buffer(3200)
+            buffer = c.create_string_buffer(FRAME_BYTES)
             header = Header(c.addressof(buffer), len(buffer))
             check(self.mm.waveInPrepareHeader(self.device, c.byref(header), c.sizeof(header)))
             self.prepared.append((header, buffer))
@@ -87,21 +86,48 @@ class Microphone:
         self.device = None
         self.queue = asyncio.Queue()
         self.size = 0
+        self.endpoint = None
 
-    def put(self, data, final=False):
+    @property
+    def speaking(self):
+        return bool(self.endpoint and self.endpoint.speaking)
+
+    def put(self, data, final=False, cancel=False):
         self.size += len(data)
         if self.size > MAX_AUDIO or self.queue.qsize() >= 64:
             raise ValueError("Microphone stream exceeded limit")
-        self.queue.put_nowait(encode_binary(AUDIO, dict(self.meta, final=final), data))
+        meta = dict(self.meta, final=final)
+        if cancel:
+            meta["cancel"] = True
+        self.queue.put_nowait(encode_binary(AUDIO, meta, data))
+        if final or cancel:
+            self.size = 0
+
+    def open(self):
+        loop = asyncio.get_running_loop()
+        self.size = 0
+        self.device = device = self.source()
+        device.start(lambda: loop.call_soon_threadsafe(self.queue.put_nowait, device))
+
+    def toggle(self, changed):
+        if self.holds:
+            return
+        if self.endpoint:
+            if self.speaking:
+                self.put(b"", cancel=True)
+            self.close()
+        else:
+            self.endpoint = Endpoint(self.put, changed)
+            self.open()
+        changed()
 
     def hold(self, source, pressed):
+        if self.endpoint:
+            return
         if pressed:
             self.holds.add(source)
             if not self.device:
-                loop = asyncio.get_running_loop()
-                self.size = 0
-                self.device = device = self.source()
-                device.start(lambda: loop.call_soon_threadsafe(self.queue.put_nowait, device))
+                self.open()
                 # Trigger server takeover immediately, before the first 100 ms buffer fills.
                 self.put(b"")
         else:
@@ -113,6 +139,7 @@ class Microphone:
 
     def close(self):
         self.holds.clear()
+        self.endpoint = None
         device, self.device = self.device, None
         return device.stop() if device else []
 
@@ -123,4 +150,7 @@ class Microphone:
                 await self.send(item)
             elif item is self.device:
                 for data in item.read():
-                    self.put(data)
+                    if self.endpoint:
+                        self.endpoint.feed(data)
+                    else:
+                        self.put(data)

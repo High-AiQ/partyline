@@ -61,6 +61,10 @@ def parse_command(line, width, height):
     return verb, args
 
 
+def _is_fence(line: str) -> bool:
+    return bool(re.fullmatch(r"```[a-zA-Z0-9_-]*", line))
+
+
 async def command_lines(stream):
     buf = ""
     size = 0
@@ -70,7 +74,9 @@ async def command_lines(stream):
             raise ValueError("planner turn too large")
         *lines, buf = (buf + delta).split("\n")
         for line in lines:
-            if line.strip():
-                yield line.strip()
-    if buf.strip():
-        raise ValueError("unterminated planner command")
+            stripped = line.strip()
+            if stripped and not _is_fence(stripped):
+                yield stripped
+    tail = buf.strip()
+    if tail and not _is_fence(tail):
+        yield tail

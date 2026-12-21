@@ -14,7 +14,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   layout.narrow = false;
   room.leave({ clearRoute: false });
-  room.screenShare = null;
   room.notice = null;
   document.body.replaceChildren();
 });
@@ -71,7 +70,7 @@ describe("composer narrow layout", () => {
 });
 
 describe("composer controls", () => {
-  it("keeps hands-free and walkthrough as icons in the input row, with no controls row", async () => {
+  it("keeps hands-free as an icon in the input row, with no controls row", async () => {
     room.conversation = conversation;
     const component = mount(Composer, { target: document.body });
     try {
@@ -83,9 +82,6 @@ describe("composer controls", () => {
       expect(handsFree?.getAttribute("aria-label")).toMatch(/^Hands-free: off — /);
       expect(handsFree?.getAttribute("aria-pressed")).toBe("false");
       expect(handsFree?.textContent.trim()).toBe("");
-      const showMe = box?.querySelector('button[aria-label="Record a walkthrough"]');
-      expect(showMe?.getAttribute("aria-label")).toBe("Record a walkthrough");
-      expect(showMe?.textContent.trim()).toBe("");
       expect(document.querySelector("#composer")?.lastElementChild?.classList.contains("hint")).toBe(true);
     } finally {
       await unmount(component);
@@ -216,18 +212,10 @@ describe("composer process requirement", () => {
   });
 });
 
-describe("screen and voice controls", () => {
-  it("sends ordinary messages without attaching a walkthrough's private frames", async () => {
+describe("composer text sends", () => {
+  it("sends plain text without uploading files", async () => {
     room.conversation = conversation;
     room.attachments = [liveAttachment];
-    room.screenShare = {
-      share_id: "share",
-      handle: "alice",
-      device_name: "Desk",
-      region: { x: 0, y: 0, width: 100, height: 100 },
-      status: "active",
-      walkthrough: true,
-    };
     draft.openLine(conversation.id);
     draft.text = "hello";
     const say = vi.spyOn(room, "say").mockResolvedValue(true);

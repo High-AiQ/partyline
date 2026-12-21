@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from partyline.adapters.bundled.antigravity import logparse
+from partyline.adapters.delivery_proof import matches_truncated_payload
 
 # Antigravity records at most about 4 KB of submitted input. Past that it keeps
 # a verbatim head, replaces the middle with this marker, re-appends a
@@ -83,6 +84,12 @@ def _timestamp(created_at) -> float | None:
 class WakeSettlement:
     """Mixin for PartylineAdapter: how pasted wakes are proven or retried."""
 
+    def _with_claim(self, text: str) -> str:
+        """Place the activation claim at the head so 4 KB transcript truncation cannot strip it."""
+        if not self.pastes_claim() or self._claim_proven or not text.strip():
+            return text
+        return f"{self._claim_token}\n\n{text}"
+
     def _contains(self, content: str, probe: str) -> bool:
         """Whitespace-normalized containment: the TUI may reflow a long paste,
         so a digest matches the submitted input up to whitespace runs."""
@@ -118,10 +125,11 @@ class WakeSettlement:
             return True
         if not truncated or not digest.strip():
             return False
-        head = " ".join(self._truncated_head(content).split())
-        if len(head) < MIN_TRUNCATED_PREFIX:
-            return False
-        return " ".join(digest.split()).startswith(head)
+        return matches_truncated_payload(
+            content,
+            " ".join(digest.split()),
+            expected_bytes=len(digest.encode("utf-8")),
+        )
 
     async def _settle_user_input_record(self, record: dict, content: str) -> None:
         """Judge one transcript USER_INPUT record, truncation included."""

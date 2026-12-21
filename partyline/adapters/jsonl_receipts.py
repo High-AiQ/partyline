@@ -8,6 +8,7 @@ import os
 import time
 import uuid
 from contextlib import contextmanager
+from partyline.adapters.delivery_proof import paste_payload_matches
 
 
 
@@ -71,6 +72,7 @@ def _user_text(record: dict) -> str | None:
 
 class JsonlPasteReceipts:
     """Track opted-in adapters' paste ids until a current user record proves them."""
+    jsonl_paste_require_payload = False
 
     def _jsonl_receipts_init(self) -> None:
         self._jsonl_receipts: list[dict] = []
@@ -99,8 +101,8 @@ class JsonlPasteReceipts:
         self._jsonl_receipt_event.clear()
         self._jsonl_receipts.append({
             "digest": _normal(text), "ids": ids, "pasted_at": time.time(),
-            "sequence": self._jsonl_receipt_sequence,
-            "marker": marker, "proven": False,
+            "sequence": self._jsonl_receipt_sequence, "marker": marker,
+            "raw_bytes": len(f"{marker}\n\n{text}".encode()), "proven": False,
         })
         return True
 
@@ -121,19 +123,18 @@ class JsonlPasteReceipts:
             raise
 
     async def _observe_jsonl_paste(self, record: dict) -> None:
-        text = _user_text(record)
-        if text is None:
-            return
-        await self.observe_paste_text(text)
+        if (text := _user_text(record)) is not None:
+            await self.observe_paste_text(text, truncated="content" in (record.get("truncated_fields") or ()))
 
-    async def observe_paste_text(self, text: str) -> None:
-        """Settle a paste from structured user text outside JSONL adapters."""
+    async def observe_paste_text(self, text: str, *, truncated: bool = False) -> None:
+        """Settle a paste from structured user text; require payload when opted in."""
         observed = _normal(text)
-        match = next((receipt for receipt in self._jsonl_receipts
-                      if not receipt["proven"] and (
-                          receipt["marker"] in observed
-                          or any(marker in observed for marker in receipt.get("retry_markers", ()))
-                      )), None)
+        strict = getattr(self, "jsonl_paste_require_payload", False)
+        match = next((r for r in self._jsonl_receipts if not r["proven"] and any(
+            paste_payload_matches(observed, m, r["digest"], truncated=truncated, raw_text=text,
+                                  expected_bytes=r.get("raw_bytes")) if strict else (m in observed)
+            for m in (r["marker"], *r.get("retry_markers", ()))
+        )), None)
         if match is not None:
             match["proven"] = True
         confirm = self.att.get("confirm_delivery_ids")

@@ -1,4 +1,4 @@
-"""Paired devices and walkthrough state delivered to each chat socket."""
+"""Paired devices delivered to each chat socket."""
 
 from .op_timing import pushed
 from .helper_release import update_available
@@ -16,26 +16,22 @@ def owner_devices(hub, owner_id):
                                           (item["id"],)).fetchone()
         item["auto_update"] = bool(preference and preference["enabled"])
         item["updating"] = bool(getattr(hub, "updates", None) and hub.updates.paused(item["id"]))
-        item.update(online=online is not None, monitors=online["monitors"] if online else [],
+        item.update(online=online is not None,
                     helper_version=online["helper_version"] if online else None,
                     update_available=bool(online) and update_available(online["helper_version"]))
         devices.append(item)
     return devices
 
 
-def snapshot(hub, owner_id, conv_id, state=None):
-    devices = state if state is not None else owner_devices(hub, owner_id)
-    share = hub.shares.get(conv_id)
-    device = hub.devices.get(share.device_id) if share else None
-    return {"type": "screen_snapshot", "devices": devices,
-            "share": hub._share_view(share, device)["share"] if share and device else None}
+def snapshot(devices):
+    return {"type": "screen_snapshot", "devices": devices}
 
 
-async def send_snapshot(runtime, ws, conv_id):
+async def send_snapshot(runtime, ws):
     hub = getattr(runtime, "screen_hub", None)
     owner_id = getattr(ws, "screen_owner_id", None)
     if hub is not None and owner_id is not None:
-        await pushed("screen", ws.send_json(snapshot(hub, owner_id, conv_id)))
+        await pushed("screen", ws.send_json(snapshot(owner_devices(hub, owner_id))))
         if drive := getattr(hub, "drive", None):
             state = drive.status(owner_id)
             if state.devices or state.active or state.pending:

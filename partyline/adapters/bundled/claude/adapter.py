@@ -8,6 +8,7 @@ import shlex
 import sys
 import weakref
 
+from partyline.adapters.argv_budget import bound_argv_prompt
 from partyline.adapters.base import Adapter as BaseAdapter
 from partyline.adapters.events import watch_files
 from partyline.adapters.bundled.claude.session import ClaudeSession
@@ -68,9 +69,17 @@ class PartylineAdapter(TurnUsage, ClaudeWatch, ClaudeSession, BaseAdapter):
             # it on resume. Keep the user-facing briefing for after startup dialogs.
             if "--append-system-prompt" in cmd:
                 position = cmd.index("--append-system-prompt") + 1
-                cmd[position] += "\n\n" + self.briefing()
+                combined = cmd[position] + "\n\n" + self.briefing()
+                cmd[position] = bound_argv_prompt(
+                    self, combined, prefix="system-prompt", label="system briefing",
+                    include_claim=False,
+                )
             else:
-                cmd += ["--append-system-prompt", self.briefing()]
+                briefing = bound_argv_prompt(
+                    self, self.briefing(), prefix="system-prompt", label="system briefing",
+                    include_claim=False,
+                )
+                cmd += ["--append-system-prompt", briefing]
         return self.mcp_argv(cmd)
 
     @staticmethod

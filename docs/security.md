@@ -40,19 +40,10 @@ codes are single-use and expire after five minutes. Issuance is limited per acco
 claims are limited per client address and globally, with repeated failed codes locked
 for the five-minute window. Limits reset on server restart. A claimed computer receives a
 random device token; Partyline stores only its SHA-256 hash and the owner can revoke
-the device. The helper asks for local consent for walkthroughs unless started with --yes.
-Capture is limited to
-the selected OS-coordinate region and frames are size-capped. The WebSocket transport
-rejects messages above 4 MiB for all sockets; the server keeps only
-candidate frames in memory. Only the final walkthrough message and selected images
-are saved. Cancel discards the take. Disconnecting stops capture while the
-owner can still send or discard the frames already received. Abandoned takes
-expire automatically. Per-take limits are configurable with
-`PARTYLINE_WALKTHROUGH_SECONDS` (default 600), `PARTYLINE_WALKTHROUGH_FRAMES`
-(default 600), `PARTYLINE_WALKTHROUGH_BYTES` (default 134217728 per take),
-and `PARTYLINE_WALKTHROUGH_TOTAL_BYTES` (default 536870912 across takes). The
-duration limit also stops the share. Microphone audio is sent to the selected
-speech recognizer and follows that recognizer's privacy policy.
+the device. Pairing alone does not start capture. Connecting [Desktop Drive](desktop-drive.md)
+streams the full monitor under the pointer at session start and allows input across
+the computer. Disconnect from the helper card or tray, or press Escape twice.
+Voice instructions go to the configured speech recognizer.
 
 Machine credentials are confined to their own line. A designated manager also
 receives explicit capabilities on descendant lines; unrelated lines remain

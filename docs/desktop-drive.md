@@ -19,18 +19,61 @@ activation ends the grant. Pending requests and frames live in memory.
   Call `desktop_release()` when finished. These specialist MCP operations are also
   available through `extras`. Their HTTP equivalents are POSTs to
   `/api/conversations/{conv_id}/desktop/{request|drive|release}`.
-* The person can POST a JSON object containing `text` or a raw WAV body with
-  `Content-Type: audio/wav` to `/api/desktop/utterance`. A click or key interrupts
+* The person can POST a JSON object containing `text` or a raw audio body with
+  its `audio/*` content type to `/api/desktop/utterance`. The browser supplies
+  `?session_id=<grant>` for both forms. A stale grant returns HTTP 409.
+  Disconnecting the request cancels the running directive. A click or key interrupts
   the current directive and transfers control to the person. The person can
   continue with the same frame and pointer history. Double Escape or
   `POST /api/desktop/disconnect` ends the session. The process must request
   fresh approval after the person disconnects.
 
-GET and PUT `/api/settings/desktop-drive` select `planner_model`, `planner_base_url`
-and `stt_model`. Simple directives execute locally. Other directives send the
-current JPEG, instruction, recent actions and human input locations to the selected
-planner. Hosted transcription sends audio to the speech provider. A custom
-compatible endpoint takes an API base URL and receives no server credentials.
+The live bar’s **Hands-free** switch turns off chat Hands-Free in this tab.
+Speech sends automatically after the configured pause. Hiding the bar or tab
+stops the microphone and discards queued takes.
+
+## Planner, decision, and voice models
+
+GET and PUT `/api/settings/desktop-drive` select `planner_model`, `planner_base_url`,
+`decision_model`, and `decision_base_url`. Simple directives execute locally. Other
+directives send the current JPEG, instruction, recent actions, and human input locations
+to the selected planner. Speech transcription reuses Partyline's configured default
+Voice / ASR preset (`Settings → Voice` via `shared_registry(db)`). Custom compatible
+endpoints take an HTTP(S) API base URL and receive no server credentials.
+
+### Planner endpoints
+* **OpenAI (`openai:*`):** streaming Responses API (`POST https://api.openai.com/v1/responses`)
+  with `store: false`, `stream: true`, `max_output_tokens: 1024`, system/user `input_text`,
+  and JPEG `input_image`.
+* **Anthropic (`anthropic:*`):** streaming Messages API (`POST https://api.anthropic.com/v1/messages`).
+* **Gemini (`gemini:*`):** streaming `streamGenerateContent?alt=sse`.
+* **OpenRouter (`openrouter:*`):** streaming `/api/v1/chat/completions`.
+* **OpenAI-compatible (`openai-compatible:*`):** streaming `<planner_base_url>/chat/completions`
+  without server vendor keys.
+
+### Decision model tier (`decision_model`)
+Between executed actions when a fresh screenshot arrives — and before paying for an
+additional planner turn — the drive loop queries the configured fast decision model with
+bounded questions (`step_done` and, when queued actions remain, `replan`). High-confidence
+`step_done` completes the directive immediately without another planner round-trip;
+high-confidence `replan` drops stale queued commands and triggers a fresh planner turn.
+If the decision backend is unavailable, times out (10 s limit), or errors, the loop falls
+back cleanly to the planner without failing the directive.
+
+* **OpenAI Decisions (`openai:gpt-6-luna`):** `POST https://api.openai.com/v1/decisions`
+  using `OPENAI_API_KEY`, `predicate` (`probability`), `choice` (`choices` objects), and
+  `score` (`levels`).
+* **Gemini Decisions (`gemini:gemini-decision-2`, `gemini:gemini-decision-1`):**
+  `POST https://generativelanguage.googleapis.com/v1beta/decisions` using
+  `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `noul` (`noul` probability + `confidence`),
+  `choice` (`criteria` map), and `score` (`criteria` rubric list).
+* **Third-party & local models (`anthropic:*`, `openrouter:*`, `openai-compatible:*` with
+  `decision_base_url`, or custom `openai:*`/`gemini:*`):** concise JSON-object structured
+  decision prompting without leaking server credentials to compatible endpoints.
+* **Local (`local`):** zero-network offline heuristics — compares post-ACK frame
+  divergence and action history to trigger conservative `replan` when the screen shifts
+  significantly before queued pointer actions or repeats a no-op action, falling back to
+  the planner when completion is inconclusive.
 
 ## Helper transport
 
@@ -42,7 +85,9 @@ and socket. See `partyline/desktop_drive_protocol.py` for field names and bounds
 A binary message contains one kind byte, a four-byte unsigned big-endian metadata
 length, that many bytes of UTF-8 JSON, then the payload. Kind 1 carries a JPEG
 with increasing sequence number. Kind 2 carries chunks of one WAV or interleaved
-little-endian signed PCM16 take. Set `final` on the last chunk.
+little-endian signed PCM16 take. Set `final` on the last chunk. To discard a
+partial take, send an empty audio packet with `cancel: true` and `final: false`.
+The helper enables Hands-free only when `drive_start` advertises `audio_cancel: true`.
 
 | Command verb | Fields in the JSON `args` object |
 | --- | --- |

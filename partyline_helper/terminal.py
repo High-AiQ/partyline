@@ -81,25 +81,8 @@ class Terminal:
                 task.cancel()
             await asyncio.gather(incoming, deadline, return_exceptions=True)
 
-    async def consent(self, request, yes=False, timeout=60):
-        self.clear()
-        region = {key: request["region"][key] for key in ("x", "y", "width", "height")}
-        print(f"\nSCREEN SHARE REQUEST\nRequested by: {display_text(request['requested_by'])}\n"
-              f"Line: {display_text(request['line_name'])}\nOS region: {region}", flush=True)
-        if yes:
-            return True
-        if self.dialog:
-            self.attention("A screen share request is waiting for your answer")
-            region_text = ", ".join(f"{key}={value}" for key, value in region.items())
-            return await self.dialog(
-                "Partyline screen share request",
-                f"{display_text(request['requested_by'])} asks to share part of your screen "
-                f"(line: {display_text(request['line_name'])}).\n\nRegion: {region_text}\n\n"
-                "Share this region?", timeout=timeout, sleep=self.sleep)
-        return await self.ask("Share this region? [y/N] ", timeout)
-
     async def ask(self, question, timeout=60, dialog=None):
-        """The guarded y/N prompt; local tools use it directly so --yes never applies.
+        """The guarded y/N prompt.
 
         Without a terminal, `dialog` = (title, message) is asked in the native dialog instead,
         which has the same 1 s guard and timeout.

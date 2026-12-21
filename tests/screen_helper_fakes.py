@@ -2,19 +2,12 @@
 import asyncio
 import json
 from collections import defaultdict
-from unittest.mock import AsyncMock
 
 from PIL import Image
 
 from partyline_helper.client import serve as native_serve
 
-REGION = dict(x=-100, y=0, width=200, height=100)
-MONITOR = dict(id=1, **REGION, scale=1.5, primary=True)
-
-
-def request(**kwargs):
-    return dict(type="start_share", share_id="share", conv_id="conv", line_name="line",
-                requested_by="person", region=REGION.copy(), max_fps=30, **kwargs)
+MONITOR = dict(id=1, x=-100, y=0, width=200, height=100, scale=1.5, primary=True)
 
 
 async def checkpoint():
@@ -57,11 +50,6 @@ class FakeDesktop:
     def __init__(self):
         self.image = Image.new("RGB", (200, 100), "white")
         self.position = (-20, 30)
-        self.grabs = []
-        self.capture_sessions = []
-        self.captured = asyncio.Queue()
-        self.grabbed = asyncio.Event()
-        self.capture_factory = fake_capture_factory(self)
 
     def monitors(self):
         return [MONITOR.copy()]
@@ -70,54 +58,13 @@ class FakeDesktop:
         return self.position
 
 
-class FakeCapture:
-    """A fake Graphics Capture stream whose initial frame is a deterministic event."""
-
-    def __init__(self, desktop, request):
-        self.desktop, self.request = desktop, request
-        self.stop_count = 0
-
-    def start(self, on_frame, on_closed):
-        self.on_frame, self.on_closed = on_frame, on_closed
-        self.desktop.grabs.append(self.request["region"])
-        self.desktop.captured.put_nowait(self.request["region"])
-        self.desktop.grabbed.set()
-        on_frame(self.desktop.image.copy(), (self.request["region"]["x"], self.request["region"]["y"]))
-
-    def stop(self):
-        self.stop_count += 1
-
-
-def fake_capture_factory(desktop):
-    def create(request):
-        source = FakeCapture(desktop, request)
-        desktop.capture_sessions.append(source)
-        return source
-
-    return create
-
-
 class FakeTerminal:
-    def __init__(self, consent=True):
-        self.answer = consent
-        self.prompts = asyncio.Queue()
-        self.consent = AsyncMock(side_effect=self._consent)
-        self.lines = asyncio.Queue()
-        self.waiting = asyncio.Queue()
+    def __init__(self):
         self.control_answer = False
         self.asks = asyncio.Queue()
         self.dialogs = []
         self.box_answer = (False, False)  # what ask_box returns, or a Future of it
         self.boxes = []
-
-    async def _consent(self, request, yes):
-        self.prompts.put_nowait(request)
-        if isinstance(self.answer, asyncio.Future):
-            return await self.answer
-        return self.answer
-
-    def clear(self):
-        pass
 
     async def ask(self, question, dialog=None):
         self.asks.put_nowait(question)
@@ -133,10 +80,6 @@ class FakeTerminal:
         if isinstance(self.box_answer, asyncio.Future):
             return await self.box_answer
         return self.box_answer
-
-    async def read(self, timeout):
-        self.waiting.put_nowait(timeout)
-        return await self.lines.get()
 
 
 class FakeSocket:

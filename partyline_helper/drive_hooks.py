@@ -18,7 +18,7 @@ class Classifier:
         if 27 in self.hotkey:
             raise ValueError("Escape is reserved for emergency stop")
         self.down = set()
-        self.hud_hold = self.talking = False
+        self.talking = False
         self.last_escape = self.last_click = None
         self.double_time, self.tolerance = double_time, tolerance
 
@@ -49,15 +49,9 @@ class Classifier:
     def mouse(self, msg, x, y, now, tag=0, injected=False, hwnd=None, hud=None, talk_at=None):
         if tag == EVENT_TAG or injected:
             return
-        # Pair both edges on this one thread. A non-activating window can miss
-        # button-up outside its bounds, even after calling SetCapture.
-        if msg == 0x202 and self.hud_hold:
-            self.hud_hold = False
-            return {"talk": False, "source": "hud"}
         if hud and hwnd == hud:
             if msg == 0x201 and talk_at and talk_at(x, y):
-                self.hud_hold = True
-                return {"talk": True, "source": "hud"}
+                return {"hands_free": True}
             return
         if msg == 0x200:
             kind = "move"

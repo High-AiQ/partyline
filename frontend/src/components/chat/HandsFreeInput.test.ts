@@ -1,3 +1,7 @@
+import DesktopDriveLiveBar from "./DesktopDriveLiveBar.svelte";
+import { desktopDrive } from "../../state/desktop-drive.svelte.js";
+import { wire } from "../../state/wire.svelte.js";
+import * as listener from "../../lib/voice-listener";
 import { mount, tick, unmount } from "svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import HandsFreeInput from "./HandsFreeInput.svelte";
@@ -257,4 +261,45 @@ describe("hands-free composer", () => {
     expect(handsFree.value.enabled).toBe(false);
     await unmount(s.component);
   });
+});
+
+it("hands the microphone exclusively between chat and desktop in either direction", async () => {
+  const s = await setup();
+  vi.spyOn(listener, "browserListenerSources").mockReturnValue(s.sources);
+  const transcribe = vi.spyOn(voiceApi, "transcribe");
+  wire.ready = true;
+  desktopDrive.active = {
+    owner_label: "Human",
+    device_id: "dev",
+    conv_id: null,
+    attachment_id: null,
+    session_id: "desktop",
+    line_name: null,
+    status: "idle",
+    text: "Connected",
+  };
+  const bar = mount(DesktopDriveLiveBar, { target: document.body });
+  try {
+    button()?.click();
+    await settle();
+    expect(s.vads[0]?.listening).toBe(true);
+    const mic = document.querySelector<HTMLButtonElement>("[data-desktop-mic]");
+    mic?.click();
+    await settle();
+    expect(s.vads[0]?.destroyed).toBe(true);
+    expect(s.vads[1]?.listening).toBe(true);
+    expect(handsFree.value.enabled).toBe(false);
+    void s.vads[0]?.options.onSpeechEnd?.(new Float32Array(16000));
+    expect(transcribe).not.toHaveBeenCalled();
+    button()?.click();
+    await settle();
+    expect(s.vads[1]?.destroyed).toBe(true);
+    expect(mic?.getAttribute("aria-pressed")).toBe("false");
+    expect(s.vads[2]?.listening).toBe(true);
+  } finally {
+    await unmount(bar);
+    await unmount(s.component);
+    desktopDrive.reset();
+    wire.ready = false;
+  }
 });
