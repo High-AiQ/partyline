@@ -256,7 +256,9 @@ class ActiveLoopTests(unittest.IsolatedAsyncioTestCase):
             + json.dumps({"type": "response.completed",
                           "response": {"usage": {"input_tokens": 111, "output_tokens": 22}}}) + '\n\n'
         )
-        ask_then_text_sse = (
+        ask_with_prefix_and_suffix_sse = (
+            'event: response.output_text.delta\n'
+            'data: {"type":"response.output_text.delta","delta":"move 12 34\\n"}\n\n'
             'event: response.output_item.done\n'
             'data: {"type":"response.output_item.done","item":{"id":"a1","type":"function_call",'
             '"name":"ask","arguments":"{\\"text\\":\\"Continue?\\"}"}}\n\n'
@@ -270,7 +272,7 @@ class ActiveLoopTests(unittest.IsolatedAsyncioTestCase):
         def multi(_req):
             nonlocal turn
             turn += 1
-            return httpx.Response(200, text=seven_sse if turn == 1 else ask_then_text_sse)
+            return httpx.Response(200, text=seven_sse if turn == 1 else ask_with_prefix_and_suffix_sse)
 
         with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
             client = httpx.AsyncClient(transport=httpx.MockTransport(multi))

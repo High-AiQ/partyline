@@ -252,17 +252,19 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
                 )]
 
     @patch.dict(os.environ, {"OPENAI_API_KEY": "oa-k"})
-    async def test_native_tool_suppresses_trailing_text_and_reports_usage_on_early_close(self):
+    async def test_native_tool_suppresses_prefix_and_suffix_text_and_reports_usage_early(self):
         def done_ev(inp, out):
             ev = {"type": "response.completed",
                   "response": {"usage": {"input_tokens": inp, "output_tokens": out}}}
             return f"event: response.completed\ndata: {json.dumps(ev)}\n\n"
         mixed_sse = (
+            'event: response.output_text.delta\n'
+            'data: {"type":"response.output_text.delta","delta":"move 10 20\\n"}\n\n'
             'event: response.output_item.done\n'
             'data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call",'
             '"name":"ask","arguments":"{\\"text\\":\\"Proceed?\\"}"}}\n\n'
             'event: response.output_text.delta\n'
-            'data: {"type":"response.output_text.delta","delta":"move 10 20\\n"}\n\n'
+            'data: {"type":"response.output_text.delta","delta":"move 30 40\\n"}\n\n'
             + done_ev(50, 9)
         )
         usages = []
