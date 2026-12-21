@@ -203,22 +203,22 @@ class EveryPushTest(TimingCase):
         async def send(payload):
             self.clock.advance(0.5)
 
-        hub = SimpleNamespace(shares={}, runtime=SimpleNamespace(
-            sockets={'line': {MagicMock(send_json=send)}}))
+        hub = SimpleNamespace(runtime=SimpleNamespace(db=MagicMock(),
+            sockets={'line': {MagicMock(screen_owner_id=1, send_json=send)}}))
         with self.logged() as logs:
-            await ScreenHub._line_event(hub, 'line', {'type': 'screen'})
+            await ScreenHub._device_event(hub, {'id': 'pc', 'owner_id': 1}, True)
         self.assertIn('push screen', logs.output[0])
-        self.assertEqual(op_timing.stats()['push screen']['slow'], 1)
+        self.assertEqual(op_timing.stats()['push screen']['slow'], 2)
 
     async def test_failed_screen_send_is_still_recorded(self):
         async def send(payload):
             self.clock.advance(0.5)
             raise RuntimeError
 
-        hub = SimpleNamespace(shares={}, runtime=SimpleNamespace(
-            sockets={'line': {MagicMock(send_json=send)}}))
+        hub = SimpleNamespace(runtime=SimpleNamespace(db=MagicMock(),
+            sockets={'line': {MagicMock(screen_owner_id=1, send_json=send)}}))
         with self.logged():
-            await ScreenHub._line_event(hub, 'line', {'type': 'screen'})
+            await ScreenHub._device_event(hub, {'id': 'pc', 'owner_id': 1}, True)
         self.assertEqual(op_timing.stats()['push screen']['slow'], 1)
 
     async def test_every_websocket_send_in_the_package_is_timed(self):

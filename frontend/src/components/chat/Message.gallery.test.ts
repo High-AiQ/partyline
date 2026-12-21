@@ -29,23 +29,26 @@ function message(files: FileRef[]): ChatMessage {
     sender_type: "human",
     created_at: 1,
     files,
-    body: 'Walkthrough · 0:31 · 2 frames\n[0:01] "Hello."\nContact sheet first: open it, then fetch only the frames you need\n[0:02] → frame 1\n📷 sheet\n📷 frame\n📷 frame',
+    body: 'Gallery · 0:31 · 2 frames\n[0:01] "Hello."\nContact sheet first: open it, then fetch only the frames you need\n[0:02] → frame 1\n📷 sheet\n📷 frame\n📷 frame',
   };
 }
 
-describe("walkthrough message", () => {
+describe("historical gallery message", () => {
   it("shows only the sheet and opens all images in the viewer", async () => {
     const files = [
-      image("sheet", "Walkthrough contact sheet"),
-      image("one", "Walkthrough frame"),
-      image("two", "Walkthrough frame"),
+      image("sheet", "Gallery contact sheet"),
+      image("one", "Gallery frame"),
+      image("two", "Gallery frame"),
     ];
     const open = vi.spyOn(dialogs, "open").mockImplementation(() => () => undefined);
     const component = mount(Message, { target: document.body, props: { message: message(files) } });
     try {
       expect(document.querySelectorAll(".tile")).toHaveLength(1);
-      expect(document.querySelector(".body")?.textContent).toContain('"Hello."');
-      expect(document.querySelector(".body")?.textContent).not.toContain("→ frame");
+      const body = document.querySelector(".body")?.textContent;
+      expect(body).toContain('"Hello."');
+      expect(body).not.toContain("→ frame");
+      expect(body).not.toContain("Contact sheet first:");
+      expect(body).not.toContain("📷");
       document.querySelector<HTMLButtonElement>(".tile")?.click();
       expect(open.mock.calls[0]?.[1]).toEqual({ images: files, initialIndex: 0 });
     } finally {

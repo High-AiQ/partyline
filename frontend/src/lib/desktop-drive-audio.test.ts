@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { walkthroughWav } from "./walkthrough-audio";
+import { driveWav } from "./desktop-drive-audio";
 
 function buffer(channels: Float32Array[], sampleRate = 16000): AudioBuffer {
   return {
@@ -16,12 +16,12 @@ function recording(): Blob {
   return { arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)) } as Blob;
 }
 
-describe("walkthrough PCM encoding", () => {
+describe("Desktop Drive PCM encoding", () => {
   it("mixes decoded stereo into mono PCM16 WAV with its recording offsets intact", async () => {
     const decode = vi
       .fn()
       .mockResolvedValue(buffer([new Float32Array([0, 1, -1]), new Float32Array([0, 0, 0])]));
-    const blob = await walkthroughWav(recording(), undefined, decode);
+    const blob = await driveWav(recording(), undefined, decode);
     const bytes = await new Promise<ArrayBuffer>((resolve) => {
       const reader = new FileReader();
       reader.onload = () => {
@@ -39,19 +39,19 @@ describe("walkthrough PCM encoding", () => {
 
   it("keeps audio beyond the hands-free composer's sixty second cap", async () => {
     const samples = new Float32Array(16000 * 61);
-    const blob = await walkthroughWav(recording(), undefined, () => Promise.resolve(buffer([samples])));
+    const blob = await driveWav(recording(), undefined, () => Promise.resolve(buffer([samples])));
     expect(blob.size).toBe(44 + samples.length * 2);
   });
 
-  it("caps recorder timer overshoot at ten minutes", async () => {
-    const samples = new Float32Array(16000 * 601);
-    const blob = await walkthroughWav(recording(), undefined, () => Promise.resolve(buffer([samples])));
-    expect(blob.size).toBe(44 + 16000 * 600 * 2);
+  it("caps recorder timer overshoot at five minutes", async () => {
+    const samples = new Float32Array(16000 * 301);
+    const blob = await driveWav(recording(), undefined, () => Promise.resolve(buffer([samples])));
+    expect(blob.size).toBe(44 + 16000 * 300 * 2);
   });
 
   it("rejects empty and incorrectly decoded recordings", async () => {
     for (const decoded of [buffer([]), buffer([new Float32Array(2)], 48000)]) {
-      await expect(walkthroughWav(recording(), undefined, () => Promise.resolve(decoded))).rejects.toThrow();
+      await expect(driveWav(recording(), undefined, () => Promise.resolve(decoded))).rejects.toThrow();
     }
   });
 
@@ -61,9 +61,9 @@ describe("walkthrough PCM encoding", () => {
       abort.abort();
       return Promise.resolve(buffer([new Float32Array(2)]));
     };
-    await expect(walkthroughWav(recording(), abort.signal, decode)).rejects.toThrow();
+    await expect(driveWav(recording(), abort.signal, decode)).rejects.toThrow();
     const unused = vi.fn();
-    await expect(walkthroughWav(recording(), abort.signal, unused)).rejects.toThrow();
+    await expect(driveWav(recording(), abort.signal, unused)).rejects.toThrow();
     expect(unused).not.toHaveBeenCalled();
   });
 });

@@ -4,7 +4,6 @@ import ComposerMoreMenu from "./ComposerMoreMenu.svelte";
 import { handsFree } from "../../state/hands-free.svelte.js";
 import { room } from "../../state/room.svelte.js";
 import { voicePresets } from "../../state/voice-presets.svelte.js";
-import { walkthrough } from "../../state/walkthrough.svelte.js";
 import type { Attachment } from "../../lib/contracts";
 
 function required<T>(value: T | null | undefined): T {
@@ -41,7 +40,6 @@ afterEach(() => {
   handsFree.update({ enabled: false });
   room.conversation = null;
   room.attachments = [];
-  walkthrough.active = false;
   document.body.replaceChildren();
 });
 
@@ -172,13 +170,5 @@ it("moves with the arrow keys, closes on Escape, an outside tap or Tab, and retu
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
   await tick();
   expect(document.querySelector('[role="menu"]')).toBeNull();
-  await unmount(component);
-});
-
-it("offers only attach while a walkthrough is recording", async () => {
-  walkthrough.active = true;
-  const { component, trigger } = mountMenu();
-  await open(trigger);
-  expect(items().map((element) => element.textContent.trim())).toEqual(["Attach files…"]);
   await unmount(component);
 });

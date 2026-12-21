@@ -10,11 +10,11 @@
   import { enhanceMarkdown } from "../../lib/message-enhancers";
   import {
     downloadFile,
-    isWalkthrough,
+    hasContactSheet,
     partylineMediaId,
     viewableFileType,
     visibleMessageBody,
-    visibleWalkthroughBody,
+    visibleGalleryBody,
   } from "../../lib/files";
   import { listFiles } from "../../lib/file-api";
   import ImageGrid from "./ImageGrid.svelte";
@@ -41,10 +41,10 @@
   let { message }: Props = $props();
 
   const isSystem = $derived(message.sender_type === "system");
-  const walkthrough = $derived(isWalkthrough(message));
+  const contactSheet = $derived(hasContactSheet(message));
   const body = $derived(
     renderMessage(
-      walkthrough ? visibleWalkthroughBody(message) : visibleMessageBody(message),
+      contactSheet ? visibleGalleryBody(message) : visibleMessageBody(message),
       message.sender_type === "agent" ? true : message.sender_type === "human" ? "human" : false,
     ),
   );
@@ -172,7 +172,7 @@
     />
   {/if}
   {#if images.length}
-    <ImageGrid images={walkthrough ? images.slice(0, 1) : images} viewerImages={images} />
+    <ImageGrid {images} {contactSheet} />
   {/if}
   {#if otherFiles.length}
     <FileAttachments files={otherFiles} />

@@ -10,17 +10,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from PIL import Image
 from websockets.asyncio.server import serve as websocket_server
 from websockets.http11 import Response
 from websockets.datastructures import Headers
 
-from partyline_helper import cli, config, desktop, images, terminal
-from partyline_helper.bounds import bounded
+from partyline_helper import cli, config, desktop, terminal
 from partyline_helper.client import Session
 from tests.screen_helper_fakes import (
-    FakeDesktop, FakeSocket, FakeTerminal, ManualTime, MONITOR, REGION, checkpoint, request, serve,
-    fake_capture_factory,
+    FakeDesktop, FakeSocket, FakeTerminal, ManualTime, MONITOR, checkpoint, serve,
 )
 
 
@@ -57,29 +54,6 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(config.config_path(), Path("/custom/partyline/helper.json"))
 
 
-class ImageTests(unittest.TestCase):
-    def test_gate_and_encoding(self):
-        data, width, height, mime = images.encode(Image.new("RGB", (2000, 1000)), 1280)
-        self.assertEqual((width, height, mime), (1280, 640, "image/webp"))
-        self.assertLessEqual(len(data), images.MAX_BYTES)
-
-    def test_fallback_and_size_cap(self):
-        original = Image.Image.save
-
-        def saving(image, output, fmt, **kwargs):
-            if fmt == "WEBP":
-                raise OSError("no WebP")
-            return original(image, output, fmt, **kwargs)
-
-        with patch.object(Image.Image, "save", saving), patch.object(images, "MAX_BYTES", 700):
-            data, width, height, mime = images.encode(Image.effect_noise((512, 512), 100), 512)
-        self.assertLessEqual(len(data), 700)
-        self.assertLess(width, 512)
-        self.assertEqual(mime, "image/jpeg")
-        with patch.object(images, "MAX_BYTES", 1), self.assertRaises(ValueError):
-            images.encode(Image.new("RGB", (1, 1)), 10)
-
-
 class SessionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.desktop = FakeDesktop()
@@ -87,126 +61,13 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.socket = FakeSocket()
         self.clock = ManualTime()
         self.session = Session(self.socket, self.desktop, self.terminal, "desktop",
-                               clock=self.clock, sleep=self.clock.sleep,
-                               capture_factory=fake_capture_factory(self.desktop))
+                               clock=self.clock, sleep=self.clock.sleep)
 
     async def test_update_information_in_ping_reaches_status(self):
         update = {"available": True, "version": "1.1.0", "url": "https://example.com/setup"}
         await self.session.dispatch({"type": "ping", "helper_update": update})
         self.assertEqual(self.session.status.update, ("1.1.0", update["url"]))
         self.assertEqual(self.socket.sent[-1]["type"], "pong")
-
-    async def asyncTearDown(self):
-        await self.session.stop(notify=False)
-
-    async def accepted(self):
-        await self.session.dispatch(request())
-        await self.socket.next("frame")
-        await self.terminal.waiting.get()
-        async with self.session.frame_lock:
-            pass  # initial frame completion, independent of the stop-input reader
-
-    async def test_capture_waits_for_consent_and_remote_stop(self):
-        pending = asyncio.get_running_loop().create_future()
-        self.terminal.answer = pending
-        await self.session.dispatch(request())
-        await self.terminal.prompts.get()
-        self.assertFalse(self.desktop.grabs)
-        pending.set_result(True)
-        await self.desktop.grabbed.wait()
-        await self.socket.next("frame")
-        await self.terminal.waiting.get()
-        self.assertEqual(self.socket.sent[0]["type"], "share_accepted")
-        frame = self.socket.sent[1]
-        self.assertEqual(frame["pointer"], dict(x=-20, y=30, visible=True))
-        self.assertEqual(frame["region"], REGION)
-        await self.session.dispatch(dict(type="stop_share", share_id="share"))
-        count = len(self.desktop.grabs)
-        self.clock.advance(10)
-        self.terminal.lines.put_nowait(None)
-        await checkpoint()
-        self.assertEqual(len(self.desktop.grabs), count)
-        self.assertEqual(self.socket.sent[-1]["type"], "share_stopped")
-
-    async def test_hidden_cursor_hint_is_sent_without_pixel_or_position_changes(self):
-        await self.accepted()
-        await self.session.stop(notify=False)
-        self.session.share = request()
-        self.session.accepted = True
-        self.session.validate(self.session.share)
-        self.socket.sent.clear()
-        with patch("partyline_helper.desktop.cursor_hidden", return_value=True):
-            await self.session.frame_from_capture(self.session.share, Image.new("RGB", (200, 100)))
-        self.assertTrue(self.socket.sent[0]["pointer"]["captured"])
-        self.assertEqual(self.socket.sent[0]["pointer"]["x"], -20)
-
-    async def test_decline_and_pending_cancel(self):
-        self.terminal.answer = False
-        await self.session.start(request())
-        self.assertEqual(self.socket.sent[-1]["type"], "share_declined")
-        self.assertFalse(self.desktop.grabs)
-        await self.terminal.prompts.get()
-        self.terminal.answer = asyncio.get_running_loop().create_future()
-        await self.session.dispatch(request())
-        await self.terminal.prompts.get()
-        await self.session.dispatch(dict(type="stop_share", share_id="share"))
-        self.assertFalse(self.desktop.grabs)
-
-    async def test_change_pointer(self):
-        await self.accepted()
-        await self.session.stop(notify=False)
-        self.session.share = request()
-        self.session.accepted = True
-        self.session.validate(self.session.share)
-        self.socket.sent.clear()
-        await self.session.frame_from_capture(self.session.share, Image.new("RGB", (200, 100)))
-        self.assertEqual(self.socket.sent[0]["type"], "frame")
-        self.desktop.position = (300, 10)
-        self.clock.advance(.04)
-        await self.session.frame_from_capture(self.session.share, Image.new("RGB", (200, 100)))
-        self.assertFalse(self.socket.sent[2]["pointer"]["visible"])
-        self.socket.sent.clear()
-        await self.session.frame_from_capture(self.session.share, Image.new("RGB", (200, 100), "black"))
-        self.assertEqual(self.socket.sent[0]["type"], "frame")
-        self.socket.sent.clear()
-        await self.session.dispatch(dict(type="ping"))
-        self.assertEqual(self.socket.sent[-1]["type"], "pong")
-
-    async def test_local_stop_and_replace(self):
-        await self.accepted()
-        await self.terminal.lines.put("s")
-        await self.socket.next("share_stopped")
-        self.assertIsNone(self.session.share)
-        self.assertEqual(self.socket.sent[-1]["reason"], "local")
-        await self.accepted()
-        await self.session.dispatch(request())
-        stopped = await self.socket.next("share_stopped")
-        self.assertEqual(stopped["reason"], "replaced")
-        await self.socket.next("frame")
-        await self.terminal.waiting.get()
-
-    async def test_invalid_requests_capture_error(self):
-        for field, value in (("width", 0), ("width", 32769), ("x", -101), ("y", 1.5)):
-            req = request()
-            req["region"][field] = value
-            await self.session.start(req)
-            self.assertEqual(self.socket.sent[-1]["type"], "share_declined")
-        req = request()
-        req["region"].update(width=20000, height=20000)
-        await self.session.start(req)
-        self.assertEqual(self.socket.sent[-1]["type"], "share_declined")
-        with self.assertRaises(ValueError):
-            bounded(float("nan"), 1, 0, 30)
-        def failed_capture(_request):
-            raise RuntimeError("permission")
-
-        self.session.capture_factory = failed_capture
-        try:
-            await self.session.start(request())
-        finally:
-            self.session.capture_factory = fake_capture_factory(self.desktop)
-        self.assertEqual(self.socket.sent[-1]["type"], "share_stopped")
-        await self.session.frame_from_capture(self.session.share, Image.new("RGB", (200, 100)))
 
     async def test_heartbeat(self):
         heartbeat = asyncio.create_task(self.session.heartbeat())
@@ -221,7 +82,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class TerminalTests(unittest.IsolatedAsyncioTestCase):
-    async def test_accept_decline_timeout_yes(self):
+    async def test_accept_decline_timeout(self):
         clock = ManualTime()
         term = terminal.Terminal(clock=clock, sleep=clock.sleep, read_stdin=False)
         with patch("sys.stdin", io.StringIO("y\ns\n")):
@@ -232,16 +93,13 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
         await clock.sleep_calls.get()
         clock.advance(.1)
         self.assertIsNone(await reading)
-        term.lines.put("stale")
-        self.assertTrue(await term.consent(request(), yes=True))
-        self.assertTrue(term.lines.empty())
         for answer in ("y", "n"):
             with patch.object(term, "read", new=AsyncMock(return_value=answer)):
-                consenting = asyncio.create_task(term.consent(request()))
+                consenting = asyncio.create_task(term.ask("Allow?"))
                 self.assertEqual(await clock.sleep_calls.get(), 1)
                 clock.advance(1)
                 self.assertEqual(await consenting, answer == "y")
-        consenting = asyncio.create_task(term.consent(request(), timeout=60))
+        consenting = asyncio.create_task(term.ask("Allow?", timeout=60))
         await clock.sleep_calls.get()
         clock.advance(60)
         self.assertFalse(await consenting)
@@ -251,35 +109,11 @@ class TerminalTests(unittest.IsolatedAsyncioTestCase):
 
 
 class IntegrationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_pair_hello_consent_frames_stop(self):
+    async def test_pair_hello(self):
         fake_desktop = FakeDesktop()
         term = FakeTerminal()
-        clock, prompt_clock = ManualTime(), ManualTime()
-        local = terminal.Terminal(clock=prompt_clock, sleep=prompt_clock.sleep, read_stdin=False)
-
-        async def consent(req, yes):
-            consenting = asyncio.create_task(local.consent(req, yes))
-            await prompt_clock.sleep_calls.get()
-            prompt_clock.advance(1)
-            await prompt_clock.sleep_calls.get()
-            local.lines.put("y")
-            prompt_clock.advance(.05)
-            return await consenting
-        term.consent = AsyncMock(side_effect=consent)
+        clock = ManualTime()
         completed = asyncio.Event()
-        seen = []
-
-        async def receive(ws, kind):
-            while True:
-                raw = await ws.recv()
-                if isinstance(raw, bytes):
-                    continue
-                data = json.loads(raw)
-                seen.append(data)
-                if data["type"] == kind:
-                    if kind == "frame":
-                        self.assertIsInstance(await ws.recv(), bytes)
-                    return data
 
         async def claim(reader, writer):
             head = await reader.readuntil(b"\r\n\r\n")
@@ -314,18 +148,12 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
         async def handler(ws):
             try:
                 self.assertEqual(ws.request.headers["Authorization"], "Bearer secret")
-                hello = await receive(ws, "hello")
+                hello = json.loads(await ws.recv())
                 self.assertEqual(hello["monitors"], [MONITOR])
                 self.assertEqual(hello["protocol"], 1)
                 self.assertEqual(hello["tools"], 1)
-                await ws.send(json.dumps(request()))
-                await receive(ws, "share_accepted")
-                frame = await receive(ws, "frame")
-                self.assertEqual(frame["pointer"]["x"], -20)
-                await term.waiting.get()
-                clock.advance(1)
-                await ws.send(json.dumps(dict(type="stop_share", share_id="share")))
-                await receive(ws, "share_stopped")
+                await ws.send(json.dumps({"type": "ping"}))
+                self.assertEqual(json.loads(await ws.recv())["type"], "pong")
                 await ws.close(code=4001, reason="revoked")
             except Exception as exc:
                 handler_errors.append(exc)
@@ -347,12 +175,11 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             await completed.wait()
             if handler_errors:
                 raise handler_errors[0]
-            self.assertTrue(term.consent.called)
 
     async def test_handler_assertions_surface_without_waiting_for_a_reconnect(self):
         with patch("partyline_helper.client.TOOLS_VERSION", 0), \
                 self.assertRaisesRegex(AssertionError, "0 != 1"):
-            await self.test_pair_hello_consent_frames_stop()
+            await self.test_pair_hello()
 
     async def test_reconnect_and_revoke(self):
         calls = []
@@ -496,8 +323,8 @@ class ExtraHelperTests(unittest.IsolatedAsyncioTestCase):
                 patch("partyline_helper.links.claim_run", return_value=True), \
                 patch("partyline_helper.client.serve", new=AsyncMock()) as serving:
             # CLI owns its own loop, so invoke it outside this test's event loop.
-            await asyncio.to_thread(cli.main, ["run", "--yes"])
-            self.assertTrue(serving.call_args.args[-1])
+            await asyncio.to_thread(cli.main, ["run"])
+            serving.assert_awaited_once()
         with patch.object(desktop, "Desktop", side_effect=KeyboardInterrupt), \
                 patch("partyline_helper.links.claim_run", return_value=True):
             cli.main(["run"])
@@ -524,7 +351,7 @@ class ExtraHelperTests(unittest.IsolatedAsyncioTestCase):
             await ws.send(json.dumps(dict(type="unknown", monitor_id=1, request_id="odd")))
             self.assertEqual(json.loads(await ws.recv()),
                              dict(type="error", request_id="odd",
-                                  message="Invalid request or capture failed; see local terminal"))
+                                  message="Invalid request; see local terminal"))
             await ws.close(code=1008)
         async with websocket_server(handler, "127.0.0.1", 0, ping_interval=None) as server:
             port = server.sockets[0].getsockname()[1]
@@ -562,74 +389,22 @@ class ExtraHelperTests(unittest.IsolatedAsyncioTestCase):
                                                       scale=1.5, primary=True))
 
 
-class CancellationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_ctrl_c_cancellation_sends_stopped(self):
-        class Socket(FakeSocket):
-            def __aiter__(self):
-                return self
-
-            async def __anext__(self):
-                await asyncio.Future()
-        socket = Socket()
-        clock, term = ManualTime(), FakeTerminal()
-        session = Session(socket, FakeDesktop(), term, "desktop", clock=clock, sleep=clock.sleep)
-        running = asyncio.create_task(session.run())
-        await socket.sent_event.wait()
-        self.assertEqual(socket.sent[0]["type"], "hello")
-        await session.dispatch(request())
-        await socket.next("frame")
-        await term.waiting.get()
-        running.cancel()
-        with self.assertRaises(asyncio.CancelledError):
-            await running
-        self.assertEqual(socket.sent[-1]["type"], "share_stopped")
-        self.assertEqual(socket.sent[-1]["reason"], "disconnected")
-        self.assertIsNone(session.share)
-
-
-class DisconnectTests(unittest.IsolatedAsyncioTestCase):
-    async def test_disconnect_ends_active_capture(self):
-        fake = FakeDesktop()
-        clock, term = ManualTime(), FakeTerminal()
-        accepted = asyncio.Event()
-        async def handler(ws):
-            await ws.recv()
-            await ws.send(json.dumps(request()))
-            self.assertEqual(json.loads(await ws.recv())["type"], "share_accepted")
-            self.assertEqual(json.loads(await ws.recv())["type"], "frame")
-            await ws.recv()
-            accepted.set()
-            await ws.close(code=1008)
-        async with websocket_server(handler, "127.0.0.1", 0, ping_interval=None) as server:
-            port = server.sockets[0].getsockname()[1]
-            with self.assertWarns(UserWarning):
-                await serve(dict(server=f"http://127.0.0.1:{port}", token="secret"), fake, term, clock=clock)
-            self.assertTrue(accepted.is_set())
-            count = len(fake.grabs)
-            clock.advance(60)
-            term.lines.put_nowait(None)
-            await checkpoint()
-            self.assertEqual(len(fake.grabs), count)
-
-
-class AtomicFrameTests(unittest.IsolatedAsyncioTestCase):
-    async def test_stop_preserves_metadata_binary_pair(self):
+    async def test_cancellation_preserves_tool_result_binary_pair(self):
         paused, resume = asyncio.Event(), asyncio.Event()
         class Socket(FakeSocket):
             async def send(self, value):
                 await super().send(value)
-                if isinstance(value, str) and json.loads(value)["type"] == "frame":
+                if isinstance(value, str) and json.loads(value)["type"] == "tool_result":
                     paused.set()
                     await resume.wait()
         socket = Socket()
         clock, term = ManualTime(), FakeTerminal()
         session = Session(socket, FakeDesktop(), term, "desktop", clock=clock, sleep=clock.sleep)
-        await session.dispatch(request())
+        sending = asyncio.create_task(session.send("tool_result", binary=[b"image"]))
         await paused.wait()
-        stopping = asyncio.create_task(session.stop())
+        sending.cancel()
         await checkpoint()
         resume.set()
-        await stopping
-        self.assertEqual(socket.sent[1]["type"], "frame")
-        self.assertIsInstance(socket.sent[2], bytes)
-        self.assertEqual(socket.sent[3]["type"], "share_stopped")
+        with self.assertRaises(asyncio.CancelledError):
+            await sending
+        self.assertEqual(socket.sent, [{"type": "tool_result"}, b"image"])

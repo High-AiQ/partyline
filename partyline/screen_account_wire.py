@@ -19,7 +19,7 @@ async def serve_account_wire(runtime, ws, handle, build, version, instance):
             if isinstance(message, dict) and message.get("type") == "hello":
                 await pushed("screen", ws.send_json(await hello_payload(
                     runtime, ACCOUNT_WIRE, handle, build, version, instance)))
-                await send_snapshot(runtime, ws, ACCOUNT_WIRE)
+                await send_snapshot(runtime, ws)
     except WebSocketDisconnect:
         pass
     finally:

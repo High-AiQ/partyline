@@ -52,8 +52,7 @@ def start_helper(paired, ensure, tell=None):
 
 
 CHECKED = ("partyline_helper.client", "partyline_helper.desktop", "partyline_helper.inputs",
-           "partyline_helper.border", "partyline_helper.tray", "partyline_helper.dialog_proc",
-           "partyline_helper.capture_loop", "partyline_helper.windows_capture",
+           "partyline_helper.tray", "partyline_helper.dialog_proc",
            "websockets.asyncio.client", "pynput.keyboard", "pynput.mouse", "pystray", "PIL.ImageDraw")
 WINDOWS_CHECKED = ("windows_capture", "PIL.ImageWin", "partyline_helper.drive_session",
                    "partyline_helper.drive_protocol", "partyline_helper.drive_hooks",

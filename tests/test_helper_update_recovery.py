@@ -43,7 +43,7 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(updater.installing)
                 updater.ack.set_result(True)
         self.session.send.side_effect = send
-        with patch.object(self.session, "stop", AsyncMock()) as stop:
+        with patch.object(self.session.tools, "end", AsyncMock()) as stop:
             await updater.attempt({"version": "1.7.0", "available": True})
         stop.assert_awaited_once()
         self.session.status.quit.assert_called_once()
@@ -101,12 +101,6 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         updater.finished()
         self.assertFalse(result.exists())
 
-    async def test_new_requests_are_paused_locally_before_any_worker_can_start(self):
-        self.session.updates.installing = True
-        await self.session.dispatch({"type": "start_share", "share_id": "a"})
-        self.session.send.assert_awaited_with("share_declined", share_id="a", reason="helper updating")
-        self.assertIsNone(self.session.worker)
-
     async def test_launch_failure_removes_recovery_and_installer_and_clears_update_state(self):
         updater = self.session.updates
         updater.enabled = True
@@ -160,14 +154,14 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
         updater.enabled = True
         updater.fetch = Mock(return_value=self.root / "setup.exe")
         entered = asyncio.Event()
-        async def quiet(session):
+        async def quiet(reason):
             entered.set()
             await asyncio.Event().wait()
         async def send(kind, **fields):
             if kind == "helper_updating":
                 updater.ack.set_result(True)
         self.session.send.side_effect = send
-        with patch.object(self.session, "stop", quiet):
+        with patch.object(self.session.tools, "end", quiet):
             task = asyncio.create_task(updater.attempt({"version": "1.7.0"}))
             await entered.wait()
             self.assertFalse(recovery.path().exists())

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 from partyline_helper import prompts, dialog_proc
 from partyline_helper.terminal import Terminal
-from tests.screen_helper_fakes import ManualTime, checkpoint, request
+from tests.screen_helper_fakes import ManualTime, checkpoint
 
 
 class FakeHandle:
@@ -98,33 +98,26 @@ class DialogTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(prompts, "default_backend", return_value=None):
             self.assertFalse(await prompts.confirm("T", "M"))
 
-    async def test_terminal_without_a_tty_uses_the_dialog_with_sanitised_text(self):
+    async def test_terminal_without_a_tty_uses_the_dialog(self):
         seen = []
 
         async def dialog(title, text, timeout, sleep):
             seen.append((title, text, timeout))
             return True
         term = Terminal(clock=self.clock, sleep=self.clock.sleep, read_stdin=True, dialog=dialog)
-        req = request()
-        req.update(requested_by="\x1b[2JPerson", line_name="L")
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertTrue(await term.consent(req, timeout=60))
-            self.assertTrue(await term.consent(req, yes=True))
-        self.assertEqual(seen[0][2], 60)
-        self.assertIn("Person asks to share part of your screen", seen[0][1])
-        self.assertNotIn("\x1b", seen[0][1])
-        self.assertEqual(len(seen), 1)
+        self.assertTrue(await term.ask("Allow?", dialog=("Title", "Request")))
+        self.assertEqual(seen, [("Title", "Request", 60)])
 
     async def test_terminal_dialog_decline_and_timeout_both_decline(self):
         async def declining(title, text, timeout, sleep):
             return False
         term = Terminal(clock=self.clock, sleep=self.clock.sleep, read_stdin=False, dialog=declining)
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertFalse(await term.consent(request()))
+            self.assertFalse(await term.ask("Allow?", dialog=("Title", "Request")))
         silent = Terminal(clock=self.clock, sleep=self.clock.sleep, read_stdin=False,
                           dialog=lambda *a, **k: prompts.confirm(
                               *a[:2], timeout=k["timeout"], backend=self.backend(), sleep=k["sleep"]))
-        pending = asyncio.create_task(silent.consent(request(), timeout=60))
+        pending = asyncio.create_task(silent.ask("Allow?", dialog=("Title", "Request")))
         await self.clock.sleep_calls.get()
         self.clock.advance(1)
         await self.clock.sleep_calls.get()

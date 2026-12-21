@@ -8,7 +8,7 @@
   import { tooltip } from "../../lib/tooltip";
   import { VoiceRecorder, browserSources } from "../../lib/voice-recorder";
   import type { RecorderPhase } from "../../lib/voice-recorder";
-  import { walkthroughWav } from "../../lib/walkthrough-audio";
+  import { driveWav } from "../../lib/desktop-drive-audio";
 
   let text = $state("");
   let micPhase = $state<RecorderPhase>("idle");
@@ -96,7 +96,7 @@
     const controller = new AbortController();
     takeAbort = controller;
     try {
-      const wav = blob.type === "audio/wav" ? blob : await walkthroughWav(blob, controller.signal);
+      const wav = blob.type === "audio/wav" ? blob : await driveWav(blob, controller.signal);
       if (
         controller.signal.aborted ||
         expectedTake !== takeGeneration ||

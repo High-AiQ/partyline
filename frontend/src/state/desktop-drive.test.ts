@@ -13,7 +13,6 @@ function dummyRoomSink(): RoomWireSink {
     conversation: null,
     conversations: [],
     reattachOffer: null,
-    screenShare: null,
     attachments: [],
     attention: { add: vi.fn(), delete: vi.fn() },
     archiveOpen: false,

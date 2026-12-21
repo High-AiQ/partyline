@@ -119,22 +119,6 @@ Credentials live at `$XDG_CONFIG_HOME/partyline/helper.json` (default
 `partyline-helper unpair` deletes the local credential. Also revoke the device in
 Partyline to invalidate existing copies; revocation disconnects the running helper.
 
-
-## Walkthroughs
-
-On a computer with a connected Windows helper, choose **Record a walkthrough**
-in the composer. Select a computer and monitor. You can adjust the recording area in pixels before approving the request locally.
-The helper uses Windows Graphics Capture for the window at the centre of the
-selected rectangle. Keep the intended content there. The browser records your
-voice and sends selected frames and narration together when you stop.
-Cancel or press Escape to discard the recording. See [privacy limits](security.md#screen-helper-pairing).
-
-The helper shows a local dialog when running in the background. In a terminal,
-answer the consent prompt after the one-second input guard. Silence declines
-after one minute. The optional run flag --yes accepts all walkthrough requests
-automatically. Local tools still require separate consent. Stop capture from the
-tray or type s and press Enter in the terminal.
-
 ## Helper versions and updates
 
 The helper reports its version and automatic update preference on connection.
@@ -162,8 +146,8 @@ push reaches computers connected before the installer finished building. CI can
 make the same call when `PARTYLINE_RELEASE_API` and `PARTYLINE_RELEASE_TOKEN` are
 configured as a repository variable and secret; keep the credential out of logs.
 
-The helper waits for the server to acknowledge the update before stopping
-walkthrough capture and local tool sessions. Pairing credentials stay in place.
+The helper waits for the server to acknowledge the update before disconnecting
+Desktop Drive and ending local tool sessions. Pairing credentials stay in place.
 Each version has its own folder, keeping the previous executable available
 for rollback. The supervisor waits for both installation and reconnection.
 On failure it restores the previous registration and starts the old helper.

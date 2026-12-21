@@ -1,12 +1,11 @@
-"""What the helper is doing, for the tray icon: offline, paired (idle), recording or running tools.
+"""What the helper is doing, for the tray icon: offline, paired (idle) or running tools.
 
-Setters may run on any thread; listeners are called on the setter's thread. `stop_share` and `quit` are
+Setters may run on any thread; listeners are called on the setter's thread. `stop_tools` and `quit` are
 thread-safe callbacks the running session and runner register so the tray can act on them.
 """
 import contextlib
 
 LABELS = {"offline": "Not connected to Partyline", "paired": "Paired with Partyline",
-          "sharing": "Sharing part of your screen",
           "tools": "An agent is running a local tool session"}
 
 
@@ -20,7 +19,7 @@ class Status:
         self.notified_updates = set()
         self.when_ready = None  # run once, when the helper first reaches the server
         self.listeners, self.attention_listeners = [], []
-        self.stop_share = self.quit = self.stop_tools = None
+        self.quit = self.stop_tools = None
         self.drive_active, self.drive_toggle = False, None
         self.tools_active = False
         self.checks_active, self.stop_checks = False, None
@@ -43,7 +42,7 @@ class Status:
     def changed(self):
         """Tell the tray to redraw (also when only a menu item's availability changed)."""
         for listener in list(self.listeners):
-            with contextlib.suppress(Exception):  # a broken tray must never end a share
+            with contextlib.suppress(Exception):  # a broken tray must never interrupt the session
                 listener(self.state)
 
     def attention(self, text):
@@ -60,10 +59,6 @@ class Status:
         if self.update and version not in self.notified_updates:
             self.notified_updates.add(version)
             self.attention(f"Partyline Helper update available ({version})")
-
-    def request_stop_share(self):
-        if self.stop_share:
-            self.stop_share()
 
     def request_stop_tools(self):
         if self.stop_tools:

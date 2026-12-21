@@ -1,9 +1,8 @@
 """`partyline-helper stop`: ask the running helper to exit, and end it if it does not listen.
 
 The helper watches native filesystem notifications for a stop file and shuts down normally
-(the share is ended, the border removed, the tray icon taken away). An older helper may not watch;
-after a short wait
-the stop falls back to terminating the pid it recorded under the run lock.
+when requested. If an older helper ignores the request, stop falls back to terminating
+the pid it recorded under the run lock after a short wait.
 """
 import os
 import signal

@@ -4,9 +4,11 @@ import sys
 import threading
 from ctypes import wintypes as w
 
-from .border_native import WDA_EXCLUDEFROMCAPTURE, WINDOWS_CAPTURE_BUILD
 from .drive_hud import HEIGHT, WIDTH, Card, render
 from .drive_input import EVENT_TAG
+
+WINDOWS_CAPTURE_BUILD = 19041  # Windows 10 2004
+WDA_EXCLUDEFROMCAPTURE = 0x11
 
 
 def exclude(user, hwnd, build):

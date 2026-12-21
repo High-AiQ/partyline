@@ -131,7 +131,7 @@ contact, an off-centre support, a leaning plank, an open shell nested in a box).
   scope (`tools_granted.checker`) and gates `render_check` (below). Adding it to a live session needs a later
   dialog that asks for only that.
 - Grants live in memory only. A server restart, a helper restart, a lost connection or the add-on's restart
-  ends them. The session is independent of walkthroughs.
+  ends them.
 - The grant is bound to the requesting agent and one session.
 - Ends without the server: tray "End agent session" and Quit, **Ctrl+Alt+Esc** (the control kill switch), the
   add-on's End button, and the add-on lease (the helper renews every 5 s; 15 s of silence ends the session, so

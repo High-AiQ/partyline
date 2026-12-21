@@ -23,7 +23,7 @@ class SessionTransport:
             if binary is None:
                 await write()
                 return
-            # Cancellation must not insert share_stopped between metadata and bytes.
+            # Cancellation must not insert another message between metadata and bytes.
             writing = asyncio.create_task(write())
             try:
                 await asyncio.shield(writing)

@@ -27,10 +27,10 @@ class TaskReadsRootMediaTest(TaskFixture):
         self.media_client = TestClient(app)
         self.addCleanup(self.media_client.close)
 
-    def store_on(self, line, text='frame'):
+    def store_on(self, line, text='image'):
         message = self.db.add_message(line, 'greg', 'human', text)
-        prepared = prepared_files([(png(), 'screen-frame', 'image/png')])
-        return self.store.store(line, message['id'], prepared, 'Walkthrough frame', None)[0].id
+        prepared = prepared_files([(png(), 'image.png', 'image/png')])
+        return self.store.store(line, message['id'], prepared, 'Shared image', None)[0].id
 
     def headers(self, ident):
         return {'Authorization': 'Bearer ' + auth_store.ensure_api_token(self.db, ident)}

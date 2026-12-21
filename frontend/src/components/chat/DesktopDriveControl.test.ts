@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import DesktopDriveControl from "./DesktopDriveControl.svelte";
 import { desktopDriveApi } from "../../lib/desktop-drive-api";
 import { clearStoredTokens, storeTokens } from "../../lib/http";
-import * as walkthroughAudio from "../../lib/walkthrough-audio";
+import * as driveAudio from "../../lib/desktop-drive-audio";
 import { desktopDrive } from "../../state/desktop-drive.svelte.js";
 import { room } from "../../state/room.svelte.js";
 import { session } from "../../state/session.svelte.js";
@@ -209,7 +209,7 @@ describe("DesktopDriveControl", () => {
 
     let resolveWav!: (blob: Blob) => void;
     let capturedSignal: AbortSignal | undefined;
-    vi.spyOn(walkthroughAudio, "walkthroughWav").mockImplementation((_blob, signal) => {
+    vi.spyOn(driveAudio, "driveWav").mockImplementation((_blob, signal) => {
       capturedSignal = signal;
       return new Promise((resolve) => {
         resolveWav = resolve;
@@ -382,7 +382,7 @@ describe("DesktopDriveControl", () => {
     });
 
     let resolveWav!: (blob: Blob) => void;
-    vi.spyOn(walkthroughAudio, "walkthroughWav").mockImplementation(
+    vi.spyOn(driveAudio, "driveWav").mockImplementation(
       () =>
         new Promise((resolve) => {
           resolveWav = resolve;

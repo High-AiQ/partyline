@@ -33,7 +33,7 @@ export const SECTIONS: readonly SectionInfo[] = [
   { id: "processes", label: "Processes", blurb: "Attach presets, adapters and task history" },
   { id: "resources", label: "Resources", blurb: "How many processes run and how much memory they get" },
   { id: "storage", label: "Storage", blurb: "What Partyline keeps on disk" },
-  { id: "computers", label: "Computers", blurb: "Computers paired for local tools and walkthroughs" },
+  { id: "computers", label: "Computers", blurb: "Computers paired for local tools and Desktop Drive" },
   {
     id: "desktop-drive",
     label: "Desktop control",
@@ -180,7 +180,7 @@ export const SETTINGS: readonly SettingInfo[] = [
     section: "computers",
     label: "Paired computers",
     description: "Pairing codes and paired computers for the native helper",
-    keywords: "walkthrough local tools desktop helper pair device",
+    keywords: "local tools desktop drive helper pair device",
   },
   {
     id: "setting-desktop-drive-planner",

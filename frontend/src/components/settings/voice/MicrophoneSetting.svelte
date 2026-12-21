@@ -1,8 +1,8 @@
 <script lang="ts">
   /**
    * Which microphone this browser uses, and a Test that shows its level. The
-   * choice is kept per browser; the composer and the walkthrough read it each
-   * time they open the mic, and fall back to the default device if it is gone.
+   * composer reads this preference when it opens the mic and falls back
+   * to the default device if the preferred one is gone.
    */
   import { onDestroy, onMount } from "svelte";
   import MicLevel from "../../chat/MicLevel.svelte";

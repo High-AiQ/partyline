@@ -140,21 +140,6 @@ Object-shaped values that cross a function, component, store, REST, or wire
 boundary need a named interface, type, or schema. Local object literals are
 normal implementation code; anonymous object *contracts* are what is banned.
 
-## Walkthroughs
-
-Pair a helper in **Settings → Computers**. On a wide screen, choose **Record a walkthrough**
-in the composer and select a computer, monitor and recording area. The helper asks for local consent.
-A subsequent take reuses the last selection on the same line while the computer is online.
-After consent, the browser opens the microphone and the line shows a recording
-indicator. Stop transcribes the take and sends one message with timestamped
-speech and selected frames. Notes typed in the composer accompany it; the
-optional pointer marks default off. Cancel or Escape releases the microphone,
-ends the share and discards the take. A disconnected helper ends capture and
-the frames already received can still be sent. A failed recognizer leaves a
-note in the message alongside those frames.
-
-On narrow screens an ongoing walkthrough can still be cancelled.
-
 ## Line management and settings
 
 Orchestrator controls live in `CaptainStyleSection` (root-line management only): people set

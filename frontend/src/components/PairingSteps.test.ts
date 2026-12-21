@@ -55,7 +55,7 @@ describe("PairingSteps", () => {
     expect(text).toContain(`${CHECKOUT} pair http://192.168.1.5:8642 ABC-123`);
     expect(text).toContain(`${CHECKOUT} run`);
     expect(text).toContain("Keep the run terminal open");
-    expect(text).toContain("Walkthrough capture requires Windows");
+    expect(text).toContain("Desktop Drive requires Windows");
     expect(text).toContain("not Wayland");
     expect(document.querySelectorAll("button")).toHaveLength(6);
     await unmount(component);

@@ -135,8 +135,7 @@
     Keep the <code>run</code> terminal open and answer <code>y</code> only for requests you approve.
   </p>
   <p class="dialog-note">
-    Walkthrough capture requires Windows. On Linux, use an X11 session, not Wayland. Details:
-    docs/screen-helper.md.
+    Desktop Drive requires Windows. On Linux, use an X11 session, not Wayland. Details: docs/screen-helper.md.
   </p>
 </div>
 

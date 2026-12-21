@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const ScreenMonitorSchema = z.object({
+const ScreenMonitorSchema = z.object({
   id: z.union([z.string(), z.number().int()]),
   x: z.number().int(),
   y: z.number().int(),
@@ -9,7 +9,6 @@ export const ScreenMonitorSchema = z.object({
   scale: z.number().positive(),
   primary: z.boolean(),
 });
-export type ScreenMonitor = z.infer<typeof ScreenMonitorSchema>;
 
 export const ScreenDeviceSchema = z.object({
   id: z.string(),

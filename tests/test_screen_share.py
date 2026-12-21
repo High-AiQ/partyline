@@ -1,6 +1,5 @@
-"""Native screen helper integration and bounded frame behavior."""
+"""Native screen helper integration."""
 import asyncio
-import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,25 +8,16 @@ from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from PIL import Image
 
 from partyline import auth_store, auth_tokens
 from partyline.auth_guard import install_auth_guard
 from partyline.db import Db
 from partyline.helper_release import installer_info
 from partyline.media import MediaStore
-from partyline.media_routes import media_router
 from partyline.runtime import ChatRuntime
-from partyline.screen_frames import ShareBuffer
 from partyline.screen_routes import register_screen_routes
 from partyline_helper.version import helper_version
 from tests.screen_helper_fakes import FakeDesktop
-
-
-def png(color="red"):
-    data = io.BytesIO()
-    Image.new("RGB", (32, 24), color).save(data, "PNG")
-    return data.getvalue()
 
 
 class ScreenTest(unittest.TestCase):
@@ -40,7 +30,6 @@ class ScreenTest(unittest.TestCase):
         app = FastAPI()
         install_auth_guard(app, self.db)
         self.hub = register_screen_routes(app, self.runtime, self.store)
-        app.include_router(media_router(self.runtime, self.store))
         self.client = TestClient(app)
         self.client.__enter__()
         user = auth_store.create_user(
@@ -144,7 +133,7 @@ class ScreenTest(unittest.TestCase):
         finally:
             reopened.close()
 
-    def test_pair_expiry_and_no_share(self):
+    def test_pair_expiry(self):
         with patch("partyline.screen_hub.time.time", return_value=100):
             code = self.client.post("/api/screen/pair?conv_id=line").json()["code"]
         with patch("partyline.screen_hub.time.time", return_value=401):
@@ -189,12 +178,9 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/screen/helper-installer",
                                          headers={"Authorization": "Bearer nope"}).status_code, 401)
 
-    def test_socket_auth_decline_disconnect_and_size_cap(self):
-        from unittest.mock import AsyncMock
+    def test_socket_auth_and_revocation(self):
         from starlette.websockets import WebSocketDisconnect
 
-        browser = AsyncMock()
-        self.runtime.sockets["line"] = {browser}
         with self.assertRaises(WebSocketDisconnect):
             with self.client.websocket_connect("/api/screen/helper?token=bad") as invalid:
                 invalid.receive_json()
@@ -203,36 +189,13 @@ class ScreenTest(unittest.TestCase):
                 "Authorization": ""}) as ws:
             self.hello(ws, tools=1, windows=5)
             self.assertEqual(self.hub.devices[device["device_id"]]["tools"], 1)
-            region = {"x": -100, "y": 0, "width": 100, "height": 100}
-            payload = {"device_id": device["device_id"], "region": region, "walkthrough": True}
-            response = self.client.post("/api/screen/shares?conv_id=line", json=payload)
-            self.assertEqual(response.status_code, 200)
-            command = ws.receive_json()
-            ws.send_json({"type": "share_declined", "share_id": command["share_id"],
-                          "reason": "prompt pending"})
-            self.assertEqual(ws.receive_json()["type"], "stop_share")
-            self.sync(ws)
-            events = [call.args[0] for call in browser.send_json.await_args_list]
-            self.assertTrue(any(event.get("share", {}).get("reason") == "prompt pending"
-                                for event in events if isinstance(event.get("share"), dict)))
-            response = self.client.post("/api/screen/shares?conv_id=line", json=payload)
-            self.assertEqual(response.status_code, 200)
-            command = ws.receive_json()
-            ws.send_json({"type": "share_accepted", "share_id": command["share_id"]})
-            ws.send_json({"type": "frame", "share_id": command["share_id"], "request_id": None,
-                          "ts_ms": 1, "region": region, "out_width": 1, "out_height": 1,
-                          "pointer": None, "mime": "image/png"})
-            ws.send_bytes(b"x" * (4 * 1024 * 1024 + 1))
-            self.assertEqual(ws.receive_json()["message"], "frame exceeds 4 MB")
-            self.assertEqual(len(self.hub.shares["line"].frames), 0)
-        self.assertFalse(self.hub.shares)
         self.assertEqual(self.client.delete("/api/screen/devices/" + device["device_id"]).status_code, 200)
         with self.assertRaises(WebSocketDisconnect):
             with self.client.websocket_connect("/api/screen/helper", headers={
                 "Authorization": "Bearer " + device["token"]}) as invalid:
                 invalid.receive_json()
 
-    def test_live_revoke_and_invalid_region(self):
+    def test_live_revoke(self):
         from starlette.websockets import WebSocketDisconnect
 
         device = self.pair()
@@ -241,23 +204,10 @@ class ScreenTest(unittest.TestCase):
             self.hello(ws)
             devices = self.client.get("/api/screen/devices?conv_id=line").json()["devices"]
             self.assertTrue(devices[0]["online"])
-            bad_region = {"x": -101, "y": 0, "width": 100, "height": 100}
-            response = self.client.post("/api/screen/shares?conv_id=line", json={
-                "device_id": device["device_id"], "region": bad_region, "walkthrough": True})
-            self.assertEqual(response.status_code, 409)
-            region = {"x": -100, "y": 0, "width": 100, "height": 100}
-            payload = {"device_id": device["device_id"], "region": region, "walkthrough": True}
-            url = "/api/screen/shares?conv_id=line"
-            self.assertEqual(self.client.post(url, json={
-                "device_id": device["device_id"], "region": region}).status_code, 422)
-            self.assertEqual(self.client.post(url, json=payload).status_code, 200)
-            ws.receive_json()
-            self.assertEqual(self.client.post(url, json=payload).status_code, 409)
             revoke = "/api/screen/devices/" + device["device_id"]
             self.assertEqual(self.client.delete(revoke).status_code, 200)
             with self.assertRaises(WebSocketDisconnect):
                 ws.receive_json()
-            self.assertFalse(self.hub.shares)
             self.assertEqual(self.client.delete(revoke).status_code, 404)
 
     def test_pair_code_failures_lock_and_issuance_is_limited(self):
@@ -307,12 +257,9 @@ class ScreenTest(unittest.TestCase):
         bad.close = AsyncMock(side_effect=OSError("disconnected"))
         good.close = AsyncMock()
         self.hub.pending_sockets["d"] = {bad, good}
-        share = ShareBuffer("s", "line", "d", 1, "alice", {})
-        self.hub.shares["line"] = share
         self.client.portal.call(revoke, self.hub, "d")
         bad.close.assert_awaited_once()
         good.close.assert_awaited_once()
-        self.assertNotIn("line", self.hub.shares)
 
     def test_revocation_between_hello_and_registration(self):
         from types import SimpleNamespace
@@ -333,28 +280,6 @@ class ScreenTest(unittest.TestCase):
                 ws.receive_json()
             self.assertIs(self.hub.devices[ident]["socket"], old_socket)
             old_socket.close.assert_awaited_once()
-
-    def test_walkthrough_frames_are_not_saved_as_share_media(self):
-        device = self.pair()
-        region = {"x": -100, "y": 0, "width": 100, "height": 100}
-        with self.client.websocket_connect("/api/screen/helper", headers={
-                "Authorization": "Bearer " + device["token"]}) as ws:
-            self.hello(ws)
-            self.client.post("/api/screen/shares?conv_id=line", json={
-                "device_id": device["device_id"], "region": region, "walkthrough": True})
-            share_id = ws.receive_json()["share_id"]
-            ws.send_json({"type": "share_accepted", "share_id": share_id})
-            self.sync(ws)
-            ws.send_json({"type": "frame", "share_id": share_id, "request_id": None,
-                          "ts_ms": 1, "region": region, "out_width": 32, "out_height": 24,
-                          "pointer": None, "mime": "image/png"})
-            ws.send_bytes(png())
-            self.sync(ws)
-            count = self.db._exec("SELECT count(*) FROM images WHERE conv_id='line'").fetchone()[0]
-            self.assertEqual(count, 0)
-            self.client.delete("/api/screen/shares/" + share_id)
-            count = self.db._exec("SELECT count(*) FROM images WHERE conv_id='line'").fetchone()[0]
-            self.assertEqual(count, 0)
 
     def test_invalid_requests_consume_the_ip_limit(self):
         limits = self.hub.limits

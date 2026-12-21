@@ -7,8 +7,8 @@ MODEL_EXTENSIONS = frozenset({".glb", ".gltf"})
 
 GET_MEDIA_DESCRIPTION = (
     "Download a media variant to a new file with a hard size bound. Works for media on your line "
-    "and on every line above it (a task worker can fetch its root line's files and walkthrough "
-    "frames by id); not for sibling or unrelated lines, and the messages above stay unreadable."
+    "and on every line above it (a task worker can fetch its root line's files "
+    "by id). Sibling and unrelated lines are excluded. Messages above stay unreadable."
 )
 
 

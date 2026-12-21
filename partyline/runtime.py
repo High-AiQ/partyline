@@ -273,7 +273,7 @@ class ChatRuntime(DeliveryCreditMixin):
                         self, conv_id, handle, frontend_build, server_version, instance_name
                     )))
                     from .device_events import send_snapshot
-                    await send_snapshot(self, ws, conv_id)
+                    await send_snapshot(self, ws)
                     from .docker_workloads import inventory  # after hello: its push never precedes it
                     inventory.kick(self)
                     if reattacher is not None and (offer := reattacher.offer(conv_id)):

@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** Computers paired with this account for local tools and walkthroughs. */
+  /** Computers paired with this account for local tools and Desktop Drive. */
   import { helperApi } from "../../../lib/helper-api";
   import { pairedDevices } from "../../../state/paired-devices.svelte.js";
   import SettingsSection from "../SettingsSection.svelte";
@@ -29,7 +29,7 @@
   <SettingRow
     id="setting-screen-devices"
     label="Paired computers"
-    description="Pair computers with your Partyline account for local tools and walkthroughs."
+    description="Pair computers with your Partyline account for local tools and Desktop Drive."
     stacked
   >
     <button type="button" onclick={() => void pair()}>Pair this computer with Partyline</button>

@@ -13,7 +13,6 @@
   import { handsFree } from "../../state/hands-free.svelte.js";
   import { room } from "../../state/room.svelte.js";
   import { voicePresets } from "../../state/voice-presets.svelte.js";
-  import { walkthrough } from "../../state/walkthrough.svelte.js";
 
   let {
     attachDisabled,
@@ -73,36 +72,34 @@
           onattach();
         }}><ComposerIcon name="attach" />Attach files…</button
       >
-      {#if !walkthrough.active}
-        <button
-          type="button"
-          role="menuitem"
-          aria-disabled={dictateBlocked}
-          use:tooltip={{ label: dictateLabel }}
-          class={itemClass(dictateBlocked)}
-          onclick={() => {
-            if (dictateBlocked) return;
-            popup.dismiss();
-            ondictate();
-          }}><ComposerIcon name="mic" />Dictate</button
-        >
-        <button
-          type="button"
-          role="menuitemcheckbox"
-          aria-checked={handsFreeOn}
-          aria-disabled={handsFreeBlocked}
-          use:tooltip={{ label: handsFreeWhy }}
-          class={itemClass(handsFreeBlocked)}
-          onclick={() => {
-            if (handsFreeBlocked) return;
-            popup.dismiss();
-            handsFree.update({ enabled: !handsFreeOn });
-          }}
-          ><ComposerIcon name="ear" />Hands-free<span class="ml-auto pl-4 text-cream-faint"
-            >{handsFreeOn ? "on" : "off"}</span
-          ></button
-        >
-      {/if}
+      <button
+        type="button"
+        role="menuitem"
+        aria-disabled={dictateBlocked}
+        use:tooltip={{ label: dictateLabel }}
+        class={itemClass(dictateBlocked)}
+        onclick={() => {
+          if (dictateBlocked) return;
+          popup.dismiss();
+          ondictate();
+        }}><ComposerIcon name="mic" />Dictate</button
+      >
+      <button
+        type="button"
+        role="menuitemcheckbox"
+        aria-checked={handsFreeOn}
+        aria-disabled={handsFreeBlocked}
+        use:tooltip={{ label: handsFreeWhy }}
+        class={itemClass(handsFreeBlocked)}
+        onclick={() => {
+          if (handsFreeBlocked) return;
+          popup.dismiss();
+          handsFree.update({ enabled: !handsFreeOn });
+        }}
+        ><ComposerIcon name="ear" />Hands-free<span class="ml-auto pl-4 text-cream-faint"
+          >{handsFreeOn ? "on" : "off"}</span
+        ></button
+      >
     </div>
   {/if}
 </div>

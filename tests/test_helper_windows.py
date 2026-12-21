@@ -16,7 +16,7 @@ from websockets.asyncio.server import serve as websocket_server
 
 from partyline_helper import cli, install_windows, launch, links, runtime, stopping, tray, version
 from partyline_helper.status import Status
-from tests.screen_helper_fakes import FakeDesktop, FakeTerminal, request, serve
+from tests.screen_helper_fakes import FakeDesktop, FakeTerminal, serve
 
 
 class FakeLock:
@@ -214,7 +214,7 @@ class TrayTests(unittest.TestCase):
         shown = tray.start_tray(status, FAKE_BACKEND)
         icon = FakeIcon.instances[0]
         self.assertTrue(icon.running)
-        label, stop, end_tools, end_checks = icon.menu[:4]
+        label, end_tools, end_checks = icon.menu[:3]
         quit_item = next(item for item in icon.menu if item.text == "Quit Partyline Helper")
         self.assertEqual(end_tools.text, "End agent session")
         self.assertFalse(end_tools.enabled(None))
@@ -232,18 +232,14 @@ class TrayTests(unittest.TestCase):
         status.tools_active = False
         self.assertEqual(ended, [1])
         self.assertEqual(label.text(None), "Not connected to Partyline")
-        self.assertFalse(stop.enabled(None))
-        stops, quits = [], []
-        status.stop_share, status.quit = lambda: stops.append(1), lambda: quits.append(1)
+        quits = []
+        status.quit = lambda: quits.append(1)
         status.set("paired")
-        status.set("sharing")
-        self.assertTrue(stop.enabled(None))
-        self.assertEqual(label.text(None), "Sharing part of your screen")
-        self.assertIn("Sharing", icon.title)
-        stop.action()
+        self.assertEqual(label.text(None), "Paired with Partyline")
+        self.assertIn("Paired", icon.title)
         quit_item.action()
-        self.assertEqual((stops, quits), ([1], [1]))
-        self.assertEqual(icon.updates, 3)  # the post-start redraw, then paired and sharing
+        self.assertEqual(quits, [1])
+        self.assertEqual(icon.updates, 2)
         status.attention("Answer me")
         self.assertEqual(icon.notified, [("Answer me", "Partyline Helper")])
         shown.stop()
@@ -259,13 +255,12 @@ class TrayTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertIsNone(tray.start_tray(Status(), SimpleNamespace(Icon=broken)))
 
-    def test_broken_listeners_never_break_the_share(self):
+    def test_broken_listeners_never_break_the_session(self):
         status = Status()
         status.listeners.append(Mock(side_effect=RuntimeError))
         status.attention_listeners.append(Mock(side_effect=RuntimeError))
-        status.set("sharing")
+        status.set("paired")
         status.attention("x")
-        status.request_stop_share()  # no callbacks registered: nothing happens
         status.request_quit()
 
     def test_icon_methods_fail_soft(self):
@@ -448,7 +443,7 @@ class StartupRaceTests(unittest.TestCase):
 
         shown = tray.start_tray(status, self.backend(ShowingIcon))
         icon = FakeIcon.instances[-1]
-        status.set("sharing")  # between construction and setup
+        status.set("tools")  # between construction and setup
         self.assertIsNone(icon.drawn)
         icon.setup(icon)
         colour = lambda image: image.getpixel((32, 32))  # noqa: E731
@@ -501,27 +496,14 @@ class VersionTests(unittest.TestCase):
 
 
 class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
-    async def test_hello_reports_the_version_and_status_follows_the_share(self):
+    async def test_hello_reports_the_version_and_status_follows_the_connection(self):
         status, states, hello = Status(), [], []
         status.listeners.append(states.append)
         terminal = FakeTerminal()
         done = asyncio.Event()
 
-        async def receive(ws, kind):
-            while True:
-                raw = await ws.recv()
-                if not isinstance(raw, bytes) and json.loads(raw)["type"] == kind:
-                    return json.loads(raw)
-
         async def handler(ws):
             hello.append(json.loads(await ws.recv()))
-            await ws.send(json.dumps(request()))
-            await receive(ws, "share_accepted")
-            await receive(ws, "frame")
-            # the tray's Stop sharing, from another thread
-            await asyncio.to_thread(status.request_stop_share)
-            stopped = await receive(ws, "share_stopped")
-            hello.append(stopped)
             await ws.close(code=4001, reason="revoked")
             done.set()
         async with websocket_server(handler, "127.0.0.1", 0, ping_interval=None) as server:
@@ -532,9 +514,7 @@ class SessionStatusTests(unittest.IsolatedAsyncioTestCase):
                             status=status)
             await done.wait()
         self.assertEqual(hello[0]["helper_version"], "7.8.9")
-        self.assertEqual(hello[1]["reason"], "local")
-        self.assertEqual(states, ["paired", "sharing", "paired", "offline"])
-        self.assertIsNone(status.stop_share)
+        self.assertEqual(states, ["paired", "offline"])
 
 class FrozenLaunchTests(unittest.TestCase):
     def test_a_frozen_exe_launches_itself_and_is_never_ephemeral(self):
@@ -652,7 +632,7 @@ class CliWindowsCommandsTests(unittest.TestCase):
                 patch("partyline_helper.client.serve", new=AsyncMock()) as serving, \
                 patch("partyline_helper.tray.start_tray") as starting, \
                 patch.object(cli, "tray_wanted", return_value=True):
-            cli.main(["run", "--no-border"])
+            cli.main(["run"])
         self.assertIsInstance(serving.call_args.kwargs["status"], Status)
         starting.assert_called_once_with(serving.call_args.kwargs["status"])
         starting.return_value.stop.assert_called_once_with()
@@ -675,7 +655,7 @@ class DetachedRunUsesDialogsTests(unittest.IsolatedAsyncioTestCase):
                 patch("partyline_helper.prompts.interactive", return_value=terminal), \
                 patch.object(sys, "frozen", frozen, create=True), \
                 contextlib.redirect_stdout(io.StringIO()):
-            cli.main([*argv, "--no-border", "--no-tray"])
+            cli.main([*argv, "--no-tray"])
         return building.call_args.kwargs["dialog"]
 
     def test_a_detached_log_run_picks_the_dialog_even_though_stdin_looks_like_a_terminal(self):

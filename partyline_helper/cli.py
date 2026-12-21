@@ -30,12 +30,8 @@ def main(argv=None):
     pairing.add_argument("code")
     pairing.add_argument("--name", default=socket.gethostname())
     run = commands.add_parser("run")
-    run.add_argument("--yes", action="store_true",
-                     help="Auto-accept every walkthrough recording request")
     run.add_argument("--log", type=Path, help="Append output to this file (used at login)")
     run.add_argument("--wait", action="store_true", help=argparse.SUPPRESS)
-    run.add_argument("--no-border", action="store_true",
-                     help="Do not draw the capture-zone border while sharing")
     run.add_argument("--no-tray", action="store_true",
                      help="No system-tray icon (it is on by default on Windows)")
     commands.add_parser("unpair")
@@ -54,7 +50,7 @@ def main(argv=None):
     commands.add_parser("monitors")
     args = parser.parse_args(argv)
     args.command = args.command or "start"
-    desktop = border = tray = None
+    desktop = tray = None
     try:
         if args.command == "pair":
             pair(args.server, args.code, args.name)
@@ -96,11 +92,6 @@ def main(argv=None):
                 from .status import Status
                 from .terminal import Terminal
                 status = Status()
-                if args.yes:
-                    print("WARNING: --yes auto-accepts ALL screen share requests without asking locally.")
-                if not args.no_border:
-                    from .border import CaptureBorder
-                    border = CaptureBorder(scale=desktop.scale)
                 if tray_wanted(args.no_tray):
                     from .tray import start_tray
                     tray = start_tray(status)
@@ -108,9 +99,7 @@ def main(argv=None):
                     status.when_ready = lambda: announce_update(status)
                 background = bool(args.log) or frozen()  # no one can read a prompt in a log
                 terminal = Terminal(dialog=prompts.auto_dialog(background), status=status)
-                asyncio.run(guarded(serve(load_config(), desktop, terminal, args.yes, border=border,
-                                          status=status),
-                                    status))
+                asyncio.run(guarded(serve(load_config(), desktop, terminal, status=status), status))
     except KeyboardInterrupt:
         print("Helper stopped.")
     except ImportError:
@@ -126,7 +115,5 @@ def main(argv=None):
     finally:
         if tray:
             tray.stop()
-        if border:
-            border.close()
         if desktop:
             desktop.close()

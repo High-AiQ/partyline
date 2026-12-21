@@ -32,7 +32,6 @@ it("populates the home page and computer settings without an open line", async (
     WireEventSchema.parse({
       type: "screen_snapshot",
       devices: [{ id: "d", name: "Desk", os: "test", online: true, monitors: [] }],
-      share: null,
     }),
     { wasReady: true, claimRejected: false, rejectClaim: vi.fn() },
   );
