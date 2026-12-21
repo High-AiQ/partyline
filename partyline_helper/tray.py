@@ -3,25 +3,84 @@
 The icon and its menu live on pystray's own thread; every action goes through the `Status` callbacks,
 which hand off to the helper's event loop thread-safely. `icon_type` is injectable so tests need no desktop.
 """
-import threading
+from functools import lru_cache
 import platform
+import threading
 import webbrowser
 
 from PIL import Image, ImageDraw
 
-COLORS = {"offline": (128, 128, 128), "paired": (46, 160, 67),
-          "tools": (130, 80, 220)}
+COLORS = {"offline": (148, 166, 188), "paired": (112, 235, 198),
+          "tools": (168, 139, 255)}
+STYLES = {
+    "offline": {
+        "bezel_fill": "#1c232d", "bezel_rim": "#546172",
+        "disc": "#141922", "sheen": "#222936",
+        "arcs": (("#807e7c", "#63778a"), ("#9aa3ae", "#7c8fa3")),
+        "bars": ("#949ca8", "#7b8b9e", "#8293a6"),
+    },
+    "paired": {
+        "bezel_fill": "#152530", "bezel_rim": "#349e84",
+        "disc": "#0e1724", "sheen": "#1f2e40",
+        "arcs": (("#e89c5e", "#4fd4bd"), ("#ffd59a", "#84f3d7")),
+        "bars": ("#ffca89", "#70ebc6", "#86f6d9"),
+    },
+    "tools": {
+        "bezel_fill": "#1f1836", "bezel_rim": "#8250dc",
+        "disc": "#151128", "sheen": "#282046",
+        "arcs": (("#e89c5e", "#4fd4bd"), ("#ffd59a", "#84f3d7")),
+        "bars": ("#ffca89", "#c2a8ff", "#86f6d9"),
+    },
+}
 TITLE = "Partyline Helper"
 TIP_LIMIT = 127  # szTip holds 127 UTF-16 units and a terminator; pystray raises on more
 
 
+@lru_cache(maxsize=24)
+def _render_icon(state, size):
+    """Draw the circular Partyline emblem at >=4x supersampling, then downsample cleanly."""
+    rim = COLORS[state] + (255,)
+    style = STYLES[state]
+    canvas = max(size * 4, 256)
+    scale = canvas / 256
+    mid = canvas / 2
+
+    def px(value):
+        return max(1, round(value * scale))
+
+    def ring(radius):
+        delta = radius * scale
+        return (mid - delta, mid - delta, mid + delta, mid + delta)
+
+    image = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.ellipse(ring(120), fill="#0b101a", outline=rim, width=px(14))
+    draw.ellipse(ring(106), fill=style["bezel_fill"], outline=style["bezel_rim"], width=px(5))
+    draw.ellipse(ring(98), fill=style["disc"])
+    draw.chord(ring(97), 198, 342, fill=style["sheen"])
+
+    (outer_warm, outer_cool), (inner_warm, inner_cool) = style["arcs"]
+    for radius, start, end, color, width in (
+        (86, 143, 284, outer_warm, 10), (86, 323, 464, outer_cool, 10),
+        (66, 202, 305, inner_warm, 9), (66, 22, 125, inner_cool, 9),
+    ):
+        draw.arc(ring(radius), start, end, fill=color, width=px(width))
+
+    left_bar, mid_bar, right_bar = style["bars"]
+    bar_half = 6 * scale
+    bar_radius = max(1, round(bar_half))
+    for i, height in enumerate((11, 27, 47, 22, 36, 17, 8)):
+        x = mid + (i - 3) * 19 * scale
+        dy = height * scale
+        color = left_bar if i < 3 else (mid_bar if i == 3 else right_bar)
+        draw.rounded_rectangle((x - bar_half, mid - dy, x + bar_half, mid + dy), bar_radius, fill=color)
+
+    return image.resize((size, size), Image.Resampling.LANCZOS)
+
+
 def draw_icon(state, size=64):
-    """A round badge in the state's colour (grey offline, green paired, purple local tools)."""
-    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    pad = size // 16
-    ImageDraw.Draw(image).ellipse((pad, pad, size - pad, size - pad), fill=COLORS[state] + (255,),
-                                  outline=(255, 255, 255, 255), width=max(2, size // 16))
-    return image
+    """Circular Partyline emblem tinted for the tray state (offline, paired, or local tools)."""
+    return _render_icon(state, size).copy()
 
 
 def units(text):
