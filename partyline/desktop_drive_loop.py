@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from contextlib import aclosing
 
 import httpx
@@ -12,6 +13,7 @@ from .desktop_drive_commands import (
     MAX_OVERLAY_TEXT,
     MAX_TURNS,
     command_lines,
+    is_plain_text_line,
     parse_command,
 )
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
@@ -24,6 +26,10 @@ from .desktop_drive_stt import (
     VoicePresetUnavailableError,
     transcribe,
 )
+
+
+logger = logging.getLogger(__name__)
+_UNPARSED = "Planner reply could not be understood as desktop commands."
 
 
 def _clip_overlay(text: str) -> str:
@@ -89,21 +95,25 @@ async def _plan(client, session, settings, instruction, result):
             "human_input": session.breadcrumbs(),
             "actions": result.actions[-12:],
         })
-        actions = 0
-        done_summary = None
-        ask_prompt = None
-        overlay_used = False
-        last_overlay_text = None
-        last_said = None
-        said_before = len(result.said)
+        actions, done_summary, ask_prompt = 0, None, None
+        overlay_used, last_overlay_text, last_said = False, None, None
+        said_before, plain_lines = len(result.said), []
         async with aclosing(stream_plan(client, settings, prompt, jpeg)) as stream:
             async for line in command_lines(stream):
                 if done_summary is not None or ask_prompt is not None:
                     continue
                 try:
-                    verb, args = parse_command(line, frame.width, frame.height)
+                    verb, args = parse_command(
+                        line, frame.width, frame.height, active_overlay=session.active_overlay,
+                    )
                 except ValueError as exc:
-                    raise _SafeFailure("Planner reply could not be understood as desktop commands.") from exc
+                    logger.warning("desktop drive unparsed planner line verb=%r", line.split(" ", 1)[0][:32])
+                    if actions or overlay_used or last_said is not None or not is_plain_text_line(line):
+                        raise _SafeFailure(_UNPARSED) from exc
+                    plain_lines.append(line)
+                    continue
+                if plain_lines:
+                    raise _SafeFailure(_UNPARSED)
                 if verb == "done":
                     done_summary = args["text"]
                     continue
@@ -156,8 +166,8 @@ async def _plan(client, session, settings, instruction, result):
             await session.hud("needs_input", ask_prompt)
             return ask_prompt, True
         if done_summary is not None:
-            if not overlay_used and last_said is not None:
-                await session.set_overlay(text=_clip_overlay(last_said))
+            if not overlay_used and (last_said is not None or not result.actions):
+                await session.set_overlay(text=_clip_overlay(last_said or done_summary))
             if not (result.said and result.said[-1] == done_summary):
                 session.record_chat("assistant", done_summary, "reply")
             await session.hud("idle", done_summary)
@@ -174,7 +184,15 @@ async def _plan(client, session, settings, instruction, result):
                 session.record_chat("assistant", summary, "reply")
                 await session.hud("idle", summary)
                 return summary, False
-            raise _SafeFailure("Planner reply could not be understood as desktop commands.")
+            if plain_lines:
+                summary = "\n".join(plain_lines).strip()
+                if summary and len(summary) <= 4096:
+                    result.said.append(summary)
+                    session.record_chat("assistant", summary, "reply")
+                    await session.set_overlay(text=_clip_overlay(summary))
+                    await session.hud("idle", summary)
+                    return summary, False
+            raise _SafeFailure(_UNPARSED)
         if not overlay_used and last_said is not None:
             await session.set_overlay(text=_clip_overlay(last_said))
     raise _SafeFailure("Reached the step limit before finishing — let me know how you want to continue.")

@@ -36,7 +36,7 @@ def instant(text):
     if phrase.startswith(("type ", "press ")):
         try:
             command = 'type ' + directive.split(maxsplit=1)[1] if phrase.startswith("type ") else phrase
-            return parse_command(command, 1, 1)
+            return parse_command(command, 1, 1, strict=True)
         except ValueError:
             pass
     return None

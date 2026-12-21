@@ -233,6 +233,9 @@ class Routes(DesktopFixture):
             self.assertEqual(ws.receive_json()["type"], "pong")
             self.assertTrue(self.client.post(BASE + "/utterance", json={"text": "describe it"}).json()["ok"])
             self.assertEqual(ws.receive_json()["status"], "thinking")
+            overlay = ws.receive_json()
+            self.assertEqual((overlay["type"], overlay["action"], overlay["text"]),
+                             ("drive_overlay", "set", "Here"))
             self.assertEqual(ws.receive_json()["text"], "Here")
             points, jpeg = seen[0]
             self.assertEqual(jpeg, b"jpeg")

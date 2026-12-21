@@ -11,7 +11,7 @@ import httpx
 from fastapi import FastAPI, HTTPException
 from PIL import Image
 
-from partyline.desktop_drive_commands import parse_command
+from partyline.desktop_drive_commands import GRAMMAR, OVERLAY_COLORS, parse_command
 from partyline.desktop_drive_decisions import DecisionAnswer, DecisionError
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_instant import instant
@@ -89,14 +89,69 @@ class ProtocolTests(unittest.TestCase):
         for line in ("move", "drag 1 2", "click 1 2 other", "say 3", "ask 3", 'ask "   "',
                      "wait -1", "wait 5001", "scroll 1 1 1 999", "press ctrl++q", "run command",
                      "hold ctrl+f", "clear extra", "overlay {}", 'overlay {"text": ""}',
+                     'overlay {"color": "red"}',
                      'overlay {"text": "' + "a" * 1001 + '"}',
                      'overlay {"text": "ok", "color": "javascript:alert(1)"}',
                      'overlay {"text": "ok", "size": "huge"}',
                      'overlay {"text": "ok", "theme": "neon"}',
                      'overlay {"text": "ok", "x": true}',
-                     'overlay {"text": "ok", "unknown": 1}'):
+                     'overlay {"text": "ok", "x": NaN}',
+                     'overlay {"text": "ok", "y": Infinity}',
+                     'overlay {"text": "ok", "unknown": 1}',
+                     "press ;rm -rf", "click bad coords", "wait -0.5", "wait 5000.5",
+                     "scroll 1 1 0 100.5"):
             with self.assertRaises(ValueError):
                 parse_command(line, 10, 10)
+
+    def test_grammar_resilience_and_voice_overlay_prompt(self):
+        lower_grammar = GRAMMAR.lower()
+        self.assertIn("microphone", lower_grammar)
+        self.assertIn("floating desktop", lower_grammar)
+        self.assertIn("active_overlay", lower_grammar)
+        self.assertIn("amber", OVERLAY_COLORS)
+        self.assertIn("dark", OVERLAY_COLORS)
+
+        for line, expected in (
+            ("click 640.4 380.6", ("click", {"x": 640, "y": 381, "button": "left"})),
+            ("Click 10 20", ("click", {"x": 10, "y": 20, "button": "left"})),
+            ("CLICK 10 20 RIGHT", ("click", {"x": 10, "y": 20, "button": "right"})),
+            ("wait 250.0", ("wait", {"ms": 250})),
+            ("scroll 10.2 20.8 0.0 -3.0", ("scroll", {"x": 10, "y": 21, "dx": 0, "dy": -3})),
+            ("type zebras", ("type", {"text": "zebras"})),
+            ("type 'zebras'", ("type", {"text": "zebras"})),
+            ("say Yes, I can hear you.", ("say", {"text": "Yes, I can hear you."})),
+            ("done Searched for zebras", ("done", {"text": "Searched for zebras"})),
+            ('press "enter"', ("press", {"key": "enter"})),
+            ("press 'enter'", ("press", {"key": "enter"})),
+            ("press ctrl + l", ("press", {"key": "ctrl+l"})),
+            ('press "ctrl + l"', ("press", {"key": "ctrl+l"})),
+            ('overlay {"text": "Hi", "x": 640.4, "y": 380.6, "color": "amber"}', (
+                "overlay",
+                {"text": "Hi", "x": 640, "y": 381, "color": "amber", "size": "md", "theme": "dark"},
+            )),
+            ('overlay {"text": "Hi", "color": "dark", "font_size": "xl"}', (
+                "overlay",
+                {"text": "Hi", "x": None, "y": None, "color": "dark", "size": "xl", "theme": "dark"},
+            )),
+        ):
+            self.assertEqual(parse_command(line, 1280, 720), expected)
+
+        active = {
+            "text": "Yes, I can hear you", "x": 120, "y": 80,
+            "color": "white", "size": "md", "theme": "dark",
+        }
+        self.assertEqual(
+            parse_command('overlay {"color": "red"}', 1280, 720, active_overlay=active),
+            ("overlay", {**active, "color": "red"}),
+        )
+        self.assertEqual(
+            parse_command('overlay {"size": "xl"}', 1280, 720, active_overlay={**active, "color": "red"}),
+            ("overlay", {**active, "color": "red", "size": "xl"}),
+        )
+        self.assertEqual(
+            parse_command('overlay {"x": null}', 1280, 720, active_overlay=active),
+            ("overlay", {**active, "x": None}),
+        )
 
 
 class EngineTests(unittest.IsolatedAsyncioTestCase):
@@ -913,7 +968,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         # 5. Unparseable planner output.
         self.session.frame(*decode_binary(frame(self.session.id)))
         async def gibberish(*args):
-            yield "Here is my plan: click the red button\n"
+            yield "click bad coords\n"
 
         with patch("partyline.desktop_drive_loop.stream_plan", gibberish):
             res = await self.session.run(text="click the red button")
@@ -1024,3 +1079,90 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.sent.clear()
         await self.session.stop("Disconnected", True)
         self.assertTrue(any(m["type"] == "drive_overlay" and m["action"] == "clear" for m in self.sent))
+
+    async def test_conversational_done_populates_active_overlay_for_partial_updates(self):
+        async def done_reply(*args):
+            yield 'done "Yes, I can hear you."\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", done_reply):
+            res = await self.session.run(text="can you hear me?")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.actions, [])
+        self.assertIsNotNone(self.session.active_overlay)
+        self.assertEqual(self.session.active_overlay["text"], "Yes, I can hear you.")
+        self.assertEqual(self.session.active_overlay["color"], "white")
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(len(overlays), 1)
+        self.assertEqual((overlays[0]["action"], overlays[0]["text"]), ("set", "Yes, I can hear you."))
+
+        # Follow-up partial overlay update inherits text/style and recolors to red, amber, and dark.
+        for color in ("red", "amber", "dark"):
+            self.sent.clear()
+
+            async def recolor(*args, color=color):
+                yield f'overlay {{"color": "{color}"}}\n'
+
+            with patch("partyline.desktop_drive_loop.stream_plan", recolor):
+                res = await self.session.run(text=f"change it to {color}")
+            self.assertTrue(res.ok)
+            self.assertEqual(self.session.active_overlay["text"], "Yes, I can hear you.")
+            self.assertEqual(self.session.active_overlay["color"], color)
+            overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+            self.assertEqual(len(overlays), 1)
+            self.assertEqual((overlays[0]["text"], overlays[0]["color"]), ("Yes, I can hear you.", color))
+
+    async def test_plain_text_fallback_and_invalid_action_fail_closed(self):
+        async def plain_reply(*args):
+            yield "Yes, I can hear you clearly.\n"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plain_reply), \
+                self.assertLogs("partyline.desktop_drive_loop", level="WARNING") as logs:
+            res = await self.session.run(text="can you hear me?")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.status, "done")
+        self.assertEqual(res.actions, [])
+        self.assertEqual(res.summary, "Yes, I can hear you clearly.")
+        self.assertEqual(self.session.active_overlay["text"], "Yes, I can hear you clearly.")
+        self.assertTrue(any("verb='Yes,'" in line for line in logs.output))
+        self.assertFalse(any("clearly" in line for line in logs.output))
+
+        # Resilient search turn with float coords, uppercase verb, unquoted type, quoted key, spaced combo.
+        async def search_turn(*args):
+            yield "Click 40.4 20.6\n"
+            yield "press ctrl + l\n"
+            yield "type zebras\n"
+            yield 'press "enter"\n'
+            yield "done Searched for zebras\n"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", search_turn):
+            res = await self.session.run(text="search for zebras")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.summary, "Searched for zebras")
+        self.assertEqual(res.actions, [
+            {"verb": "click", "args": {"x": 40, "y": 21, "button": "left"}},
+            {"verb": "press", "args": {"key": "ctrl+l"}},
+            {"verb": "type", "args": {"text": "zebras"}},
+            {"verb": "press", "args": {"key": "enter"}},
+        ])
+
+        # Invalid action syntax and mixed prose+commands still fail closed.
+        for bad_turn in (
+            "click bad coords\n",
+            'overlay {"color": "notacolor"}\n',
+            "press ;rm -rf\n",
+            '{"color": "red"}\n',
+            "Sure, clicking now:\nclick 10 20\n",
+            "click 10 20\nNow waiting for the page\n",
+        ):
+            async def bad_plan(*args, bad_turn=bad_turn):
+                yield bad_turn
+
+            with patch("partyline.desktop_drive_loop.stream_plan", bad_plan):
+                res = await self.session.run(text="do the thing")
+            self.assertFalse(res.ok, bad_turn)
+            self.assertEqual(res.status, "error", bad_turn)
+            self.assertEqual(
+                res.summary,
+                "Planner reply could not be understood as desktop commands.",
+                bad_turn,
+            )
