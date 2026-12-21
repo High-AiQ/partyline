@@ -106,6 +106,7 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
              ("zoom", {"x": 10, "y": 10, "width": 160, "height": 720})),
             ("note", {"text": "Remember section 3"}, ("note", {"text": "Remember section 3"})),
             ("note", {"text": "n" * 600}, ("note", {"text": "n" * MAX_NOTE_TEXT})),
+            ("note", {"text": " " * MAX_NOTE_TEXT + "tail"}, ("note", {"text": "tail"})),
             ("say", {"text": "Opening panel"}, ("say", {"text": "Opening panel"})),
             ("ask", {"text": "Proceed?"}, ("ask", {"text": "Proceed?"})),
             ("overlay", {"text": "Check", "color": "#AA11bb", "size": "lg", "theme": "light"},
@@ -148,7 +149,6 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             ("say", {"text": "   "}),
             ("done", {"text": "\ud800"}),
             ("note", {"text": "   "}),
-            ("note", {"text": " " * MAX_NOTE_TEXT + "tail"}),
             ("note", {"text": "n" * (MAX_TEXT_LEN + 1)}),
             ("zoom", {"x": 10, "y": 10, "width": 0}),
             ("zoom", {"x": 10, "y": 10, "height": -10}),
@@ -160,6 +160,19 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             with self.subTest(name=name, args=args):
                 with self.assertRaises(ValueError):
                     validate_tool_call(name, args, 1280, 720)
+
+        for args in (
+            {"x": 10, "y": 10, "dx": 0, "dy": 10001},
+            {"x": 10, "y": 10, "dx": -10001, "dy": 0},
+            {"x": 10, "y": 10, "dy": float("nan")},
+            {"x": 10, "y": 10, "dy": float("inf")},
+            {"x": 10, "y": 10, "dy": True},
+            {"x": 10, "y": 10, "dy": "down"},
+            {"x": 10, "y": 10, "extra": 1},
+        ):
+            with self.subTest(scroll_invalid=args):
+                with self.assertRaisesRegex(ValueError, "^invalid scroll$"):
+                    validate_tool_call("scroll", args, 1280, 720)
 
 
 class CropRoiTests(unittest.TestCase):

@@ -114,10 +114,10 @@ def tools_for_vendor(vendor: str) -> list[dict]:
             "gemini": gemini_tools}.get(vendor, chat_completions_tools)()
 
 
-def _check_keys(args: dict, required: set[str], optional: set[str] = frozenset()) -> None:
-    keys = set(args)
-    if not required.issubset(keys) or not keys.issubset(required | optional):
-        raise ValueError("invalid tool arguments")
+def _check_keys(args: dict, required: set[str], optional: set[str] = frozenset(),
+                msg: str = "invalid tool arguments") -> None:
+    if not required.issubset(args) or not set(args).issubset(required | optional):
+        raise ValueError(msg)
 
 
 def _finite_number(raw) -> float:
@@ -128,11 +128,11 @@ def _finite_number(raw) -> float:
     return float(raw)
 
 
-def _valid_text(raw, *, allow_blank: bool = False, max_len: int = MAX_TEXT_LEN) -> str:
-    if not isinstance(raw, str) or len(raw) > max_len or (not allow_blank and not raw.strip()):
+def _valid_text(raw, *, allow_blank: bool = False, clip_len: int | None = None) -> str:
+    if not isinstance(raw, str) or len(raw) > MAX_TEXT_LEN or (not allow_blank and not raw.strip()):
         raise ValueError("invalid text argument")
     raw.encode()
-    return raw
+    return raw.lstrip()[:clip_len] if clip_len and len(raw) > clip_len else raw
 
 
 def _scroll_delta(raw) -> int:
@@ -164,8 +164,8 @@ def validate_tool_call(
         return "overlay", validate_overlay_payload(args, width, height, active_overlay)
     if verb in ("type", "say", "ask", "done", "note"):
         _check_keys(args, {"text"})
-        text = _valid_text(args["text"], allow_blank=(verb == "type"))
-        return verb, {"text": _valid_text(text[:MAX_NOTE_TEXT]) if verb == "note" else text}
+        clip = MAX_NOTE_TEXT if verb == "note" else None
+        return verb, {"text": _valid_text(args["text"], allow_blank=(verb == "type"), clip_len=clip)}
     if verb in ("press", "hold", "release"):
         _check_keys(args, {"key"})
         return verb, {"key": validate_key(verb, args["key"])}
@@ -190,7 +190,7 @@ def validate_tool_call(
         return "drag", {"x1": clamp_coord(args["x1"], width), "y1": clamp_coord(args["y1"], height),
                         "x2": clamp_coord(args["x2"], width), "y2": clamp_coord(args["y2"], height)}
     if verb == "scroll":
-        _check_keys(args, {"x", "y"}, {"dx", "dy"})
+        _check_keys(args, {"x", "y"}, {"dx", "dy"}, "invalid scroll")
         return "scroll", {"x": clamp_coord(args["x"], width), "y": clamp_coord(args["y"], height),
                           "dx": _scroll_delta(args.get("dx")), "dy": _scroll_delta(args.get("dy"))}
     if verb == "zoom":
