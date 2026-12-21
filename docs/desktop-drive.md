@@ -1,6 +1,6 @@
 # Desktop drive server contract
 
-A paired helper opts in with `capabilities: ["drive"]` in its protocol 1 hello.
+A paired helper opts in with `capabilities: ["drive", "drive_needs_input"]` in its protocol 1 hello.
 The server grants one session at a time across all computers. Only the paired
 account can connect directly, approve a request or choose where its screen and
 speech go. A process grant belongs to one attachment activation on its home line.
@@ -171,14 +171,15 @@ and socket. See `partyline/desktop_drive_protocol.py` for field names and bounds
 A binary message contains one kind byte, a four-byte unsigned big-endian metadata
 length, that many bytes of UTF-8 JSON, then the payload. Kind 1 carries a JPEG
 with increasing sequence number. Kind 2 carries chunks of one WAV or interleaved
-little-endian signed PCM16 take (with optional `stream: true` for live realtime
-transcription and `hands_free: true` for continuous hands-free speech filtering). Set
-`final` on the last chunk. To discard a partial take or stop a live stream, send an
-empty audio packet with `cancel: true` and `final: false`. The helper enables Hands-free
-only when `drive_start` advertises `audio_cancel: true`, and continuous live audio
-streaming when `drive_start` advertises `live_audio: true`. `drive_hud` carries live
-partial `caption` text alongside `messages`, and `drive_overlay` (`action: "set" | "clear"`)
-controls floating desktop text overlays.
+little-endian signed PCM16 take. Push-to-talk and batch takes end with `final: true`.
+The helper marks all hands-free packets with `hands_free: true`. Batch listening
+requires `audio_cancel: true` in `drive_start`. With `live_audio: true` the helper
+streams continuous 16 kHz mono PCM16 including silence, with `stream: true` and
+`final: false`. An empty `cancel: true`, `final: false` packet discards a partial
+batch take. Switching off listening in either mode also sets `stop_listening: true`
+to cancel pending decisions. Live shutdown retains `stream: true`.
+`drive_hud` carries partial `caption` text alongside `messages`, and `drive_overlay`
+(`action: "set" | "clear"`) controls floating desktop text overlays.
 
 | Command verb | Fields in the JSON `args` object |
 | --- | --- |

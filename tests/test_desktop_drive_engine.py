@@ -736,7 +736,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(recent[-1]["text"]), 500)
 
     async def test_ask_returns_needs_input_and_preserves_helper_compatibility(self):
-        from partyline_helper.drive_hud import Card, render
+        from partyline_helper.drive_hud import HEIGHT, WIDTH, Card, render
 
         async def ask_plan(*args):
             yield 'ask "Which workspace should I select?"\n'
@@ -756,7 +756,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wire_hud["status"], "idle")
         self.assertEqual(wire_hud["text"], "Which workspace should I select?")
         self.assertEqual(wire_hud["messages"][-1]["kind"], "question")
-        self.assertEqual(render(Card.from_hud(wire_hud)).size, (386, 218))
+        self.assertEqual(render(Card.from_hud(wire_hud)).size, (WIDTH, HEIGHT))
 
         # Newer helper advertising drive_needs_input receives status="needs_input" directly.
         self.session.device["capabilities"] = ["drive", "drive_needs_input"]

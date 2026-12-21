@@ -3,6 +3,7 @@ import asyncio
 import ctypes as c
 from collections import deque
 
+from .drive_layered import bind
 from .drive_protocol import AUDIO, MAX_AUDIO, encode_binary
 from .drive_vad import FRAME_BYTES, RATE, Endpoint
 
@@ -33,6 +34,14 @@ class WaveIn:
 
     def start(self, signal):
         callback = c.WINFUNCTYPE(None, c.c_void_p, c.c_uint, c.c_size_t, c.c_size_t, c.c_size_t)
+
+        mm = self.mm
+        bind(mm.waveInOpen, c.c_uint, c.POINTER(c.c_void_p), c.c_uint, c.POINTER(Format),
+             callback, c.c_size_t, c.c_uint32)
+        for fn in (mm.waveInPrepareHeader, mm.waveInAddBuffer, mm.waveInUnprepareHeader):
+            bind(fn, c.c_uint, c.c_void_p, c.POINTER(Header), c.c_uint)
+        for fn in (mm.waveInStart, mm.waveInStop, mm.waveInReset, mm.waveInClose):
+            bind(fn, c.c_uint, c.c_void_p)
 
         @callback
         def received(handle, msg, instance, header, unused):
@@ -82,42 +91,52 @@ class Microphone:
     def __init__(self, session_id, send, source=WaveIn, live_audio=False):
         self.meta = dict(session_id=session_id, format="pcm16", sample_rate=RATE, channels=1)
         self.send, self.source = send, source
-        self.live_audio = bool(live_audio)
         self.holds = set()
         self.device = None
-        self.queue = asyncio.Queue()
+        self.queue = deque()
+        self.ready = asyncio.Event()
+        self.live_audio = live_audio
+        self.failure = None
         self.size = 0
         self.endpoint = None
-        self.streaming = False
-
-    @property
-    def active_hands_free(self):
-        return bool(self.endpoint or self.streaming)
 
     @property
     def speaking(self):
         return bool(self.endpoint and self.endpoint.speaking)
 
-    def put(self, data, final=False, cancel=False, *, stream=False, hands_free=False,
-            stop_listening=False):
-        if stream:
-            if len(data) > MAX_AUDIO or self.queue.qsize() >= 64:
-                raise ValueError("Microphone stream exceeded limit")
-        else:
-            self.size += len(data)
-            if self.size > MAX_AUDIO or self.queue.qsize() >= 64:
-                raise ValueError("Microphone stream exceeded limit")
+    @property
+    def hands_free(self):
+        return self.device is not None and not self.holds
+
+    def put(self, data, final=False, cancel=False, *, stream=False, hands_free=False, stop_listening=False):
         meta = dict(self.meta, final=final)
-        if cancel:
-            meta["cancel"] = True
-        if stream:
-            meta["stream"] = True
-        if hands_free:
+        if hands_free or stream:
             meta["hands_free"] = True
         if stop_listening:
             meta["stop_listening"] = True
-        self.queue.put_nowait(encode_binary(AUDIO, meta, data))
-        if final or cancel or stream:
+        if stream:
+            meta["stream"] = True
+        else:
+            self.size += len(data)
+            if self.size > MAX_AUDIO:
+                raise ValueError("Microphone take exceeded limit")
+        if cancel:
+            meta["cancel"] = True
+        droppable = stream and not (final or cancel)
+        # Drop stale live PCM under congestion. Preserve take boundaries and batch bytes.
+        if len(self.queue) >= 16:
+            for i, (stale_pcm, _) in enumerate(self.queue):
+                if stale_pcm:
+                    del self.queue[i]
+                    break
+            else:
+                if droppable:
+                    return
+                if len(self.queue) >= 64:
+                    raise ValueError("Microphone backlog exceeded limit")
+        self.queue.append((droppable, encode_binary(AUDIO, meta, data)))
+        self.ready.set()
+        if final or cancel:
             self.size = 0
 
     def _put_hands_free(self, data, final=False, cancel=False):
@@ -127,33 +146,44 @@ class Microphone:
         loop = asyncio.get_running_loop()
         self.size = 0
         self.device = device = self.source()
-        device.start(lambda: loop.call_soon_threadsafe(self.queue.put_nowait, device))
+        device.start(lambda: loop.call_soon_threadsafe(self.drain, device))
+
+    def drain(self, device):
+        if device is not self.device or self.failure:
+            return
+        try:
+            for data in device.read():
+                if self.endpoint:
+                    self.endpoint.feed(data)
+                else:
+                    self.put(data, stream=self.hands_free)
+        except Exception as exc:
+            self.failure = exc
+            self.ready.set()
 
     def toggle(self, changed):
         if self.holds:
             return
-        if self.streaming:
-            self.put(b"", final=False, cancel=True, stream=True, stop_listening=True)
+        if self.hands_free:
             self.close()
-        elif self.endpoint:
-            self.put(b"", cancel=True, hands_free=True, stop_listening=True)
-            self.close()
-        else:
+            # A listener shutdown cancels undecided speech, even between batch takes.
             if self.live_audio:
-                self.streaming = True
-            else:
+                self.queue = deque(item for item in self.queue if not item[0])
+            self.put(b"", cancel=True, hands_free=True, stream=self.live_audio, stop_listening=True)
+        else:
+            if not self.live_audio:
                 self.endpoint = Endpoint(self._put_hands_free, changed)
             self.open()
         changed()
 
     def hold(self, source, pressed):
-        if self.active_hands_free:
+        if self.hands_free:
             return
         if pressed:
             self.holds.add(source)
             if not self.device:
                 self.open()
-                # Trigger server takeover immediately, before the first 100 ms buffer fills.
+                # Trigger server takeover immediately, before the first buffer fills.
                 self.put(b"")
         else:
             self.holds.discard(source)
@@ -165,20 +195,15 @@ class Microphone:
     def close(self):
         self.holds.clear()
         self.endpoint = None
-        self.streaming = False
         device, self.device = self.device, None
         return device.stop() if device else []
 
     async def stream(self):
         while True:
-            item = await self.queue.get()
-            if isinstance(item, bytes):
-                await self.send(item)
-            elif item is self.device:
-                for data in item.read():
-                    if self.streaming:
-                        self.put(data, final=False, stream=True, hands_free=True)
-                    elif self.endpoint:
-                        self.endpoint.feed(data)
-                    else:
-                        self.put(data)
+            await self.ready.wait()
+            if self.failure:
+                raise self.failure
+            _, packet = self.queue.popleft()
+            if not self.queue:
+                self.ready.clear()
+            await self.send(packet)

@@ -6,6 +6,7 @@ import time
 from ctypes import wintypes as w
 
 from .drive_input import EVENT_TAG, vk
+from .drive_layered import bind, messages
 
 MODIFIERS = {160: 16, 161: 16, 162: 17, 163: 17, 164: 18, 165: 18, 92: 91}
 BUTTONS = {0x201: "left", 0x204: "right", 0x207: "middle", 0x20B: "extra"}
@@ -19,7 +20,7 @@ class Classifier:
             raise ValueError("Escape is reserved for emergency stop")
         self.down = set()
         self.talking = False
-        self.last_escape = self.last_click = None
+        self.last_escape = self.last_click = self.press = None
         self.double_time, self.tolerance = double_time, tolerance
 
     def key(self, code, pressed, now, tag=0, injected=False):
@@ -46,12 +47,21 @@ class Classifier:
             self.last_escape = now
         return {"kind": "key"}
 
-    def mouse(self, msg, x, y, now, tag=0, injected=False, hwnd=None, hud=None, talk_at=None):
+    def mouse(self, msg, x, y, now, tag=0, injected=False, hwnd=None, hud=None, talk_at=None, scale=1):
         if tag == EVENT_TAG or injected:
             return
-        if hud and hwnd == hud:
-            if msg == 0x201 and talk_at and talk_at(x, y):
-                return {"hands_free": True}
+        over = hud and hwnd == hud
+        if self.press and msg in (0x200, 0x202):
+            sx, sy = self.press
+            if max(abs(x-sx), abs(y-sy)) > 4*scale:
+                self.press = None
+            elif msg == 0x202:
+                self.press = None
+                if over and talk_at and talk_at(x, y):
+                    return {"hands_free": True}
+        if msg == 0x201:
+            self.press = (x, y) if over and talk_at and talk_at(x, y) else None
+        if over:
             return
         if msg == 0x200:
             kind = "move"
@@ -78,6 +88,48 @@ class KeyEvent(c.Structure):
 class MouseEvent(c.Structure):
     _fields_ = [("point", w.POINT), ("data", w.DWORD), ("flags", w.DWORD),
                 ("time", w.DWORD), ("extra", c.c_size_t)]
+
+
+def hook_bindings(u):
+    proc = c.WINFUNCTYPE(c.c_ssize_t, c.c_int, w.WPARAM, w.LPARAM)
+    u.SetWindowsHookExW.argtypes = [c.c_int, proc, w.HMODULE, w.DWORD]
+    u.SetWindowsHookExW.restype = w.HANDLE
+    bind(u.UnhookWindowsHookEx, w.BOOL, w.HANDLE)
+    u.CallNextHookEx.argtypes = [w.HANDLE, c.c_int, w.WPARAM, w.LPARAM]
+    u.CallNextHookEx.restype = c.c_ssize_t
+    return proc
+
+
+class DragTracker:
+    """Observe physical movement outside a non-activating window only during an emblem drag."""
+
+    handle = None
+
+    def __init__(self, user, hwnd, move, release):
+        self.user = user
+        kernel = c.WinDLL("kernel32")
+        bind(kernel.GetModuleHandleW, w.HMODULE, w.LPCWSTR)
+        self.module = kernel.GetModuleHandleW(None)
+
+        @hook_bindings(user)
+        def track(code, msg, ptr):
+            if code >= 0 and msg in (0x200, 0x202):
+                event = MouseEvent.from_address(ptr)
+                if not event.flags & 1 and event.extra != EVENT_TAG:
+                    target = move if msg == 0x200 else release
+                    user.PostMessageW(hwnd, target, event.point.x, event.point.y)
+            return user.CallNextHookEx(None, code, msg, ptr)
+
+        self.callback = track
+
+    def start(self):
+        if not self.handle:
+            self.handle = self.user.SetWindowsHookExW(14, self.callback, self.module, 0)
+
+    def stop(self):
+        if self.handle:
+            self.user.UnhookWindowsHookEx(self.handle)
+            self.handle = None
 
 
 class Hooks:
@@ -111,16 +163,15 @@ class Hooks:
     def pump(self):  # pragma: no cover - Windows message pump
         u = self.user = c.WinDLL("user32")
         kernel = c.WinDLL("kernel32")
-        kernel.GetModuleHandleW.restype = w.HMODULE
-        proc = c.WINFUNCTYPE(c.c_ssize_t, c.c_int, w.WPARAM, w.LPARAM)
-        u.SetWindowsHookExW.argtypes = [c.c_int, proc, w.HMODULE, w.DWORD]
-        u.SetWindowsHookExW.restype = w.HANDLE
-        u.UnhookWindowsHookEx.argtypes = [w.HANDLE]
-        u.CallNextHookEx.argtypes = [w.HANDLE, c.c_int, w.WPARAM, w.LPARAM]
-        u.CallNextHookEx.restype = c.c_ssize_t
+        messages(u)
+        bind(kernel.GetModuleHandleW, w.HMODULE, w.LPCWSTR)
+        bind(u.PostThreadMessageW, w.BOOL, w.DWORD, w.UINT, w.WPARAM, w.LPARAM)
+        bind(u.GetDoubleClickTime, w.UINT)
+        bind(u.GetSystemMetrics, c.c_int, c.c_int)
+        bind(u.PeekMessageW, w.BOOL, c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT)
+        proc = hook_bindings(u)
         u.WindowFromPoint.argtypes = [w.POINT]
         u.WindowFromPoint.restype = w.HWND
-        u.DispatchMessageW.restype = c.c_ssize_t
         classifier = Classifier(self.geometry, os.getenv("PARTYLINE_DRIVE_HOTKEY", "ctrl+space"),
                                 u.GetDoubleClickTime()/1000, (u.GetSystemMetrics(36)//2,
                                                               u.GetSystemMetrics(37)//2))
@@ -142,7 +193,7 @@ class Hooks:
                             m = MouseEvent.from_address(ptr)
                             event = classifier.mouse(msg, m.point.x, m.point.y, now, m.extra, m.flags & 1,
                                                      u.WindowFromPoint(m.point), self.hud.hwnd,
-                                                     self.hud.talk_at)
+                                                     self.hud.talk_at, self.hud.scale)
                         if event:
                             self.emit(event)
                 except Exception:

@@ -869,25 +869,24 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
     async def test_short_vad_take_discard_does_not_cancel_prior_finalized_take(self):
         from partyline_helper.drive_audio import Microphone
 
-        emitted = []
-        mic = Microphone(self.session.id, lambda b: emitted.append(b))
-        mic.endpoint = None
+        from partyline_helper.drive_vad import FRAME_BYTES, PAUSE
+        from tests.test_helper_drive_media import tones
+
+        mic = Microphone(self.session.id, None)
         mic.source = lambda: SimpleNamespace(start=lambda _s: None, stop=lambda: [])
         mic.toggle(lambda: None)
-        voice = struct.pack("<h", 4000) * 1600
-        quiet = b"\x00\x00" * 1600
-        # 1. Valid take (4 voiced + 8 quiet frames) -> finalized.
-        mic.endpoint.feed(voice * 4 + quiet * 8)
-        while not mic.queue.empty():
-            emitted.append(mic.queue.get_nowait())
-        valid_packets = list(emitted)
-        emitted.clear()
-        # 2. Short noise take (2 voiced + 8 quiet frames) -> per-take cancel=True (stop_listening=False).
-        mic.endpoint.feed(voice * 2 + quiet * 8)
-        while not mic.queue.empty():
-            emitted.append(mic.queue.get_nowait())
-        discard_packets = list(emitted)
-        emitted.clear()
+        mic.endpoint.feed(tones(4) + bytes(PAUSE * FRAME_BYTES))
+        valid_packets = [packet for _, packet in mic.queue]
+        self.assertTrue(decode_binary(valid_packets[-1])[0].final)
+        mic.queue.clear()
+        # Simulate an endpoint discarding an open take without shutting down the listener.
+        mic.endpoint.feed(tones(3))
+        self.assertTrue(mic.speaking)
+        mic.endpoint.put(b"", cancel=True)
+        discard_packets = [packet for _, packet in mic.queue]
+        cancel, _ = decode_binary(discard_packets[-1])
+        self.assertTrue(cancel.hands_free and cancel.cancel)
+        self.assertFalse(cancel.final or cancel.stop_listening)
 
         gate_entered = asyncio.Event()
         release_gate = asyncio.Event()

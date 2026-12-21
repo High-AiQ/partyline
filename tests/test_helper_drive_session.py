@@ -12,6 +12,8 @@ from partyline_helper.drive_hud import Card
 from partyline_helper.drive_hud_win32 import Window
 from partyline_helper.drive_input import EVENT_TAG
 from partyline_helper.drive_session import Drive
+from partyline_helper.drive_protocol import decode_binary
+from partyline_helper.drive_overlay import Note
 from tests.helper_socket import Pipe, until
 from tests.screen_helper_fakes import FakeDesktop, FakeSocket, FakeTerminal
 
@@ -32,7 +34,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.session = make_session(FakeSocket())
         self.socket = self.session.socket
         self.drive = self.session.drive
-        self.assertEqual(self.drive.open(), ["drive"])
+        self.assertEqual(self.drive.open(), ["drive", "drive_needs_input"])
         self.addAsyncCleanup(self.drive.close)
         await self.session.dispatch(dict(type="drive_start", session_id="s", audio_cancel=True))
         self.grant = self.drive.active
@@ -124,15 +126,15 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         events = Classifier(self.grant.encoder.geometry)
         hud = Window(self.drive.control)
         hud.user, hud.scale = Mock(), 1
-        hud.update(Card("idle"))
+        hud.painted = Card("idle")
 
         for ignored in (dict(tag=EVENT_TAG), dict(injected=True)):
-            self.assertIsNone(events.mouse(0x201, 280, 180, 0, hwnd=5, hud=5, talk_at=hud.talk_at, **ignored))
+            self.assertIsNone(events.mouse(0x201, 74, 76, 0, hwnd=5, hud=5, talk_at=hud.talk_at, **ignored))
 
         def click():
-            self.grant.event(events.mouse(0x201, 280, 180, 0, hwnd=5, hud=5, talk_at=hud.talk_at))
-            hud.dispatch(5, 0x201, 0, 180 << 16 | 280)
-            self.assertIsNone(events.mouse(0x202, -10, -10, .3, hwnd=9, hud=5))
+            self.assertIsNone(events.mouse(0x201, 74, 76, 0, hwnd=5, hud=5, talk_at=hud.talk_at))
+            hud.dispatch(5, 0x201, 0, 76 << 16 | 74)
+            self.grant.event(events.mouse(0x202, 74, 76, .3, hwnd=5, hud=5, talk_at=hud.talk_at))
             hud.dispatch(5, 0x202, 0, 0)
 
         click()
@@ -141,9 +143,10 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.grant.event({"talk": False})
         device.stop.assert_not_called()
         await self.hold()
-        mic.endpoint.feed(b"\xff\x10"*3200)
-        # Hands-Free VAD onset must NOT interrupt held keys/actions before server is_for_me classification.
+        mic.endpoint.feed(bytes(range(97))*40)
         self.assertTrue(self.grant.actions.held)
+        await self.send("press", key="tab")
+        await self.ack()
         self.assertEqual(self.drive.hud.update.call_args.args[0].mic, "Speaking")
         self.grant.update(Card("listening", "Listening"))
         self.assertFalse(self.grant.actions.held)
@@ -159,6 +162,74 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(device.stop.call_count, 2)
         self.assertTrue(self.socket.messages["drive_user_input"].empty())
 
+    async def test_live_audio_negotiation_and_keyboard_fallback(self):
+        await self.session.dispatch(dict(type="drive_start", session_id="new", live_audio=True))
+        grant = self.drive.active
+        device = Mock()
+        device.read.return_value = [bytes(1024)]
+        device.stop.return_value = []
+        grant.mic.source = lambda: device
+
+        async def audio():
+            async with asyncio.timeout(1):
+                while True:
+                    kind, meta, data = decode_binary(await self.socket.binaries.get())
+                    if kind == 2:
+                        self.assertEqual(meta["session_id"], "new")
+                        return meta, data
+
+        grant.event({"hands_free": True})
+        self.assertIsNone(grant.mic.endpoint)
+        grant.event({"talk": True})
+        grant.event({"talk": False})
+        device.stop.assert_not_called()
+        device.start.call_args.args[0]()
+        meta, data = await audio()
+        self.assertEqual((meta["stream"], meta["final"], data), (True, False, bytes(1024)))
+        grant.event({"hands_free": True})
+        self.assertTrue(meta["hands_free"])
+        self.assertEqual(await audio(), (dict(meta, cancel=True, stop_listening=True), b""))
+        grant.event({"talk": True})
+        grant.event({"talk": False})
+        ptt, _ = await audio()
+        self.assertNotIn("stream", ptt)
+        self.assertNotIn("hands_free", ptt)
+        self.assertTrue((await audio())[0]["final"])
+
+    async def test_note_mapping_clear_stale_session_and_emergency_stop(self):
+        await self.session.dispatch(dict(type="drive_start", session_id="new", max_long_edge=100))
+        layer = self.drive.hud.overlay
+        layer.reset_mock()
+        msg = dict(type="drive_overlay", session_id="new", action="set", text="Choose", x=99, y=49,
+                   size="xl", color="red", theme="light")
+        await self.session.dispatch(dict(msg, session_id="s"))
+        layer.assert_not_called()
+        await self.session.dispatch(msg)
+        layer.assert_called_once_with(Note("Choose", (99, 99), "red", "xl", "light", 1.5, (-100, 0)))
+        await self.session.dispatch(dict(msg, action="clear"))
+        layer.assert_called_with(None)
+        await self.session.dispatch(dict(msg, x=None, y=None))
+        self.assertIsNone(layer.call_args.args[0].anchor)
+        self.drive.active.event({"kind": "escape_double"})
+        layer.assert_called_with(None)
+        layer.reset_mock()
+        await self.session.dispatch(msg)
+        layer.assert_not_called()
+
+    async def test_needs_input_releases_and_caption_resets_on_disconnect(self):
+        await self.hold()
+        await self.session.dispatch(dict(type="drive_hud", session_id="s", status="needs_input",
+                                         caption="Select\nthis"))
+        card = self.drive.hud.update.call_args.args[0]
+        self.assertEqual((card.status, card.caption), ("needs_input", "Select this"))
+        self.assertFalse(self.grant.actions.held)
+        await self.send("press", key="tab")
+        await self.ack(False)
+        self.drive.control({"disconnect": True})
+        self.assertEqual((await self.socket.next("drive_disconnect"))["session_id"], "s")
+        self.drive.hud.overlay.assert_called_with(None)
+        self.assertFalse(self.drive.hud.update.call_args.args[0].caption)
+
     async def test_legacy_server_gets_only_push_to_talk(self):
         await self.session.dispatch(dict(type="drive_start", session_id="legacy"))
         grant = self.drive.active
@@ -167,7 +238,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         grant.mic.source = lambda: device
         grant.update(Card("idle", "Connected"))
         legacy = self.drive.hud.update.call_args.args[0]
-        self.assertIsNone(legacy.button(280, 180))
+        self.assertIsNone(legacy.button(74, 76))
         grant.event({"hands_free": True})
         device.start.assert_not_called()
         grant.event({"talk": True})
@@ -276,7 +347,7 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         self.helper = asyncio.create_task(self.session.run())
         self.addAsyncCleanup(self.shutdown)
         await until(lambda: "desk" in self.hub.devices)
-        self.assertEqual(self.hub.devices["desk"]["capabilities"], ["drive"])
+        self.assertEqual(self.hub.devices["desk"]["capabilities"], ["drive", "drive_needs_input"])
         self.session.status.drive_toggle()
         await until(lambda: self.hub.drive.active and self.hub.drive.active.latest)
         self.remote = self.hub.drive.active
@@ -329,131 +400,31 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         self.grant.hooks.stop.assert_called_once()
 
     async def test_helper_live_audio_hands_free_captions_and_overlays(self):
-        from partyline_helper.drive_hud import OverlayCard, render, render_overlay
-        from partyline_helper.drive_protocol import decode_binary
+        from partyline_helper.drive_hud import EXPANDED, render
+        from partyline_helper.drive_overlay import render as render_overlay
 
-        # 1. HUD captions render cleanly and drive_overlay dispatches without unsupported error.
-        overlay_win = Mock()
-        session = Session(FakeSocket(), FakeDesktop(), FakeTerminal(), "Desk")
-        session.drive = Drive(session, window=Mock(), hooks=Mock(), injector=Mock(),
-                              frames=frames, overlay=lambda: overlay_win)
-        self.assertEqual(session.drive.open(), ["drive"])
-        self.addAsyncCleanup(session.drive.close)
-        overlay_win.start.assert_called_once()
+        self.assertFalse(self.grant.live_audio)
+        self.assertTrue(self.grant.can_listen)
+        self.remote.record_chat("assistant", "Select one", "question")
+        await self.remote.hud("needs_input", "Select one", target={"x": 20, "y": 10}, caption="Which one?")
+        await until(lambda: self.grant.card.status == "needs_input")
+        card = self.grant.card
+        self.assertEqual((card.text, card.caption), ("Select one", "Which one?"))
+        self.assertEqual(card.target, {"x": 20, "y": 10})
+        self.assertEqual(card.messages[0]["text"], "Select one")
+        self.assertEqual((card.owner, card.line), (self.remote.owner.owner_label, self.remote.line_name))
+        self.assertEqual(render(card).size, EXPANDED)
 
-        await session.dispatch(dict(type="drive_start", session_id="live1",
-                                    audio_cancel=True, live_audio=True))
-        grant = session.drive.active
-        self.assertTrue(grant.live_audio)
-        self.assertTrue(grant.mic.live_audio)
-
-        # Live caption on drive_hud populates Card.caption and renders cleanly.
-        await session.dispatch(dict(type="drive_hud", session_id="live1", status="listening",
-                                    text="Listening", owner_label="Human", line_name=None,
-                                    caption="scroll down"))
-        self.assertEqual(grant.card.caption, "scroll down")
-        self.assertEqual(render(grant.card).size, (386, 218))
-
-        # drive_overlay set maps JPEG coords to physical monitor pixels and renders cleanly.
-        await session.dispatch(dict(type="drive_overlay", session_id="live1", action="set",
-                                    text="Hello overlay", x=20, y=10, color="#ff00aa",
-                                    size="lg", theme="light"))
-        self.assertIsInstance(session.drive.overlays.current, OverlayCard)
-        overlay_win.show.assert_called_once()
-        shown_card, shown_point, shown_bounds = overlay_win.show.call_args.args
-        self.assertEqual(shown_card.text, "Hello overlay")
-        self.assertEqual(shown_point, grant.encoder.geometry.physical(20, 10))
-        self.assertEqual(shown_bounds, (-100, 0, 100, 100))
-        self.assertGreater(render_overlay(shown_card).size[0], 100)
-        self.assertFalse(any(m.get("type") == "error" for m in session.socket.sent))
-
-        # Secondary monitor placement keeps negative coordinates on the selected display, and
-        # single-axis requests preserve the supplied coordinate while defaulting the omitted axis.
-        from partyline_helper.drive_capture import Geometry
-        from partyline_helper.drive_overlay_win32 import OverlayController, overlay_rect
-
-        left_geo = Geometry(-1920, 0, 1920, 1080, 1280, 720)
-        sec_win = Mock()
-        ctrl = OverlayController(lambda: sec_win)
-        ctrl.open()
-        ctrl.apply({"action": "set", "text": "Secondary", "x": 280, "y": 80}, left_geo)
-        _, sec_point, sec_bounds = sec_win.show.call_args.args
-        self.assertEqual(sec_bounds, (-1920, 0, 0, 1080))
-        pos_x, pos_y = overlay_rect(sec_bounds, (200, 50), sec_point)
-        self.assertLess(pos_x, -1000)
-        self.assertEqual(pos_x, sec_point[0])
-        self.assertEqual(pos_y, sec_point[1])
-
-        ctrl.apply({"action": "set", "text": "X only", "x": 280}, left_geo)
-        _, x_only_point, _ = sec_win.show.call_args.args
-        self.assertEqual(x_only_point[0], sec_point[0])
-        self.assertIsNone(x_only_point[1])
-        ox, oy = overlay_rect(sec_bounds, (200, 50), x_only_point)
-        self.assertEqual((ox, oy), (sec_point[0], 24))
-
-        ctrl.apply({"action": "set", "text": "Y only", "y": 80}, left_geo)
-        _, y_only_point, _ = sec_win.show.call_args.args
-        self.assertIsNone(y_only_point[0])
-        self.assertEqual(y_only_point[1], sec_point[1])
-        ox2, oy2 = overlay_rect(sec_bounds, (200, 50), y_only_point)
-        self.assertEqual((ox2, oy2), (-1920 + (1920 - 200) // 2, sec_point[1]))
-
-        # Hands-Free VAD speaking onset on helper must NOT pause or cancel an active action.
-        grant.paused = False
-        grant.mic.endpoint = SimpleNamespace(speaking=True)
-        grant.mic_changed()
-        self.assertFalse(grant.paused)
-        grant.mic.endpoint = None
-
-        # drive_overlay clear hides overlay cleanly.
-        await session.dispatch(dict(type="drive_overlay", session_id="live1", action="clear"))
-        self.assertIsNone(session.drive.overlays.current)
-        overlay_win.clear.assert_called_once()
-
-        # 2. With live_audio=True, Hands-free toggle streams audio with stream=True, hands_free=True,
-        #    and toggle-off sends cancel=True, stream=True.
-        class FakeMicSource:
-            def start(self, signal):
-                self.signal = signal
-
-            def read(self):
-                return [b"\x01\x02" * 160]
-
-            def stop(self):
-                return []
-
-        async def next_audio():
-            while True:
-                raw = await asyncio.wait_for(session.socket.binaries.get(), 1)
-                kind, meta, payload = decode_binary(raw)
-                if kind == 2:
-                    return meta, payload
-
-        grant.mic.source = FakeMicSource
-        grant.event({"hands_free": True})
-        self.assertTrue(grant.mic.streaming)
-        grant.mic.device.signal()
-        meta, payload = await next_audio()
-        self.assertTrue(meta["stream"])
-        self.assertTrue(meta["hands_free"])
-        self.assertFalse(meta["final"])
-        self.assertEqual(len(payload), 320)
-
-        grant.event({"hands_free": True})
-        self.assertFalse(grant.mic.streaming)
-        cancel_meta, _ = await next_audio()
-        self.assertTrue(cancel_meta["cancel"])
-        self.assertTrue(cancel_meta["stream"])
-
-        # 3. With live_audio=False, batch Hands-free takes tag hands_free=True while PTT omits it.
-        await session.dispatch(dict(type="drive_start", session_id="batch1",
-                                    audio_cancel=True, live_audio=False))
-        batch_grant = session.drive.active
-        self.assertFalse(batch_grant.live_audio)
-        batch_grant.mic._put_hands_free(b"\x01\x02", final=True)
-        hf_meta, _ = await next_audio()
-        self.assertTrue(hf_meta["hands_free"])
-        self.assertNotIn("stream", hf_meta)
-        batch_grant.mic.put(b"\x01\x02", final=True)
-        ptt_meta, _ = await next_audio()
-        self.assertNotIn("hands_free", ptt_meta)
+        layer = self.drive.hud.overlay
+        for x, y, anchor in [(20, 10, (-80, 10)), (20, None, (-80, None)), (None, 10, (None, 10))]:
+            layer.reset_mock()
+            await self.remote.set_overlay(text="Choose", x=x, y=y, color="#ff00aa", size="lg", theme="light")
+            await until(lambda: layer.called)
+            note = layer.call_args.args[0]
+            self.assertEqual(note.anchor, anchor)
+            self.assertEqual(note.ink, "#ff00aa")
+            self.assertGreater(render_overlay(note, 1, (200, 100)).width, 100)
+        layer.reset_mock()
+        await self.remote.clear_overlay()
+        await until(lambda: layer.called)
+        layer.assert_called_once_with(None)
