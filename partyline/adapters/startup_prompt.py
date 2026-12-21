@@ -6,6 +6,8 @@ import asyncio
 from contextlib import asynccontextmanager
 import re
 
+from partyline.adapters.argv_budget import cleanup_prompt_files
+
 
 class StartupPromptGuard:
     """Serialize the first paste behind any configured terminal dialog."""
@@ -91,6 +93,7 @@ class StartupPromptGuard:
 
     def abort_startup_prompt(self) -> None:
         """Unblock startup waiters after exit without claiming any delivery."""
+        cleanup_prompt_files(self)
         self._startup_prompt_result = False
         self._startup_prompt_delivery.set()
         self.wake_delivery_waiters()

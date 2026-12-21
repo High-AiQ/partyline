@@ -25,6 +25,7 @@ import json
 import os
 from partyline.adapters.events import watch_files
 
+from partyline.adapters.argv_budget import bounded_startup_prompt, stage_resume_prompt
 from partyline.adapters.base import Adapter as BaseAdapter
 from partyline.adapters.session_seed import seed, seed_private_file
 from partyline.adapters.bundled.codex.resume_usage import tail_history_with_usage
@@ -98,7 +99,7 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
         cmd = list(self.att["command"]) or ["codex"]
         if self.resume:
             cmd = [cmd[0], "resume", self.att["cli_session"], *cmd[1:]]
-            if prompt := getattr(self, "_startup_prompt", ""):
+            if prompt := bounded_startup_prompt(self):
                 cmd.append(prompt)
         cmd = self.mcp_argv(cmd)
         if limit := int(self.att.get("auto_compact_tokens") or 0):
@@ -115,14 +116,7 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
         """
         if not self.resume or not messages:
             return False
-        prompt = self.format_digest(messages)
-        if not prompt.strip():
-            return False
-        self._startup_prompt = prompt
-        # The startup prompt is the first real wake after a resume, so output
-        # from this turn is no longer leftover speech from before the restart.
-        self._silent_until_wake = False
-        return True
+        return stage_resume_prompt(self, messages)
 
     def _find_rollout(self) -> str | None:
         """The rollout that records this activation's claim token.

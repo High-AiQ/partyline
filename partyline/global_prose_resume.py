@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from .adapters.argv_budget import cleanup_prompt_file
 from .global_prose_delivery import (
     DELIVERY_WAIT_SECONDS,
     LIVE,
@@ -74,6 +75,7 @@ def reset_one_shot_riders(att: dict, adapter=None) -> None:
 def _discard_staged_prompt(adapter) -> None:
     if hasattr(adapter, "_startup_prompt"):
         adapter._startup_prompt = ""
+    cleanup_prompt_file(adapter)
     if hasattr(adapter, "_silent_until_wake"):
         adapter._silent_until_wake = bool(getattr(adapter, "resume", False))
 
