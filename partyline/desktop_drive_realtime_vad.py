@@ -2,9 +2,32 @@
 
 import math
 
-DEFAULT_SILENCE_S, DEFAULT_SILENCE_RMS = 0.55, 300.0
-DEFAULT_SPEECH_RATIO, DEFAULT_TRANSCRIPT_IDLE_S = 2.2, 1.0
+DEFAULT_SILENCE_S, DEFAULT_SILENCE_RMS = 0.95, 300.0
+DEFAULT_SPEECH_RATIO, DEFAULT_TRANSCRIPT_IDLE_S = 2.2, 1.4
 DEFAULT_MAX_IDLE_AUDIO_S = 12.0
+OPENAI_REALTIME_URL = "wss://api.openai.com/v1/realtime?intent=transcription"
+OPENAI_SAMPLE_RATE, COMPATIBLE_SAMPLE_RATE = 24000, 16000
+DELTA_EVENTS = frozenset({"conversation.item.input_audio_transcription.delta",
+                          "transcription.delta", "delta"})
+DONE_EVENTS = frozenset({"conversation.item.input_audio_transcription.completed",
+                         "transcription.done", "done"})
+
+
+def event_has_turn_detection(event: dict) -> bool:
+    """Return True if a session.updated event advertises server-side turn detection."""
+    sess = event.get("session") if isinstance(event.get("session"), dict) else {}
+    audio = sess.get("audio") if isinstance(sess.get("audio"), dict) else {}
+    audio_in = audio.get("input") if isinstance(audio.get("input"), dict) else {}
+    td = event.get("turn_detection") or sess.get("turn_detection") or audio_in.get("turn_detection")
+    return isinstance(td, dict) and bool(td)
+
+
+def openai_session_update(model: str) -> dict:
+    return {"type": "session.update", "session": {"type": "transcription", "audio": {"input": {
+        "format": {"type": "audio/pcm", "rate": OPENAI_SAMPLE_RATE},
+        "transcription": {"model": model},
+        "turn_detection": {"type": "semantic_vad", "eagerness": "auto"},
+    }}}}
 
 _DOWN_TAU_S, _UP_TAU_S = 0.15, 0.55
 _SEED_STEADY_S, _STEADY_ADAPT_S = 0.20, 1.0
@@ -42,14 +65,21 @@ class AdaptiveEndpoint:
         else:
             self._pending_commits.add(kind)
 
-    def consume_commit(self, *, has_transcript: bool) -> bool:
+    def cancel_client_commits(self) -> None:
+        self._pending_commits.difference_update(("commit", "silence"))
+        self._idle_commit_gen = None
+
+    def consume_commit(self, *, has_transcript: bool, allow_acoustic: bool = True) -> str | None:
         pending, idle_gen = self._pending_commits.copy(), self._idle_commit_gen
         self._pending_commits.clear()
         self._idle_commit_gen = None
         idle_ok = idle_gen == self.transcript_gen and has_transcript
-        reset_ok = ("reset" in pending and not has_transcript and self.max_idle_audio_s > 0
-                    and self.idle_audio_s + _EPS >= self.max_idle_audio_s)
-        return "commit" in pending or "silence" in pending or idle_ok or reset_ok
+        if (allow_acoustic and ("commit" in pending or "silence" in pending)) or idle_ok:
+            return "commit"
+        if ("reset" in pending and not has_transcript and not self.has_speech
+                and self.max_idle_audio_s > 0 and self.idle_audio_s + _EPS >= self.max_idle_audio_s):
+            return "reset"
+        return None
 
     def reset_utterance(self) -> None:
         self.has_speech = self._speculative_seed = False
@@ -108,12 +138,12 @@ class AdaptiveEndpoint:
         self._update_steady(rms, duration_s)
         if self._adapt_floor(rms, duration_s, has_transcript=has_transcript):
             self.has_speech, self.silent_s = True, 0.0
-            self._pending_commits.difference_update(("commit", "silence"))
+            self._pending_commits.difference_update(("commit", "silence", "reset"))
         elif self.has_speech:
             self.silent_s += duration_s
             if self.silent_s + _EPS >= self.silence_duration_s:
                 return "commit"
-        if (not has_transcript and self.max_idle_audio_s > 0
+        if (not has_transcript and not self.has_speech and self.max_idle_audio_s > 0
                 and self.idle_audio_s + _EPS >= self.max_idle_audio_s):
             return "reset"
         return None

@@ -207,6 +207,45 @@ class ActiveLoopTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ov_turns, 1)
             self.assertEqual(out.summary, "Updated display.")
 
+    async def test_turn_diagnostic_log_is_safe_and_say_nudge_deduplicates_chat(self):
+        async def secret_turn(*args, **kwargs):
+            yield ToolCall("say", {"text": "SECRET_OVERLAY_TEXT"})
+            yield ToolCall("click", {"x": 42, "y": 17})
+            yield ToolCall("done", {"text": "SECRET_DONE_TEXT"})
+
+        with patch("partyline.desktop_drive_loop.stream_plan", secret_turn), \
+                self.assertLogs("partyline.desktop_drive_loop", level="INFO") as logs:
+            res = await self.session.run(text="SECRET_USER_SPEECH")
+        self.assertTrue(res.ok)
+        turn_logs = [line for line in logs.output if "desktop drive turn=" in line]
+        self.assertEqual(len(turn_logs), 1)
+        self.assertIn("desktop drive turn=0 tools=['say', 'click', 'done'] actions=1", turn_logs[0])
+        for forbidden in ("SECRET_OVERLAY_TEXT", "SECRET_DONE_TEXT", "SECRET_USER_SPEECH", "42", "17"):
+            self.assertNotIn(forbidden, turn_logs[0])
+
+        # A say-nudged turn repeating the same text via say, done, or plain text records no duplicate.
+        for second in (
+            ToolCall("say", {"text": "Already checked. "}),
+            ToolCall("done", {"text": "Already checked. "}),
+            "Already checked.\n",
+        ):
+            self.session.chat.clear()
+            calls = 0
+
+            async def repeated(*args, second_item=second, **kwargs):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    yield ToolCall("say", {"text": "Already checked."})
+                else:
+                    yield second_item
+
+            with patch("partyline.desktop_drive_loop.stream_plan", repeated):
+                out = await self.session.run(text="check once")
+            self.assertTrue(out.ok)
+            assistant_msgs = [m["text"] for m in self.session.view()["messages"] if m["role"] == "assistant"]
+            self.assertEqual(assistant_msgs, ["Already checked."])
+
     async def test_invalid_tool_call_fails_closed_and_record_usage_hook_fires(self):
         async def bad_tool(*args, **kwargs):
             yield ToolCall("click", {"x": "oops", "y": 10})
