@@ -10,9 +10,7 @@ DEFAULT_MAX_IDLE_AUDIO_S = 12.0
 
 _DOWN_TAU_S = 0.15
 _UP_TAU_S = 0.55
-_STEADY_DRIFT_TAU_S = 0.90
 _SEED_STEADY_S = 0.20
-_DRIFT_STEADY_S = 1.50
 _STEADY_TOLERANCE = 0.35
 _STEADY_MIN_BAND = 50.0
 _INITIAL_AMBIENT_MULT = 5.0
@@ -36,9 +34,11 @@ class AdaptiveEndpoint:
         self.max_idle_audio_s = float(max_idle_audio_s)
         self.floor = 0.0
         self._seeded = False
+        self._speculative_seed = False
         self.has_speech = False
         self.silent_s = 0.0
         self.idle_audio_s = 0.0
+        self._peak_rms = 0.0
         self._steady_rms = 0.0
         self._steady_s = 0.0
         self._steady_frames = 0
@@ -54,6 +54,8 @@ class AdaptiveEndpoint:
         self.has_speech = False
         self.silent_s = 0.0
         self.idle_audio_s = 0.0
+        self._peak_rms = 0.0
+        self._speculative_seed = False
 
     def _update_steady(self, rms: float, duration_s: float) -> None:
         band = max(_STEADY_MIN_BAND, self._steady_rms * _STEADY_TOLERANCE)
@@ -76,19 +78,21 @@ class AdaptiveEndpoint:
             if (not has_transcript and self._steady_frames >= 2
                     and self._steady_s + _EPS >= _SEED_STEADY_S
                     and self._steady_rms <= self.base_rms * _INITIAL_AMBIENT_MULT):
-                self.floor, self._seeded = self._steady_rms, True
+                self.floor, self._seeded, self._speculative_seed = self._steady_rms, True, True
                 self.has_speech, self.silent_s = False, 0.0
                 return rms >= self.threshold
             return is_speech
-        if rms < self.floor:
+        if self._speculative_seed and rms * self.speech_ratio < self.floor:
+            self.floor, self._speculative_seed = rms, False
+            if self._peak_rms >= self.threshold:
+                self.has_speech = True
+            return rms >= self.threshold
+        if is_speech:
+            self._speculative_seed = False
+        elif rms < self.floor:
             self.floor += (rms - self.floor) * (1.0 - math.exp(-duration_s / _DOWN_TAU_S))
-        elif not is_speech:
+        else:
             self.floor += (rms - self.floor) * (1.0 - math.exp(-duration_s / _UP_TAU_S))
-        elif not has_transcript and self._steady_frames >= 2 and self._steady_s + _EPS >= _DRIFT_STEADY_S:
-            self.floor += (rms - self.floor) * (1.0 - math.exp(-duration_s / _STEADY_DRIFT_TAU_S))
-            if rms < self.threshold:
-                self.has_speech, self.silent_s = False, 0.0
-                return False
         return is_speech
 
     def feed(self, rms: float, duration_s: float, *, has_transcript: bool = False) -> str | None:
@@ -96,6 +100,7 @@ class AdaptiveEndpoint:
         if duration_s <= 0:
             return None
         self.idle_audio_s = 0.0 if has_transcript else self.idle_audio_s + duration_s
+        self._peak_rms = max(self._peak_rms, rms)
         self._update_steady(rms, duration_s)
         if self._adapt_floor(rms, duration_s, has_transcript=has_transcript):
             self.has_speech = True

@@ -37,13 +37,13 @@ class RealtimeTranscriptionStream:
                  silence_duration_s: float = DEFAULT_SILENCE_S, silence_rms: float = DEFAULT_SILENCE_RMS,
                  transcript_idle_s: float = DEFAULT_TRANSCRIPT_IDLE_S,
                  max_idle_audio_s: float = DEFAULT_MAX_IDLE_AUDIO_S,
-                 handshake_timeout: float = 10.0, openai_url: str = OPENAI_REALTIME_URL):
+                 handshake_timeout: float = 10.0, openai_url: str = OPENAI_REALTIME_URL, call_later=None):
         self.meter = SpeechMeter(settings.realtime_stt_model, on_usage)
         self.settings, self.on_partial = settings, on_partial
         self.on_final, self.on_error = on_final, on_error
         self.silence_duration_s, self.silence_rms = silence_duration_s, silence_rms
         self.transcript_idle_s, self.max_idle_audio_s = transcript_idle_s, max_idle_audio_s
-        self.handshake_timeout, self.openai_url = handshake_timeout, openai_url
+        self.handshake_timeout, self.openai_url, self._call_later = handshake_timeout, openai_url, call_later
         self.provider, _, self.model = settings.realtime_stt_model.partition(":")
         self.target_rate = OPENAI_SAMPLE_RATE if self.provider == "openai" else COMPATIBLE_SAMPLE_RATE
         self.vad = AdaptiveEndpoint(silence_duration_s=silence_duration_s, base_rms=silence_rms,
@@ -67,9 +67,8 @@ class RealtimeTranscriptionStream:
     async def start(self) -> None:
         uri, headers = self._endpoint()
         try:
-            self.ws = await websockets.connect(
-                uri, additional_headers=headers or None, open_timeout=self.handshake_timeout, close_timeout=5,
-            )
+            self.ws = await websockets.connect(uri, additional_headers=headers or None,
+                                               open_timeout=self.handshake_timeout, close_timeout=5)
             if self.provider == "openai":
                 await self._send_json({"type": "session.update", "session": {
                     "type": "transcription", "audio": {"input": {
@@ -114,7 +113,8 @@ class RealtimeTranscriptionStream:
     def _arm_timer(self, attr: str, delay: float, callback) -> None:
         self._cancel_timers(attr)
         if not self.closed and self.provider != "openai":
-            setattr(self, attr, asyncio.get_running_loop().call_later(max(0.0, delay), callback))
+            schedule = self._call_later or asyncio.get_running_loop().call_later
+            setattr(self, attr, schedule(max(0.0, delay), callback))
 
     def _on_transcript_idle(self) -> None:
         self.transcript_idle_timer = None

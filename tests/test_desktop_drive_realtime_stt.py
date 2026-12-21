@@ -337,6 +337,7 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_noisy_audio_with_transcript_deltas_commits_after_transcript_idle(self):
         commits = []
         finals = []
+        partial_ready = asyncio.Event()
         done = asyncio.Event()
 
         async def handler(ws):
@@ -354,10 +355,15 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
                     commits.append(msg)
                     await ws.send(json.dumps({"type": "transcription.done", "text": "open settings"}))
 
+        async def on_partial(text):
+            if text == "open settings":
+                partial_ready.set()
+
         async def on_final(text):
             finals.append(text)
             done.set()
 
+        clock = _FakeTimerClock()
         async with websockets.serve(handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             settings = DriveSettings(
@@ -365,22 +371,21 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
                 realtime_stt_base_url=f"http://127.0.0.1:{port}",
             )
             stream = RealtimeTranscriptionStream(
-                settings,
-                on_partial=lambda _t: asyncio.sleep(0),
-                on_final=on_final,
-                silence_duration_s=5.0,
-                transcript_idle_s=0.10,
+                settings, on_partial=on_partial, on_final=on_final,
+                silence_duration_s=0.55, transcript_idle_s=1.0, call_later=clock.call_later,
             )
             await stream.start()
-            noisy_chunk = _tone_pcm16(800, 600)
+            noisy_chunk = _tone_pcm16(1280, 600)  # 80 ms at 600 RMS (>300 RMS)
             self.assertGreaterEqual(pcm16_rms(noisy_chunk), 500.0)
-            # Keep feeding noisy >=500 RMS frames past transcript_idle_s without ever dropping below 300 RMS.
-            for _ in range(8):
-                await stream.send_audio(noisy_chunk, 16000, 1)
-                await asyncio.sleep(0.03)
-                if done.is_set():
-                    break
-            await asyncio.wait_for(done.wait(), 1.0)
+            await stream.send_audio(noisy_chunk, 16000, 1)
+            await stream.send_audio(noisy_chunk, 16000, 1)
+            await asyncio.wait_for(partial_ready.wait(), 2.0)
+            # Keep streaming noisy >=500 RMS frames; transcript_idle_s commits after 1.0 s of no new words.
+            clock.advance(0.50)
+            await stream.send_audio(noisy_chunk, 16000, 1)
+            self.assertEqual(commits, [])
+            clock.advance(0.50)
+            await asyncio.wait_for(done.wait(), 2.0)
             await stream.close()
 
         self.assertEqual(len(commits), 1)
@@ -389,20 +394,30 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_steady_ambient_noise_adapts_floor_and_commits_after_speech(self):
         commits = []
         finals = []
+        ambient_seen = asyncio.Event()
         done = asyncio.Event()
 
         async def handler(ws):
             await ws.send(json.dumps({"type": "session.created", "id": "sess-amb"}))
+            appends = 0
             async for raw in ws:
                 msg = json.loads(raw)
-                if msg["type"] == "input_audio_buffer.commit" and msg.get("final") is True:
+                if msg["type"] == "input_audio_buffer.append":
+                    appends += 1
+                    if appends == 5:
+                        ambient_seen.set()
+                elif msg["type"] == "input_audio_buffer.commit" and msg.get("final") is True:
                     commits.append(msg)
                     await ws.send(json.dumps({"type": "transcription.done", "text": "scroll down"}))
+
+        async def noop(_text):
+            return None
 
         async def on_final(text):
             finals.append(text)
             done.set()
 
+        clock = _FakeTimerClock()
         async with websockets.serve(handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             settings = DriveSettings(
@@ -410,44 +425,86 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
                 realtime_stt_base_url=f"http://127.0.0.1:{port}",
             )
             stream = RealtimeTranscriptionStream(
-                settings,
-                on_partial=lambda _t: asyncio.sleep(0),
-                on_final=on_final,
-                silence_duration_s=0.20,
-                transcript_idle_s=5.0,
+                settings, on_partial=noop, on_final=on_final,
+                silence_duration_s=0.55, transcript_idle_s=1.0, call_later=clock.call_later,
             )
             await stream.start()
-            ambient = _tone_pcm16(800, 600)   # 50 ms at 600 RMS (above flat 300 RMS)
-            speech = _tone_pcm16(800, 2500)   # 50 ms at 2500 RMS
-            # 1. Steady ambient noise seeds floor ~600 RMS without triggering a spurious commit.
-            for _ in range(8):
+            ambient = _tone_pcm16(1280, 600)   # 80 ms at 600 RMS (above flat 300 RMS)
+            speech = _tone_pcm16(1280, 2500)   # 80 ms at 2500 RMS
+            # 1. 400 ms steady ambient noise seeds floor ~600 RMS without a spurious commit.
+            for _ in range(5):
                 await stream.send_audio(ambient, 16000, 1)
-            await asyncio.sleep(0.02)
+            await asyncio.wait_for(ambient_seen.wait(), 2.0)
             self.assertEqual(commits, [])
             self.assertGreaterEqual(stream.vad.floor, 500.0)
-            # 2. Louder speech crosses adaptive threshold without pulling floor up rapidly.
-            for _ in range(6):
+            # 2. 2.0 s of louder speech without partials preserves has_speech and floor.
+            for _ in range(25):
                 await stream.send_audio(speech, 16000, 1)
             self.assertTrue(stream.vad.has_speech)
             self.assertLess(stream.vad.floor, 800.0)
-            # 3. Returning to 600 RMS ambient noise accumulates silence and commits promptly.
-            for _ in range(5):
+            self.assertEqual(commits, [])
+            # 3. 560 ms return to 600 RMS ambient noise commits promptly after 0.55 s.
+            for _ in range(7):
                 await stream.send_audio(ambient, 16000, 1)
-            await asyncio.wait_for(done.wait(), 1.0)
+            await asyncio.wait_for(done.wait(), 2.0)
             await stream.close()
 
         self.assertEqual(len(commits), 1)
         self.assertEqual(finals, ["scroll down"])
 
-    async def test_repeated_transcript_deltas_reset_idle_timer_mid_sentence(self):
+    async def test_initial_speech_without_partials_commits_on_silence(self):
         commits = []
         finals = []
         done = asyncio.Event()
 
         async def handler(ws):
+            await ws.send(json.dumps({"type": "session.created", "id": "sess-init"}))
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "input_audio_buffer.commit" and msg.get("final") is True:
+                    commits.append(msg)
+                    await ws.send(json.dumps({"type": "transcription.done", "text": "press enter"}))
+
+        async def noop(_text):
+            return None
+
+        async def on_final(text):
+            finals.append(text)
+            done.set()
+
+        clock = _FakeTimerClock()
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            settings = DriveSettings(
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                realtime_stt_base_url=f"http://127.0.0.1:{port}",
+            )
+            stream = RealtimeTranscriptionStream(
+                settings, on_partial=noop, on_final=on_final,
+                silence_duration_s=0.55, transcript_idle_s=1.0, call_later=clock.call_later,
+            )
+            await stream.start()
+            # 240 ms at 1200 RMS then 560 ms at 0 RMS (80 ms frames, no partials) must commit at 0.55 s.
+            for _ in range(3):
+                await stream.send_audio(_tone_pcm16(1280, 1200), 16000, 1)
+            for _ in range(7):
+                await stream.send_audio(_silence_pcm16(1280), 16000, 1)
+            await asyncio.wait_for(done.wait(), 2.0)
+            await stream.close()
+
+        self.assertEqual(len(commits), 1)
+        self.assertEqual(finals, ["press enter"])
+
+    async def test_repeated_transcript_deltas_reset_idle_timer_mid_sentence(self):
+        commits = []
+        finals = []
+        partial_seen = asyncio.Event()
+        done = asyncio.Event()
+        words = ["please ", "open ", "the ", "terminal"]
+
+        async def handler(ws):
             await ws.send(json.dumps({"type": "session.created", "id": "sess-multi"}))
             appends = 0
-            words = ["please ", "open ", "the ", "terminal"]
             async for raw in ws:
                 msg = json.loads(raw)
                 if msg["type"] == "input_audio_buffer.append":
@@ -460,10 +517,15 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
                         "type": "transcription.done", "text": "".join(words),
                     }))
 
+        async def on_partial(text):
+            if text:
+                partial_seen.set()
+
         async def on_final(text):
             finals.append(text)
             done.set()
 
+        clock = _FakeTimerClock()
         async with websockets.serve(handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             settings = DriveSettings(
@@ -471,21 +533,21 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
                 realtime_stt_base_url=f"http://127.0.0.1:{port}",
             )
             stream = RealtimeTranscriptionStream(
-                settings,
-                on_partial=lambda _t: asyncio.sleep(0),
-                on_final=on_final,
-                silence_duration_s=5.0,
-                transcript_idle_s=0.14,
+                settings, on_partial=on_partial, on_final=on_final,
+                silence_duration_s=5.0, transcript_idle_s=1.0, call_later=clock.call_later,
             )
             await stream.start()
-            noisy = _tone_pcm16(800, 650)
-            # Deliver 4 deltas spaced 70 ms apart (>140 ms total, <140 ms between words):
-            # must NOT cut off mid-sentence, then commits promptly once deltas stop.
-            for _ in range(4):
+            noisy = _tone_pcm16(1280, 650)
+            # 4 deltas spaced 0.70 s apart (2.80 s > 1.0 s total, < 1.0 s between words):
+            # must NOT cut off mid-sentence, then commits once 1.0 s passes after final word.
+            for _ in range(len(words)):
+                partial_seen.clear()
                 await stream.send_audio(noisy, 16000, 1)
-                await asyncio.sleep(0.07)
+                await asyncio.wait_for(partial_seen.wait(), 2.0)
+                clock.advance(0.70)
                 self.assertEqual(commits, [])
-            await asyncio.wait_for(done.wait(), 1.0)
+            clock.advance(0.30)
+            await asyncio.wait_for(done.wait(), 2.0)
             await stream.close()
 
         self.assertEqual(len(commits), 1)
@@ -494,7 +556,7 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_long_dead_air_resets_silently_without_emitting_empty_final(self):
         commits = []
         finals = []
-        reset_done = asyncio.Event()
+        reset_handled = asyncio.Event()
         speech_done = asyncio.Event()
 
         async def handler(ws):
@@ -505,14 +567,18 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
                     commits.append(msg)
                     if len(commits) == 1:
                         await ws.send(json.dumps({"type": "transcription.done", "text": ""}))
-                        reset_done.set()
                     else:
                         await ws.send(json.dumps({"type": "transcription.done", "text": "next command"}))
+
+        async def on_partial(text):
+            if text == "" and len(commits) == 1:
+                reset_handled.set()
 
         async def on_final(text):
             finals.append(text)
             speech_done.set()
 
+        clock = _FakeTimerClock()
         async with websockets.serve(handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             settings = DriveSettings(
@@ -520,50 +586,100 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
                 realtime_stt_base_url=f"http://127.0.0.1:{port}",
             )
             stream = RealtimeTranscriptionStream(
-                settings,
-                on_partial=lambda _t: asyncio.sleep(0),
-                on_final=on_final,
-                silence_duration_s=0.10,
-                max_idle_audio_s=0.50,
+                settings, on_partial=on_partial, on_final=on_final,
+                silence_duration_s=0.55, max_idle_audio_s=0.80, call_later=clock.call_later,
             )
             await stream.start()
-            ambient = _tone_pcm16(800, 600)
-            for _ in range(11):  # 0.55 s > max_idle_audio_s=0.50 s
+            ambient = _tone_pcm16(1280, 600)  # 80 ms at 600 RMS
+            for _ in range(10):  # 0.80 s >= max_idle_audio_s
                 await stream.send_audio(ambient, 16000, 1)
-            await asyncio.wait_for(reset_done.wait(), 1.0)
-            await asyncio.sleep(0.03)
+            await asyncio.wait_for(reset_handled.wait(), 2.0)
             self.assertEqual(finals, [])
             # Subsequent real speech still commits and emits cleanly.
-            await stream.send_audio(_tone_pcm16(800, 3000), 16000, 1)
-            for _ in range(3):
+            await stream.send_audio(_tone_pcm16(1280, 3000), 16000, 1)
+            for _ in range(7):
                 await stream.send_audio(ambient, 16000, 1)
-            await asyncio.wait_for(speech_done.wait(), 1.0)
+            await asyncio.wait_for(speech_done.wait(), 2.0)
             await stream.close()
 
         self.assertEqual(len(commits), 2)
         self.assertEqual(finals, ["next command"])
 
-    def test_adaptive_endpoint_floor_adaptation_and_custom_base_rms(self):
-        vad = AdaptiveEndpoint(silence_duration_s=0.20, base_rms=800.0, max_idle_audio_s=10.0)
-        # Clean quiet frames respect custom base_rms.
-        self.assertIsNone(vad.feed(0.0, 0.05))
-        self.assertEqual(vad.threshold, 800.0)
-        self.assertIsNone(vad.feed(700.0, 0.05))
-        self.assertFalse(vad.has_speech)
-        self.assertIsNone(vad.feed(1200.0, 0.05))
-        self.assertTrue(vad.has_speech)
+    def test_adaptive_endpoint_preserves_speech_and_floor_adaptation(self):
+        # 1. Immediate speech at 1200 RMS (240 ms) followed by 560 ms at 0 RMS must commit at 0.55 s.
+        vad1 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
         for _ in range(3):
-            self.assertIsNone(vad.feed(0.0, 0.05))
-        self.assertEqual(vad.feed(0.0, 0.05), "commit")
+            self.assertIsNone(vad1.feed(1200.0, 0.08))
+        for _ in range(6):
+            self.assertIsNone(vad1.feed(0.0, 0.08))
+        self.assertEqual(vad1.feed(0.0, 0.08), "commit")
 
-        # Fast downward drop when ambient quiets down.
-        noisy_vad = AdaptiveEndpoint(silence_duration_s=0.20, base_rms=300.0)
+        # 2. 400 ms at 600 RMS + 2.0 s at 2500 RMS + 560 ms at 600 RMS must keep floor ~600 and commit.
+        vad2 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
+        for _ in range(5):
+            self.assertIsNone(vad2.feed(600.0, 0.08))
+        self.assertGreaterEqual(vad2.floor, 550.0)
+        for _ in range(25):
+            self.assertIsNone(vad2.feed(2500.0, 0.08))
+        self.assertTrue(vad2.has_speech)
+        self.assertLess(vad2.floor, 700.0)
         for _ in range(6):
-            noisy_vad.feed(600.0, 0.05)
-        self.assertGreaterEqual(noisy_vad.floor, 550.0)
+            self.assertIsNone(vad2.feed(600.0, 0.08))
+        self.assertEqual(vad2.feed(600.0, 0.08), "commit")
+
+        # 3. Clean quiet frames respect custom base_rms.
+        vad3 = AdaptiveEndpoint(silence_duration_s=0.20, base_rms=800.0, max_idle_audio_s=10.0)
+        self.assertIsNone(vad3.feed(0.0, 0.05))
+        self.assertEqual(vad3.threshold, 800.0)
+        self.assertIsNone(vad3.feed(700.0, 0.05))
+        self.assertFalse(vad3.has_speech)
+        self.assertIsNone(vad3.feed(1200.0, 0.05))
+        self.assertTrue(vad3.has_speech)
+        for _ in range(3):
+            self.assertIsNone(vad3.feed(0.0, 0.05))
+        self.assertEqual(vad3.feed(0.0, 0.05), "commit")
+
+        # 4. Fast downward adaptation when confirmed ambient floor drops.
+        vad4 = AdaptiveEndpoint(silence_duration_s=0.20, base_rms=300.0)
+        for _ in range(5):
+            vad4.feed(600.0, 0.08)
+        vad4.reset_utterance()
+        self.assertGreaterEqual(vad4.floor, 550.0)
         for _ in range(6):
-            noisy_vad.feed(50.0, 0.05)
-        self.assertLess(noisy_vad.floor, 200.0)
+            vad4.feed(50.0, 0.05)
+        self.assertLess(vad4.floor, 200.0)
+
+
+class _FakeTimerHandle:
+    def __init__(self, deadline: float, callback) -> None:
+        self.deadline = deadline
+        self.callback = callback
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class _FakeTimerClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.handles: list[_FakeTimerHandle] = []
+
+    def call_later(self, delay: float, callback) -> _FakeTimerHandle:
+        handle = _FakeTimerHandle(self.now + delay, callback)
+        self.handles.append(handle)
+        return handle
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+        while True:
+            due = [h for h in self.handles if not h.cancelled and h.deadline <= self.now + 1e-9]
+            if not due:
+                break
+            due.sort(key=lambda h: h.deadline)
+            handle = due[0]
+            self.handles.remove(handle)
+            handle.callback()
 
 
 class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
