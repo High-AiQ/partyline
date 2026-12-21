@@ -763,6 +763,30 @@ class SpawnEnvValidationTest(unittest.IsolatedAsyncioTestCase):
         popen.assert_not_called()
         self.assertIn("'PATH'", str(caught.exception))
 
+    def test_effective_execve_total_limit_handles_missing_rlimit_stack(self):
+        import sys
+        import types
+        from partyline.argv_limits import MAX_EXECVE_TOTAL_BYTES, effective_execve_total_limit
+
+        minimal_resource = types.SimpleNamespace(RLIMIT_AS=6, RLIM_INFINITY=-1)
+        with patch.dict(sys.modules, {"resource": minimal_resource}):
+            self.assertEqual(effective_execve_total_limit(), MAX_EXECVE_TOTAL_BYTES)
+
+        tight_resource = types.SimpleNamespace(
+            RLIMIT_STACK=3,
+            RLIM_INFINITY=-1,
+            getrlimit=lambda _which: (512 * 1024, 512 * 1024),
+        )
+        with patch.dict(sys.modules, {"resource": tight_resource}):
+            self.assertEqual(effective_execve_total_limit(), 128 * 1024 - 8 * 1024)
+
+        no_inf_resource = types.SimpleNamespace(
+            RLIMIT_STACK=3,
+            getrlimit=lambda _which: (-1, -1),
+        )
+        with patch.dict(sys.modules, {"resource": no_inf_resource}):
+            self.assertEqual(effective_execve_total_limit(), MAX_EXECVE_TOTAL_BYTES)
+
 
 class GlobalProseResumeRevalidationArgvTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):

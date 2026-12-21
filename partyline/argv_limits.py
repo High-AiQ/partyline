@@ -62,11 +62,16 @@ def effective_execve_total_limit(default: int = MAX_EXECVE_TOTAL_BYTES) -> int:
         import resource
     except ImportError:  # pragma: no cover - Windows
         return default
-    try:
-        soft, _hard = resource.getrlimit(resource.RLIMIT_STACK)
-    except (OSError, ValueError):
+    rlimit_stack = getattr(resource, "RLIMIT_STACK", None)
+    getrlimit = getattr(resource, "getrlimit", None)
+    if rlimit_stack is None or not callable(getrlimit):
         return default
-    if soft in (resource.RLIM_INFINITY, -1) or soft <= 0:
+    try:
+        soft, _hard = getrlimit(rlimit_stack)
+    except (OSError, ValueError, TypeError):
+        return default
+    rlim_infinity = getattr(resource, "RLIM_INFINITY", -1)
+    if soft in (rlim_infinity, -1) or soft <= 0:
         return default
     kernel_budget = max(128 * 1024, soft // 4) - EXECVE_STACK_SAFETY_MARGIN
     return min(default, max(32 * 1024, kernel_budget))
