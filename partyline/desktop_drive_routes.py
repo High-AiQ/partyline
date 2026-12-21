@@ -60,15 +60,19 @@ def desktop_router(hub):
         return await hub.stop(hub.session(request_principal(request)), "Disconnected")
 
     @router.post(base + "/utterance", response_model=Result)
-    async def utterance(request: Request):
+    async def utterance(request: Request, session_id: str | None = None):
         session = hub.session(human(request))
-        if request.headers.get("content-type", "").startswith("audio/"):
-            return await session.run(audio=await bounded_body(request, DEFAULT_MAX_BYTES))
+        if session_id is not None and session.id != session_id:
+            raise HTTPException(409, "Desktop session changed")
+        mime = request.headers.get("content-type", "").strip()
+        if mime.lower().startswith("audio/"):
+            audio = await bounded_body(request, DEFAULT_MAX_BYTES)
+            return await session.run(audio=audio, mime=mime, receive=request.receive)
         try:
             body = Utterance.model_validate_json(await bounded_body(request, 65536))
         except ValidationError as exc:
-            raise HTTPException(422, "Send a JSON text directive or WAV audio") from exc
-        return await session.run(text=body.text)
+            raise HTTPException(422, "Send a JSON text directive or audio") from exc
+        return await session.run(text=body.text, receive=request.receive)
 
     @router.post(line + "/request")
     async def ask(request: Request, conv_id: str, body: Ask):

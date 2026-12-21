@@ -5,10 +5,10 @@ import os
 import unittest
 import wave
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from PIL import Image
 
 from partyline.desktop_drive_commands import parse_command
@@ -16,6 +16,7 @@ from partyline.desktop_drive_decisions import DecisionAnswer, DecisionError
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_instant import instant
 from partyline.desktop_drive_protocol import Ack, Frame, UserInput, decode_binary
+from partyline.desktop_drive_routes import desktop_router
 from partyline.desktop_drive_session import DriveSession
 from partyline.desktop_drive_stt import as_wav
 
@@ -97,6 +98,41 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.session = DriveSession(self.hub, device, Owner(owner_label="Me", device_id="d",
                                                           user_id=1), None)
         self.session.frame(*decode_binary(frame(self.session.id)))
+
+    async def test_browser_disconnect_after_upload_aborts_stt_before_any_command(self):
+        self.hub.session.return_value = self.session
+        app = FastAPI()
+        app.include_router(desktop_router(self.hub))
+        scope = dict(type="http", method="POST", path="/api/desktop/utterance",
+                     query_string=f"session_id={self.session.id}".encode(),
+                     headers=[(b"content-type", b"audio/webm")],
+                     state={"principal": SimpleNamespace(kind="user")})
+        uploaded = False
+        transcribing = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def receive():
+            nonlocal uploaded
+            if not uploaded:
+                uploaded = True
+                return {"type": "http.request", "body": b"speech", "more_body": False}
+            await transcribing.wait()
+            resume.set()
+            return {"type": "http.disconnect"}
+
+        async def transcribe(*args, **kwargs):
+            transcribing.set()
+            await resume.wait()
+            return "click"
+
+        with patch("partyline.desktop_drive_loop.transcribe", transcribe):
+            await asyncio.wait_for(app(scope, receive, AsyncMock()), 1)
+        self.assertTrue(transcribing.is_set())
+        self.assertEqual(self.session.result.status, "aborted")
+        self.assertFalse(self.command.is_set())
+        self.assertFalse(self.session.busy)
+        self.assertEqual(self.session.status, "idle")
+        self.assertTrue((await self.session.run(text="undo")).ok)
 
     async def test_shortcut_skips_planner_and_capture_and_handles_negative_ack(self):
         self.session.latest = None

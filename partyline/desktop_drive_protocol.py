@@ -28,6 +28,7 @@ class Audio(SessionMessage):
     channels: Literal[1, 2]
     format: Literal["pcm16", "wav"]
     final: bool
+    cancel: bool = False
 
 
 def decode_binary(packet: bytes) -> tuple[Frame | Audio, bytes]:
@@ -66,6 +67,7 @@ class Start(SessionMessage):
     jpeg_quality: int = 75
     min_change: float = 0.003
     max_fps: int = 8
+    audio_cancel: bool = True
 
 
 class Stop(SessionMessage):

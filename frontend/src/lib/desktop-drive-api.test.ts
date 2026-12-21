@@ -197,7 +197,7 @@ describe("desktopDriveApi serialization", () => {
     expect(fetchMock.mock.calls[4]?.[1]?.method).toBe("DELETE");
   });
 
-  it("posts JSON text or raw WAV audio to /api/desktop/utterance", async () => {
+  it("posts JSON text or raw audio to /api/desktop/utterance", async () => {
     const okResult = {
       ok: true,
       status: "done",
@@ -213,15 +213,23 @@ describe("desktopDriveApi serialization", () => {
       .mockResolvedValueOnce(jsonResponse(okResult));
     vi.stubGlobal("fetch", fetchMock);
 
-    await desktopDriveApi.utteranceText("scroll down");
-    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/desktop/utterance");
+    const sessionId = "original/one";
+    await desktopDriveApi.utteranceText("scroll down", { sessionId });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/desktop/utterance?session_id=original%2Fone");
     expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ text: "scroll down" }));
 
     const raw = new Blob([new Uint8Array([82, 73, 70, 70])]);
-    await desktopDriveApi.utteranceAudio(raw);
+    await desktopDriveApi.utteranceAudio(raw, { sessionId });
     const body = fetchMock.mock.calls[1]?.[1]?.body;
     expect(body).toBeInstanceOf(Blob);
     expect((body as Blob).type).toBe("audio/wav");
+    fetchMock.mockResolvedValueOnce(jsonResponse(okResult));
+    const audio = new Blob(["speech"], { type: "audio/webm;codecs=opus" });
+    const { signal } = new AbortController();
+    await desktopDriveApi.utteranceAudio(audio, { sessionId, signal });
+    expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/desktop/utterance?session_id=original%2Fone");
+    expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(audio);
+    expect(fetchMock.mock.calls[2]?.[1]?.signal).toBe(signal);
   });
 
   it("serializes only the four DriveSettings fields on PUT /api/settings/desktop-drive", async () => {

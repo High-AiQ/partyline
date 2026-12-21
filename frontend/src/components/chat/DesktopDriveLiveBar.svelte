@@ -1,24 +1,39 @@
 <script lang="ts">
   /** Collapsible live desktop drive status and quick text/voice utterance bar. */
-  import { onDestroy } from "svelte";
+  import { untrack } from "svelte";
   import { desktopDrive } from "../../state/desktop-drive.svelte.js";
   import { pairedDevices } from "../../state/paired-devices.svelte.js";
   import { session } from "../../state/session.svelte.js";
   import { formatStatusLabel, resolveDeviceName } from "../../lib/desktop-drive-helpers";
   import { tooltip } from "../../lib/tooltip";
-  import { VoiceRecorder, browserSources } from "../../lib/voice-recorder";
-  import type { RecorderPhase } from "../../lib/voice-recorder";
-  import { driveWav } from "../../lib/desktop-drive-audio";
+  import { browserListenerSources, VoiceListener, type ListeningPhase } from "../../lib/voice-listener";
+  import { MIC_CHANGED } from "../../lib/mic-device";
+  import { handsFree } from "../../state/hands-free.svelte.js";
+  import { wire } from "../../state/wire.svelte.js";
+  import { room } from "../../state/room.svelte.js";
 
   let text = $state("");
-  let micPhase = $state<RecorderPhase>("idle");
+  let micPhase = $state<ListeningPhase>("off");
   let micError = $state<string | null>(null);
-  let recorder: VoiceRecorder | null = null;
-  let takeAbort: AbortController | null = null;
-  let takeGeneration = 0;
-  let observedSessionId: string | null = null;
-
+  let target = $state.raw<{ id: string; login: string } | null>(null);
+  let micRevision = $state(0);
   const active = $derived(desktopDrive.active);
+  const recording = $derived(target !== null);
+  const availableId = $derived(
+    wire.ready && desktopDrive.barOpen && !desktopDrive.disconnecting && active?.status !== "disconnected"
+      ? active?.session_id
+      : undefined,
+  );
+  const badge = $derived(
+    micPhase === "speaking"
+      ? "speech"
+      : desktopDrive.sendingUtterance
+        ? "sending…"
+        : micPhase === "listening"
+          ? "listening"
+          : "opening mic…",
+  );
+
   const deviceName = $derived(
     active ? resolveDeviceName(desktopDrive.devices, active.device_id, pairedDevices.devices) : "",
   );
@@ -39,30 +54,82 @@
     }
   });
   const displayError = $derived(micError ?? desktopDrive.error);
-  const recording = $derived(micPhase === "recording" || micPhase === "starting");
-
-  function cancelMicTake(): void {
-    takeGeneration++;
-    takeAbort?.abort();
-    takeAbort = null;
-    if (recorder) {
-      recorder.cancel();
-      recorder = null;
+  function toggleMic(): void {
+    micError = null;
+    if (target) {
+      target = null;
+    } else if (availableId && !document.hidden) {
+      // The composer's effect stops its listener and disposes its pending queue.
+      if (handsFree.value.enabled) handsFree.update({ enabled: false });
+      target = { id: availableId, login: session.loginIdentity() };
     }
-    micPhase = "idle";
   }
 
   $effect(() => {
-    const currentSessionId = desktopDrive.active?.session_id ?? null;
-    const visible = Boolean(currentSessionId && desktopDrive.barOpen);
-    if (!visible || currentSessionId !== observedSessionId) {
-      cancelMicTake();
+    const expected = target;
+    if (!expected) return;
+    const { id, login } = expected;
+    const valid = (): boolean =>
+      target === expected &&
+      availableId === id &&
+      !document.hidden &&
+      !handsFree.value.enabled &&
+      session.loginIdentity() === login;
+    if (!valid()) {
+      target = null;
+      return;
     }
-    observedSessionId = currentSessionId;
+
+    void micRevision;
+    const pause = handsFree.value.pauseMs;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // A directive may run longer than the next pause. Serialize completed takes.
+    const queue: Blob[] = [];
+    async function drain(): Promise<void> {
+      while (queue[0] && !signal.aborted && valid()) {
+        await desktopDrive.sendAudio(queue[0], id, login, signal);
+        queue.shift();
+      }
+    }
+
+    const listener = new VoiceListener(browserListenerSources(), {
+      onphase: (phase) => {
+        micPhase = phase;
+      },
+      ontake: (blob) => {
+        if (signal.aborted || !valid()) return;
+        if (queue.length >= 8) {
+          micError = "Desktop voice queue full. Please repeat the last instruction.";
+          return;
+        }
+        if (queue.push(blob) === 1) void drain();
+      },
+      onnotice: (message) => {
+        room.showNotice(message);
+      },
+      onerror: (message) => {
+        if (signal.aborted) return;
+        micError = message;
+        target = null;
+      },
+    });
+    untrack(() => void listener.start(pause));
+    return () => {
+      controller.abort();
+      queue.length = 0;
+      listener.stop();
+    };
   });
 
-  onDestroy(() => {
-    cancelMicTake();
+  $effect(() => {
+    const changed = (): void => {
+      micRevision++;
+    };
+    window.addEventListener(MIC_CHANGED, changed);
+    return () => {
+      window.removeEventListener(MIC_CHANGED, changed);
+    };
   });
 
   async function submitText(event: SubmitEvent): Promise<void> {
@@ -76,76 +143,8 @@
     if (result) text = "";
   }
 
-  function currentSessionId(): string | null {
-    return desktopDrive.active?.session_id ?? null;
-  }
-
-  async function sendRecordedBlob(
-    blob: Blob,
-    expectedSessionId: string,
-    expectedLogin: string,
-    expectedTake: number,
-  ): Promise<void> {
-    if (
-      expectedTake !== takeGeneration ||
-      currentSessionId() !== expectedSessionId ||
-      session.loginIdentity() !== expectedLogin
-    ) {
-      return;
-    }
-    const controller = new AbortController();
-    takeAbort = controller;
-    try {
-      const wav = blob.type === "audio/wav" ? blob : await driveWav(blob, controller.signal);
-      if (
-        controller.signal.aborted ||
-        expectedTake !== takeGeneration ||
-        currentSessionId() !== expectedSessionId ||
-        session.loginIdentity() !== expectedLogin
-      ) {
-        return;
-      }
-      await desktopDrive.sendAudio(wav, expectedSessionId, expectedLogin);
-    } catch (failure: unknown) {
-      if (controller.signal.aborted || expectedTake !== takeGeneration) return;
-      micError = failure instanceof Error ? failure.message : "Could not encode voice instruction";
-    } finally {
-      if (takeAbort === controller) takeAbort = null;
-    }
-  }
-
-  function toggleMic(): void {
-    micError = null;
-    if (recording && recorder) {
-      recorder.stop();
-      return;
-    }
-    const sessionId = desktopDrive.active?.session_id;
-    if (!sessionId) return;
-    if (typeof MediaRecorder === "undefined" || !("mediaDevices" in navigator)) {
-      micError = "Microphone recording is not available in this browser";
-      return;
-    }
-    const startedLogin = session.loginIdentity();
-    cancelMicTake();
-    const expectedTake = takeGeneration;
-    recorder = new VoiceRecorder(browserSources(), {
-      onphase: (phase) => {
-        if (expectedTake === takeGeneration) micPhase = phase;
-      },
-      onelapsed: () => undefined,
-      ontake: (blob) => {
-        void sendRecordedBlob(blob, sessionId, startedLogin, expectedTake);
-      },
-      onerror: (reason) => {
-        if (expectedTake === takeGeneration) micError = reason;
-      },
-    });
-    void recorder.start();
-  }
-
   function hideBar(): void {
-    cancelMicTake();
+    target = null;
     desktopDrive.barOpen = false;
   }
 
@@ -154,6 +153,12 @@
     desktopDrive.clearError();
   }
 </script>
+
+<svelte:document
+  onvisibilitychange={() => {
+    if (document.hidden) target = null;
+  }}
+/>
 
 {#if active && desktopDrive.barOpen}
   <section
@@ -170,10 +175,10 @@
         <span>{phaseLabel}</span>
       </span>
 
-      <span class="text-[11px] text-cream-dim" data-desktop-live-owner>
-        {active.owner_label}{#if active.line_name}
-          · «{active.line_name}»{/if}{#if deviceName}
-          on {deviceName}{/if}
+      <span class="max-w-[42%] truncate text-[11px] text-cream-dim" data-desktop-live-owner>
+        {[active.owner_label, active.line_name && `· «${active.line_name}»`, deviceName && `on ${deviceName}`]
+          .filter(Boolean)
+          .join(" ")}
       </span>
 
       <span
@@ -200,7 +205,7 @@
         id="desktopDriveUtterance"
         type="text"
         class="min-w-[160px] flex-1 bg-ink px-2.5 py-1 text-[12px] text-cream placeholder:text-cream-faint"
-        placeholder="Direct the desktop (e.g. click Submit or scroll down)…"
+        placeholder={recording ? "Pause to send" : "Direct the desktop (e.g. click Submit or scroll down)…"}
         bind:value={text}
         disabled={desktopDrive.sendingUtterance || recording}
       />
@@ -209,18 +214,29 @@
         data-desktop-mic
         class="flex-none px-2.5 py-1 text-[11px] {recording ? 'border-red/60 bg-red/15 text-red' : ''}"
         aria-pressed={recording}
-        disabled={desktopDrive.sendingUtterance}
+        aria-label="Desktop Hands-free"
+        use:tooltip={{
+          label: recording
+            ? "Stop listening"
+            : "Listen and send desktop instructions automatically. Turns off chat Hands-free.",
+        }}
+        disabled={!recording && (!availableId || desktopDrive.sendingUtterance)}
         onclick={toggleMic}
       >
-        {micPhase === "recording" ? "Stop mic" : micPhase === "starting" ? "Opening…" : "Mic"}
+        Hands-free{#if recording}
+          <span aria-hidden="true"> · {badge}</span>{/if}
       </button>
-      <button
-        type="submit"
-        class="primary flex-none px-3 py-1 text-[11px]"
-        disabled={desktopDrive.sendingUtterance || recording || !text.trim()}
-      >
-        {desktopDrive.sendingUtterance ? "Sending…" : "Send"}
-      </button>
+      {#if recording}
+        <span class="sr-only" role="status">{badge}</span>
+      {:else}
+        <button
+          type="submit"
+          class="primary flex-none px-3 py-1 text-[11px]"
+          disabled={desktopDrive.sendingUtterance || !text.trim()}
+        >
+          {desktopDrive.sendingUtterance ? "Sending…" : "Send"}
+        </button>
+      {/if}
     </form>
 
     {#if displayError}

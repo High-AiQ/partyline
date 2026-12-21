@@ -19,12 +19,18 @@ activation ends the grant. Pending requests and frames live in memory.
   Call `desktop_release()` when finished. These specialist MCP operations are also
   available through `extras`. Their HTTP equivalents are POSTs to
   `/api/conversations/{conv_id}/desktop/{request|drive|release}`.
-* The person can POST a JSON object containing `text` or a raw WAV body with
-  `Content-Type: audio/wav` to `/api/desktop/utterance`. A click or key interrupts
+* The person can POST a JSON object containing `text` or a raw audio body with
+  its `audio/*` content type to `/api/desktop/utterance`. The browser supplies
+  `?session_id=<grant>` for both forms. A stale grant returns HTTP 409.
+  Disconnecting the request cancels the running directive. A click or key interrupts
   the current directive and transfers control to the person. The person can
   continue with the same frame and pointer history. Double Escape or
   `POST /api/desktop/disconnect` ends the session. The process must request
   fresh approval after the person disconnects.
+
+The live bar’s **Hands-free** switch turns off chat Hands-Free in this tab.
+Speech sends automatically after the configured pause. Hiding the bar or tab
+stops the microphone and discards queued takes.
 
 ## Planner, decision, and voice models
 
@@ -79,7 +85,9 @@ and socket. See `partyline/desktop_drive_protocol.py` for field names and bounds
 A binary message contains one kind byte, a four-byte unsigned big-endian metadata
 length, that many bytes of UTF-8 JSON, then the payload. Kind 1 carries a JPEG
 with increasing sequence number. Kind 2 carries chunks of one WAV or interleaved
-little-endian signed PCM16 take. Set `final` on the last chunk.
+little-endian signed PCM16 take. Set `final` on the last chunk. To discard a
+partial take, send an empty audio packet with `cancel: true` and `final: false`.
+The helper enables Hands-free only when `drive_start` advertises `audio_cancel: true`.
 
 | Command verb | Fields in the JSON `args` object |
 | --- | --- |

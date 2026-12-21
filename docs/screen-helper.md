@@ -40,8 +40,13 @@ The card shows who has control and the current instruction status. A physical
 click or key interrupts a directive. Press **Esc twice** within 400 ms to end
 the session. See [Desktop Drive](desktop-drive.md) for approval and data flow.
 
-Hold **Ctrl+Space** or **Hold to Talk** to stream microphone audio. Release
-both to finish speaking. To change the shortcut, set the environment variable
+Click **Hands-free** to listen continuously. The button shows **Listening** or
+**Speaking**. Speech streams to the server after a short onset and sends after
+800 ms of quiet or 60 seconds. Background sound can also trigger it. Click
+again to discard unfinished speech and close the mic. With Hands-free off,
+hold **Ctrl+Space** to stream and release to send. Older servers that cannot
+discard a partial take show **Hotkey only**.
+To change the shortcut, set the environment variable
 `PARTYLINE_DRIVE_HOTKEY` before launching the helper, for example to
 `ctrl+shift+space`. Pick a shortcut that does not conflict with the foreground
 application. Physical keystrokes still reach that application.

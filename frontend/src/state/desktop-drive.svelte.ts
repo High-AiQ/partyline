@@ -1,5 +1,5 @@
 /** Account-scoped live desktop drive state, synced via REST bootstrap and WebSocket events. */
-import { desktopDriveApi } from "../lib/desktop-drive-api";
+import { desktopDriveApi, type UtteranceOptions } from "../lib/desktop-drive-api";
 import type {
   DesktopActiveSession,
   DesktopApproval,
@@ -154,7 +154,7 @@ export class DesktopDriveState {
     const trimmed = text.trim();
     if (!trimmed) return Promise.resolve(null);
     return this.#runUtterance(
-      (canRetry) => desktopDriveApi.utteranceText(trimmed, { canRetry }),
+      (options) => desktopDriveApi.utteranceText(trimmed, options),
       "Could not send desktop instruction",
       expectedSessionId,
       expectedLogin,
@@ -162,37 +162,42 @@ export class DesktopDriveState {
   }
 
   sendAudio(
-    wav: Blob,
+    audio: Blob,
     expectedSessionId?: string,
     expectedLogin?: string,
+    signal?: AbortSignal,
   ): Promise<DesktopUtteranceResult | null> {
     return this.#runUtterance(
-      (canRetry) => desktopDriveApi.utteranceAudio(wav, { canRetry }),
+      (options) => desktopDriveApi.utteranceAudio(audio, options),
       "Could not send desktop voice instruction",
       expectedSessionId,
       expectedLogin,
+      signal,
     );
   }
 
   async #runUtterance(
-    call: (canRetry: () => boolean) => Promise<DesktopUtteranceResult>,
+    call: (options: UtteranceOptions) => Promise<DesktopUtteranceResult>,
     fallback: string,
     expectedSessionId?: string,
     expectedLogin?: string,
+    signal?: AbortSignal,
   ): Promise<DesktopUtteranceResult | null> {
-    if (this.sendingUtterance) return null;
+    if (signal?.aborted || this.sendingUtterance) return null;
     const currentLogin = session.loginIdentity();
     const startedLogin = expectedLogin ?? currentLogin;
     if (currentLogin !== startedLogin || !this.#stateMatchesLogin(startedLogin)) return null;
     const sessionId = expectedSessionId ?? this.active?.session_id ?? null;
-    if (expectedSessionId !== undefined && this.active?.session_id !== expectedSessionId) return null;
+    if (!sessionId || this.active?.session_id !== sessionId) return null;
     const accountEpoch = this.#accountEpoch;
     const stillSession = (): boolean =>
-      this.#sameLogin(accountEpoch, startedLogin) && this.active?.session_id === sessionId;
+      !signal?.aborted &&
+      this.#sameLogin(accountEpoch, startedLogin) &&
+      this.active?.session_id === sessionId;
     this.sendingUtterance = true;
     this.error = null;
     try {
-      const result = await call(stillSession);
+      const result = await call({ sessionId, canRetry: stillSession, ...(signal && { signal }) });
       if (!stillSession()) return null;
       this.lastResult = result;
       if (!result.ok && result.summary) this.error = result.summary;
@@ -204,15 +209,12 @@ export class DesktopDriveState {
       if (accountEpoch === this.#accountEpoch) this.sendingUtterance = false;
     }
   }
-
   approve(reqId: string): Promise<DesktopActiveSession | null> {
     return this.#decide(reqId, true);
   }
-
   async decline(reqId: string): Promise<boolean> {
     return (await this.#decide(reqId, false)) !== null;
   }
-
   async #decide(reqId: string, approve: true): Promise<DesktopActiveSession | null>;
   async #decide(reqId: string, approve: false): Promise<true | null>;
   async #decide(reqId: string, approve: boolean): Promise<DesktopActiveSession | true | null> {

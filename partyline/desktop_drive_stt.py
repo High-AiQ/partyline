@@ -1,4 +1,4 @@
-"""Push-to-talk audio stays in memory and uses Partyline's default Voice preset."""
+"""Desktop voice input uses Partyline's default Voice preset."""
 
 import asyncio
 import io
@@ -35,9 +35,9 @@ def as_wav(data, meta):
     return out.getvalue()
 
 
-async def transcribe(db, data):
+async def transcribe(db, data, mime="audio/wav"):
     backend = shared_registry(db).get(None)
     status = backend.status()
     if isinstance(backend, Broken) or not status.get("available"):
         raise ValueError(status.get("reason") or "voice preset unavailable")
-    return (await asyncio.to_thread(backend.transcribe, data, "audio/wav")).text.strip()
+    return (await asyncio.to_thread(backend.transcribe, data, mime)).text.strip()

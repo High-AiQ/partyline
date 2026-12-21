@@ -98,7 +98,7 @@ async def _plan(client, session, settings, instruction, result):
     raise ValueError("turn limit reached")
 
 
-async def execute(session, text, audio, timeout, result):
+async def execute(session, text, audio, timeout, result, mime):
     failure = "Desktop command failed"
     try:
         async with asyncio.timeout(timeout):
@@ -106,7 +106,7 @@ async def execute(session, text, audio, timeout, result):
             if audio is not None:
                 failure = "Could not transcribe audio"
                 await session.hud("listening", "Transcribing")
-                text = await transcribe(session.db, audio)
+                text = await transcribe(session.db, audio, mime=mime)
                 if not text.strip() or len(text) > 4096:
                     raise ValueError("invalid speech")
             if shortcut := instant(text):

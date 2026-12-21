@@ -78,6 +78,7 @@ class Routes(DesktopFixture):
     def start(self, ws):
         start = ws.receive_json()
         self.assertEqual(start["type"], "drive_start")
+        self.assertIs(start["audio_cancel"], True)
         self.assertEqual(ws.receive_json()["status"], "idle")
         return start["session_id"]
 
@@ -193,6 +194,12 @@ class Routes(DesktopFixture):
                                               return_value="click") as stt:
             ws.send_json({"type": "drive_connect"})
             sid = self.start(ws)
+            for cancel in (False, True):
+                ws.send_bytes(packet(2, b"" if cancel else b"noise!", session_id=sid, sample_rate=16000,
+                                     channels=1, format="pcm16", final=False, cancel=cancel))
+            self.assertEqual(ws.receive_json()["status"], "listening")
+            self.assertEqual(ws.receive_json()["status"], "idle")
+            stt.assert_not_awaited()
             for final in (False, True):
                 ws.send_bytes(packet(2, b"12", session_id=sid, sample_rate=16000,
                                      channels=1, format="pcm16", final=final))
@@ -200,6 +207,8 @@ class Routes(DesktopFixture):
                 self.assertEqual(ws.receive_json()["status"], status)
             self.assertEqual(ws.receive_json()["verb"], "click")
             self.assertTrue(stt.await_args.args[-1].endswith(b"1212"))
+            self.assertNotIn(b"noise!", stt.await_args.args[-1])
+            self.assertEqual(stt.await_args.kwargs["mime"], "audio/wav")
             ws.send_json({"type": "drive_user_input", "session_id": sid, "kind": "key"})
             self.assertEqual(ws.receive_json()["status"], "paused")
             ws.send_json({"type": "drive_utterance", "session_id": sid, "text": "undo"})
@@ -209,19 +218,36 @@ class Routes(DesktopFixture):
             self.stop(ws)
             self.assertIsNone(self.client.get(BASE + "/status").json()["active"])
 
+    def test_replaced_grant_rejects_old_browser_utterances(self):
+        with self.helper() as (ws, _), patch("partyline.desktop_drive_loop.transcribe") as stt:
+            ws.send_json({"type": "drive_connect"})
+            old = self.start(ws)
+            self.client.post(BASE + "/disconnect")
+            self.stop(ws)
+            ws.send_json({"type": "drive_connect"})
+            self.assertNotEqual(self.start(ws), old)
+            path = BASE + "/utterance?session_id=" + old
+            audio = self.client.post(path, content=b"old", headers={"Content-Type": "audio/ogg"})
+            self.assertEqual(audio.status_code, 409)
+            self.assertEqual(self.client.post(path, json={"text": "click"}).status_code, 409)
+            stt.assert_not_awaited()
+            self.assertIsNone(self.hub.drive.active.task)
+
     def test_direct_audio_and_abort_in_flight(self):
         with self.helper() as (ws, _), patch("partyline.desktop_drive_loop.transcribe",
                                               return_value="right click") as stt:
             ws.send_json({"type": "drive_connect"})
             sid = self.start(ws)
             with ThreadPoolExecutor(1) as executor:
-                future = executor.submit(self.client.post, BASE + "/utterance", content=b"audio",
-                                         headers={"Content-Type": "audio/wav"})
+                future = executor.submit(self.client.post, BASE + "/utterance?session_id=" + sid,
+                                         content=b"audio",
+                                         headers={"Content-Type": "audio/webm;codecs=opus"})
                 self.assertEqual(ws.receive_json()["status"], "listening")
                 self.assertEqual(ws.receive_json()["status"], "driving")
                 cmd = ws.receive_json()
                 self.assertEqual(cmd["args"], {"button": "right"})
                 self.assertEqual(stt.await_args.args[-1], b"audio")
+                self.assertEqual(stt.await_args.kwargs["mime"], "audio/webm;codecs=opus")
                 self.assertEqual(self.client.post(BASE + "/utterance",
                                                   json={"text": "click"}).status_code, 409)
                 ws.send_json({"type": "drive_cmd_ack", "session_id": "stale", "cmd_id": cmd["cmd_id"],

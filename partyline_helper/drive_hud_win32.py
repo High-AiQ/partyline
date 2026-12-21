@@ -155,7 +155,7 @@ class Window:
                 if button == "connect":
                     self.emit({"toggle": True})
                 elif button != "talk":
-                    # Only the global hook owns Talk. Window messages can lag behind the next press.
+                    # Only the physical mouse hook may toggle hands-free.
                     u.DefWindowProcW(hwnd, 0xA1, 2, u.GetMessagePos())  # drag by caption
                 return 0
             if msg == 2:

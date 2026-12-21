@@ -25,6 +25,8 @@ class Card:
     text: str = "Connect to share this screen and give a voice instruction."
     owner: str = ""
     line: str | None = None
+    mic: str = ""
+    hands_free: bool = True
 
     @classmethod
     def from_hud(cls, message):
@@ -40,7 +42,8 @@ class Card:
 
     def button(self, x, y):
         for name, (left, top, right, bottom) in (("connect", CONNECT), ("talk", TALK)):
-            if left <= x <= right and top <= y <= bottom and (name == "connect" or self.connected):
+            if left <= x <= right and top <= y <= bottom and (
+                    name == "connect" or self.connected and self.hands_free):
                 return name
 
 
@@ -101,7 +104,7 @@ def render(card, scale=1.0):
     label(20, 65, next(wrap(card.label, font(px(14), True), px(346), 1), ""), 14, True, "#b8c9e4")
     message = card.text
     if card.status == "listening" and message == "Listening":
-        message = "Release to send your voice instruction."
+        message = "Pause to send automatically." if card.mic else "Release to send your voice instruction."
     elif card.status == "thinking" and message == "Thinking":
         message = "Reviewing the screen and your instruction."
     for row, line in enumerate(wrap(message, font(px(17), False), px(346), 3)):
@@ -110,11 +113,15 @@ def render(card, scale=1.0):
     draw.rounded_rectangle(box(*CONNECT), px(11), "#36445e" if card.connected else "#70ebc6")
     label(95, 177, "Disconnect" if card.connected else "Connect", 15, True,
           "#f4f7ff" if card.connected else "#122832", "mm")
-    listening = card.status == "listening"
-    fill = accent if listening else "#70ebc6"
-    ink = "#152333" if card.connected else "#a1afc6"
-    draw.rounded_rectangle(box(*TALK), px(11), fill if card.connected else "#25334b")
+    fill = {"Speaking": "#ff9fba", "Listening": "#8ecaff"}.get(card.mic, "#70ebc6")
+    enabled = card.connected and card.hands_free
+    ink = "#152333" if enabled else "#a1afc6"
+    draw.rounded_rectangle(box(*TALK), px(11), fill if enabled else "#25334b")
     for i, h in enumerate((3, 7, 10, 6, 3)):
         draw.line(box(207+i*4, 178-h, 207+i*4, 178+h), fill=ink, width=px(2))
-    label(289, 177, "Hold to Talk", 15, True, ink, "mm")
+    if card.mic:
+        label(289, 169, card.mic, 14, True, ink, "mm")
+        label(289, 186, "Click to stop", 12, False, ink, "mm")
+    else:
+        label(289, 177, "Hands-free" if card.hands_free else "Hotkey only", 15, True, ink, "mm")
     return image

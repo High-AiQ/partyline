@@ -34,7 +34,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.drive = self.session.drive
         self.assertEqual(self.drive.open(), ["drive"])
         self.addAsyncCleanup(self.drive.close)
-        await self.session.dispatch(dict(type="drive_start", session_id="s"))
+        await self.session.dispatch(dict(type="drive_start", session_id="s", audio_cancel=True))
         self.grant = self.drive.active
         self.calls = self.grant.actions.injector.send
 
@@ -116,46 +116,73 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         await self.ack()
         self.drive.hud.avoid.assert_called_once_with((-100, 0))
 
-    async def test_global_mouse_release_ends_hud_take_outside_card(self):
+    async def test_hud_click_toggles_only_once_and_preserves_keyboard_push_to_talk(self):
         mic = self.grant.mic
         device = Mock()
-        device.stop.return_value = [b"ab"]
+        device.stop.return_value = []
         mic.source = lambda: device
-        events = Classifier(self.grant.encoder.geometry)
-        down = events.mouse(0x201, 280, 180, 0, hwnd=5, hud=5, talk_at=lambda x, y: True)
-        self.grant.event(down)
-        self.assertEqual(mic.holds, {"hud"})
-        self.assertIsNone(events.mouse(0x202, 0, 0, .1, tag=EVENT_TAG))
-        self.assertIsNone(events.mouse(0x202, 0, 0, .2, injected=True))
-        up = events.mouse(0x202, -10, -10, .3, hwnd=9, hud=5)
-        self.grant.event(up)
-        self.assertIsNone(mic.device)
-        self.assertIsNone(events.mouse(0x202, 0, 0, .4))
-        device.stop.assert_called_once()
-        self.assertTrue(self.socket.messages["drive_user_input"].empty())
-
-    async def test_late_window_release_cannot_close_next_take(self):
-        mic = self.grant.mic
-        mic.source = lambda: SimpleNamespace(start=Mock(), stop=Mock(return_value=[]))
         events = Classifier(self.grant.encoder.geometry)
         hud = Window(self.drive.control)
         hud.user, hud.scale = Mock(), 1
         hud.update(Card("idle"))
 
-        def press():
+        for ignored in (dict(tag=EVENT_TAG), dict(injected=True)):
+            self.assertIsNone(events.mouse(0x201, 280, 180, 0, hwnd=5, hud=5, talk_at=hud.talk_at, **ignored))
+
+        def click():
             self.grant.event(events.mouse(0x201, 280, 180, 0, hwnd=5, hud=5, talk_at=hud.talk_at))
             hud.dispatch(5, 0x201, 0, 180 << 16 | 280)
+            self.assertIsNone(events.mouse(0x202, -10, -10, .3, hwnd=9, hud=5))
+            hud.dispatch(5, 0x202, 0, 0)
 
-        press()
-        self.grant.event(events.mouse(0x202, 280, 180, .1, hwnd=5, hud=5))
-        press()
-        second = mic.device
-        hud.dispatch(5, 0x202, 0, 0)
-        hud.dispatch(5, 0x215, 0, 0)
-        self.assertIs(mic.device, second)
-        second.stop.assert_not_called()
-        self.grant.event(events.mouse(0x202, 0, 0, .3))
-        second.stop.assert_called_once()
+        click()
+        self.assertEqual(self.drive.hud.update.call_args.args[0].mic, "Listening")
+        self.grant.event({"talk": True})
+        self.grant.event({"talk": False})
+        device.stop.assert_not_called()
+        await self.hold()
+        mic.endpoint.feed(b"\xff\x10"*3200)
+        self.assertFalse(self.grant.actions.held)
+        self.assertEqual(self.drive.hud.update.call_args.args[0].mic, "Speaking")
+        self.grant.update(Card("listening", "Listening"))
+        self.assertEqual(self.drive.hud.update.call_args.args[0].mic, "Speaking")
+        click()
+        self.assertIsNone(mic.device)
+        device.stop.assert_called_once()
+        self.assertFalse(self.drive.hud.update.call_args.args[0].mic)
+        self.grant.event({"talk": True})
+        self.assertEqual(mic.holds, {"keyboard"})
+        self.grant.event({"talk": False})
+        self.assertIsNone(mic.device)
+        self.assertEqual(device.stop.call_count, 2)
+        self.assertTrue(self.socket.messages["drive_user_input"].empty())
+
+    async def test_legacy_server_gets_only_push_to_talk(self):
+        await self.session.dispatch(dict(type="drive_start", session_id="legacy"))
+        grant = self.drive.active
+        device = Mock()
+        device.stop.return_value = []
+        grant.mic.source = lambda: device
+        grant.update(Card("idle", "Connected"))
+        legacy = self.drive.hud.update.call_args.args[0]
+        self.assertIsNone(legacy.button(280, 180))
+        grant.event({"hands_free": True})
+        device.start.assert_not_called()
+        grant.event({"talk": True})
+        device.start.assert_called_once()
+        grant.event({"talk": False})
+        device.stop.assert_called_once()
+        self.assertIsNone(grant.mic.endpoint)
+
+    async def test_disconnect_closes_armed_mic_and_rejects_stale_hook(self):
+        device = Mock()
+        self.grant.mic.source = lambda: device
+        self.grant.event({"hands_free": True})
+        self.drive.disconnect("Disconnected")
+        self.grant.event({"hands_free": True})
+        device.start.assert_called_once()
+        device.stop.assert_called_once()
+        self.assertIsNone(self.grant.mic.endpoint)
 
     async def test_stop_retries_transient_key_up(self):
         await self.send("hold", key="ctrl")
@@ -225,7 +252,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
     async def test_microphone_failure_and_unavailable_hook(self):
         await self.hold()
         self.grant.mic.source = Mock(side_effect=OSError)
-        self.grant.event({"talk": True, "source": "hud"})
+        self.grant.event({"hands_free": True})
         self.assertFalse(self.grant.actions.held)
         self.assertEqual((await self.socket.next("drive_disconnect"))["session_id"], "s")
         self.drive.hooks.return_value.start.side_effect = RuntimeError()

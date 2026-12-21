@@ -116,6 +116,10 @@ class Providers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await transcribe(None, b"audio-wav"), "click submit")
             registry.return_value.get.assert_called_once_with(None)
             backend.transcribe.assert_called_once_with(b"audio-wav", "audio/wav")
+            for mime in ("audio/ogg", "audio/webm;codecs=opus"):
+                with self.subTest(mime=mime):
+                    self.assertEqual(await transcribe(None, b"take", mime=mime), "click submit")
+                    backend.transcribe.assert_called_with(b"take", mime)
 
         broken = Broken("openai-compatible", "missing API key")
         with patch("partyline.desktop_drive_stt.shared_registry") as registry:

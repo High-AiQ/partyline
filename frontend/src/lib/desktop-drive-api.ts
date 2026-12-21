@@ -21,6 +21,15 @@ import type {
 
 export interface DesktopDriveCallOptions {
   canRetry?: () => boolean;
+  signal?: AbortSignal;
+}
+
+export interface UtteranceOptions extends DesktopDriveCallOptions {
+  sessionId: string;
+}
+
+function utterancePath({ sessionId }: UtteranceOptions): string {
+  return `/api/desktop/utterance?session_id=${encodeURIComponent(sessionId)}`;
 }
 
 function retryOption(options?: DesktopDriveCallOptions): { canRetry?: () => boolean } {
@@ -55,8 +64,8 @@ export const desktopDriveApi = {
       ...retryOption(options),
     }),
 
-  utteranceText: (text: string, options?: DesktopDriveCallOptions): Promise<DesktopUtteranceResult> =>
-    request("/api/desktop/utterance", {
+  utteranceText: (text: string, options: UtteranceOptions): Promise<DesktopUtteranceResult> =>
+    request(utterancePath(options), {
       schema: DesktopUtteranceResultSchema,
       method: "POST",
       body: { text },
@@ -64,12 +73,13 @@ export const desktopDriveApi = {
       ...retryOption(options),
     }),
 
-  utteranceAudio: (audio: Blob, options?: DesktopDriveCallOptions): Promise<DesktopUtteranceResult> => {
-    const wav = audio.type.startsWith("audio/") ? audio : new Blob([audio], { type: "audio/wav" });
-    return request("/api/desktop/utterance", {
+  utteranceAudio: (audio: Blob, options: UtteranceOptions): Promise<DesktopUtteranceResult> => {
+    const body = audio.type.startsWith("audio/") ? audio : new Blob([audio], { type: "audio/wav" });
+    return request(utterancePath(options), {
       schema: DesktopUtteranceResultSchema,
       method: "POST",
-      form: wav,
+      form: body,
+      ...(options.signal ? { signal: options.signal } : {}),
       fallback: "could not send desktop voice instruction",
       ...retryOption(options),
     });

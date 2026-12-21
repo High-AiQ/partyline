@@ -357,7 +357,7 @@ describe("desktopDrive reactive store", () => {
     const res = await desktopDrive.sendAudio(new Blob(["RIFF"], { type: "audio/wav" }), "sess-a");
     expect(res).toBeNull();
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
-      "/api/desktop/utterance",
+      "/api/desktop/utterance?session_id=sess-a",
       "/api/auth/refresh",
     ]);
     expect(desktopDrive.active).toMatchObject({ session_id: "sess-b" });
@@ -427,9 +427,9 @@ describe("desktopDrive reactive store", () => {
     const res = await desktopDrive.sendAudio(new Blob(["RIFF"], { type: "audio/wav" }), "sess-a");
     expect(res?.ok).toBe(true);
     expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
-      "/api/desktop/utterance",
+      "/api/desktop/utterance?session_id=sess-a",
       "/api/auth/refresh",
-      "/api/desktop/utterance",
+      "/api/desktop/utterance?session_id=sess-a",
     ]);
   });
 
