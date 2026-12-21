@@ -4,7 +4,9 @@ import unittest
 
 from PIL import Image
 
+from partyline.desktop_drive_commands import MAX_NOTE_TEXT
 from partyline.desktop_drive_tools import (
+    MAX_TEXT_LEN,
     TOOL_TO_VERB,
     anthropic_tools,
     chat_completions_tools,
@@ -53,6 +55,18 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
         self.assertEqual({t["function"]["name"] for t in cc}, expected)
         self.assertTrue(all(t["type"] == "function" and "parameters" in t["function"] for t in cc))
 
+        scroll_schemas = (
+            next(t["parameters"] for t in oa if t["name"] == "scroll"),
+            next(t["input_schema"] for t in an if t["name"] == "scroll"),
+            by_name["scroll"]["parameters"],
+            next(t["function"]["parameters"] for t in cc if t["function"]["name"] == "scroll"),
+        )
+        for schema in scroll_schemas:
+            self.assertEqual(schema["required"], ["x", "y"])
+            for axis in ("dx", "dy"):
+                self.assertEqual(schema["properties"][axis]["minimum"], -100)
+                self.assertEqual(schema["properties"][axis]["maximum"], 100)
+
     def test_validate_tool_call_canonical_mapping_and_bounds(self):
         cases = (
             ("click", {"x": 120.4, "y": 80.6}, ("click", {"x": 120, "y": 81, "button": "left"})),
@@ -64,6 +78,24 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
              ("drag", {"x1": 1, "y1": 2, "x2": 1279, "y2": 0})),
             ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": -5},
              ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": -5})),
+            ("scroll", {"x": 100, "y": 200, "dy": -5},
+             ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": -5})),
+            ("scroll", {"x": 100, "y": 200, "dx": 3},
+             ("scroll", {"x": 100, "y": 200, "dx": 3, "dy": 0})),
+            ("scroll", {"x": 100, "y": 200},
+             ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": 0})),
+            ("scroll", {"x": 100, "y": 200, "dx": None, "dy": None},
+             ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": 0})),
+            ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": -600},
+             ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": -10})),
+            ("scroll", {"x": 100, "y": 200, "dy": -300},
+             ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": -5})),
+            ("scroll", {"x": 100, "y": 200, "dy": 120},
+             ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": 2})),
+            ("scroll", {"x": 100, "y": 200, "dy": 10000},
+             ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": 100})),
+            ("scroll", {"x": 100, "y": 200, "dx": -10000, "dy": 101},
+             ("scroll", {"x": 100, "y": 200, "dx": -100, "dy": 2})),
             ("type_text", {"text": "   "}, ("type", {"text": "   "})),
             ("press_key", {"key": "Ctrl + Shift + Tab"}, ("press", {"key": "ctrl+shift+tab"})),
             ("hold_key", {"key": "Shift"}, ("hold", {"key": "shift"})),
@@ -73,6 +105,8 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             ("zoom", {"x": 10, "y": 10, "width": 50, "height": 2000},
              ("zoom", {"x": 10, "y": 10, "width": 160, "height": 720})),
             ("note", {"text": "Remember section 3"}, ("note", {"text": "Remember section 3"})),
+            ("note", {"text": "n" * 600}, ("note", {"text": "n" * MAX_NOTE_TEXT})),
+            ("note", {"text": " " * MAX_NOTE_TEXT + "tail"}, ("note", {"text": "tail"})),
             ("say", {"text": "Opening panel"}, ("say", {"text": "Opening panel"})),
             ("ask", {"text": "Proceed?"}, ("ask", {"text": "Proceed?"})),
             ("overlay", {"text": "Check", "color": "#AA11bb", "size": "lg", "theme": "light"},
@@ -100,7 +134,13 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             ("click", {"x": 10, "y": 10, "button": "side"}),
             ("click", {"x": 10, "y": 10, "extra": 1}),
             ("click", {"x": 10}),
-            ("scroll", {"x": 10, "y": 10, "dx": 0, "dy": 101}),
+            ("scroll", {"x": 10, "y": 10, "dx": 0, "dy": 10001}),
+            ("scroll", {"x": 10, "y": 10, "dx": -10001, "dy": 0}),
+            ("scroll", {"x": 10, "y": 10, "dy": float("nan")}),
+            ("scroll", {"x": 10, "y": 10, "dy": float("inf")}),
+            ("scroll", {"x": 10, "y": 10, "dy": True}),
+            ("scroll", {"x": 10, "y": 10, "dy": "down"}),
+            ("scroll", {"x": 10, "y": 10, "extra": 1}),
             ("wait", {"ms": -1}),
             ("wait", {"ms": 5001}),
             ("press_key", {"key": ";rm -rf"}),
@@ -109,7 +149,7 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             ("say", {"text": "   "}),
             ("done", {"text": "\ud800"}),
             ("note", {"text": "   "}),
-            ("note", {"text": "n" * 501}),
+            ("note", {"text": "n" * (MAX_TEXT_LEN + 1)}),
             ("zoom", {"x": 10, "y": 10, "width": 0}),
             ("zoom", {"x": 10, "y": 10, "height": -10}),
             ("overlay", {"color": "red"}),
@@ -120,6 +160,19 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             with self.subTest(name=name, args=args):
                 with self.assertRaises(ValueError):
                     validate_tool_call(name, args, 1280, 720)
+
+        for args in (
+            {"x": 10, "y": 10, "dx": 0, "dy": 10001},
+            {"x": 10, "y": 10, "dx": -10001, "dy": 0},
+            {"x": 10, "y": 10, "dy": float("nan")},
+            {"x": 10, "y": 10, "dy": float("inf")},
+            {"x": 10, "y": 10, "dy": True},
+            {"x": 10, "y": 10, "dy": "down"},
+            {"x": 10, "y": 10, "extra": 1},
+        ):
+            with self.subTest(scroll_invalid=args):
+                with self.assertRaisesRegex(ValueError, "^invalid scroll$"):
+                    validate_tool_call("scroll", args, 1280, 720)
 
 
 class CropRoiTests(unittest.TestCase):

@@ -3,12 +3,12 @@ import unittest
 
 from PIL import Image
 from ctypes.wintypes import RECT
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from partyline_helper import runtime
 from partyline_helper.drive_hud import BADGES, Card, font, render, wrap
 from partyline_helper.drive_hooks import DragTracker, MouseEvent
-from partyline_helper.drive_hud_win32 import DRAG_END, DRAG_MOVE, REDRAW, Window, placement
+from partyline_helper.drive_hud_win32 import AVOID, DRAG_END, DRAG_MOVE, REDRAW, Window, placement
 from partyline_helper.drive_layered import configure, create, exclude, present
 from partyline_helper.drive_overlay import Note, lines_for, position, render as render_note
 from partyline_helper.drive_overlay_win32 import Overlay
@@ -16,6 +16,15 @@ from partyline_helper.drive_input import EVENT_TAG
 from partyline_helper.status import Status
 from partyline_helper.tray import Tray
 from tests.test_helper_windows import FAKE_BACKEND
+
+
+def connected_window(emit):
+    window = Window(emit)
+    window.visible = True
+    window.card = window.painted = Card("idle")
+    window.scale, window.hwnd = 1, 99
+    window.user = Mock()
+    return window
 
 
 class HudTests(unittest.TestCase):
@@ -66,12 +75,87 @@ class HudTests(unittest.TestCase):
         self.assertIsNone(placement(rect, area, [(887, 11)], render(Card())))
         self.assertEqual(placement(rect, area, [(960, 42), (86, 44)], render(Card())), (12, 972))
 
+    def test_message_pump_ready_without_showing_disconnected_window(self):
+        window = Window(Mock())
+        u = Mock()
+        u.CreateWindowExW.side_effect = [12, 13]
+        u.GetDpiForWindow.return_value = 96
+        u.GetMessageW.return_value = 0
+        with (patch.object(c, "WinDLL", create=True, return_value=u),
+              patch.object(c, "WINFUNCTYPE", c.CFUNCTYPE, create=True),
+              patch("sys.getwindowsversion", create=True, return_value=Mock(build=22000))):
+            window.pump()
+        self.assertTrue(window.ready.is_set())
+        u.ShowWindow.assert_called_once_with(12, 0)
+        u.UpdateLayeredWindow.assert_not_called()
+
+    @patch("partyline_helper.drive_hud_win32.present")
+    def test_hidden_until_connected_and_recentered_after_disconnect(self, present):
+        window = Window(Mock())
+        u = window.user = Mock()
+        window.gdi, window.tracker = Mock(), Mock()
+        window.scale, window.hwnd = 1.5, 12
+        window.area = RECT(100, 40, 1920, 1080)
+        window.paint(initial=True)
+        self.assertFalse(window.visible)
+        u.ShowWindow.assert_called_once_with(12, 0)
+        present.assert_not_called()
+
+        def connect():
+            window.update(Card(status="idle"))
+            window.dispatch(12, REDRAW, 0, 0)
+            self.assertTrue(window.visible)
+            image, pos = present.call_args.args[-2:]
+            self.assertEqual((image.size, pos), ((222, 144), (899, 55)))
+            u.ShowWindow.assert_called_with(12, 8)
+            u.GetWindowRect.assert_not_called()
+
+        connect()
+        window.update(Card(status="disconnected", text="Stopped"))
+        window.dispatch(12, REDRAW, 0, 0)
+        self.assertFalse(window.visible)
+        self.assertFalse(window.talk_at(111, 48))
+        self.assertEqual(window.avoid((111, 48)), 1)
+        self.assertEqual(window.dispatch(12, AVOID, 0, 0), 1)
+        u.ScreenToClient.assert_not_called()
+        u.SendMessageW.assert_not_called()
+        u.ShowWindow.assert_called_with(12, 0)
+        present.assert_called_once()
+        connect()
+        self.assertEqual(present.call_count, 2)
+        self.assertEqual(u.ShowWindow.call_args_list, [call(12, 0), call(12, 8)] * 2)
+        u.PostQuitMessage.assert_not_called()
+
+    @patch("partyline_helper.drive_hud_win32.present")
+    def test_disconnect_cancels_caption_reveal_and_drag(self, present):
+        window = connected_window(Mock())
+        window.gdi, window.tracker = Mock(), Mock()
+        window.area = RECT(0, 0, 1920, 1080)
+        window.card = Card("idle", caption="Next")
+        window.paint(initial=True)
+        window.user.SetTimer.assert_called_once()
+        window.user.GetAsyncKeyState.return_value = 0x8000
+        window.rect = lambda: RECT(880, 10, 1040, 110)
+        window.dispatch(99, 0x201, 1, 32 << 16 | window.surface.width//2)
+        self.assertIsNotNone(window.drag)
+        window.update(Card())
+        window.dispatch(99, REDRAW, 0, 0)
+        self.assertIsNone(window.drag)
+        window.tracker.stop.assert_called_once()
+        window.user.KillTimer.assert_called_once_with(99, 1)
+        window.dispatch(99, DRAG_END, 100, 0)
+        window.dispatch(99, 0x201, 1, 76 << 16 | 74)
+        window.user.SetWindowPos.assert_not_called()
+        window.emit.assert_not_called()
+        present.assert_called_once()
+
     @patch("partyline_helper.drive_hud_win32.present")
     def test_work_area_center_and_caption_reveal_keep_controls_aligned(self, present):
         window = Window(Mock())
         window.user, window.gdi = Mock(), Mock()
         window.scale, window.hwnd = 1.5, 12
         window.area = RECT(0, 40, 1920, 1080)
+        window.card = Card("idle")
         window.paint(initial=True)
         self.assertEqual(present.call_args.args[-1], (849, 55))
         window.rect = lambda: RECT(849, 55, 1071, 199)
@@ -91,26 +175,23 @@ class HudTests(unittest.TestCase):
         window.card = Card("idle")
         window.paint()
         self.assertEqual(present.call_args.args[-2].size, (222, 144))
+        window.user.ShowWindow.assert_called_once_with(12, 8)
 
     def test_click_drag_and_native_messages_never_own_talk(self):
         events = []
-        window = Window(events.append)
-        u = window.user = Mock()
-        window.scale, window.hwnd = 1, 99
+        window = connected_window(events.append)
+        u = window.user
         window.area = RECT(0, 0, 1920, 1080)
         u.GetMessageExtraInfo.return_value = EVENT_TAG
-        window.dispatch(99, 0x201, 0, 76 << 16 | 74)
+        window.dispatch(99, 0x201, 0, 76 << 16 | 119)
         self.assertFalse(events)
         u.GetMessageExtraInfo.return_value = 0
         u.GetAsyncKeyState.return_value = 0x8000
         window.dispatch(99, 0x201, 0, 76 << 16 | 74)
-        window.painted = Card("idle")
-        window.dispatch(99, 0x201, 0, 76 << 16 | 74)
         window.dispatch(99, 0x201, 0, 76 << 16 | 119)
-        self.assertEqual(events, [{"connect": True}, {"disconnect": True}])
+        self.assertEqual(events, [{"disconnect": True}])
         window.tracker = Mock()
         window.rect = lambda: RECT(10, 10, 158, 106)
-        window.painted = Card()
         window.dispatch(99, 0x201, 0, 32 << 16 | 74)
         window.tracker.start.assert_called_once()
         window.dispatch(99, DRAG_MOVE, 100, 0)
@@ -118,13 +199,12 @@ class HudTests(unittest.TestCase):
         window.dispatch(99, 0x202, 0, 32 << 16 | 74)
         self.assertIsNone(window.drag)
         window.tracker.stop.assert_called()
-        self.assertEqual(len(events), 2)
+        self.assertEqual(len(events), 1)
         u.PostQuitMessage.assert_not_called()
 
     def test_temporary_hook_follows_outside_drag_until_release(self):
-        window = Window(Mock())
-        u = window.user = Mock()
-        window.scale, window.hwnd = 1, 99
+        window = connected_window(Mock())
+        u = window.user
         window.area = RECT(0, 0, 1920, 1080)
         window.rect = lambda: RECT(10, 10, 158, 106)
         u.GetMessageExtraInfo.return_value = 0
@@ -154,9 +234,8 @@ class HudTests(unittest.TestCase):
     def test_drag_uses_physical_primary_button_on_press_and_redraw(self):
         for swapped, primary in ((0, 1), (1, 2)):
             with self.subTest(swapped=swapped):
-                window = Window(Mock())
-                window.scale, window.hwnd = 1, 99
-                u = window.user = Mock()
+                window = connected_window(Mock())
+                u = window.user
                 window.tracker = Mock()
                 window.rect = lambda: RECT(10, 10, 158, 106)
                 u.GetSystemMetrics.return_value = swapped
@@ -176,23 +255,21 @@ class HudTests(unittest.TestCase):
                 self.assertIsNone(window.drag)
 
     def test_quick_click_released_before_hook_installation(self):
-        window = Window(Mock())
-        window.scale, window.hwnd = 1, 99
-        window.user, window.tracker = Mock(), Mock()
+        window = connected_window(Mock())
+        window.tracker = Mock()
         window.user.GetAsyncKeyState.return_value = 0
         window.rect = lambda: RECT(10, 10, 158, 106)
         window.dispatch(99, 0x201, 1, 32 << 16 | 74)
         window.tracker.stop.assert_called()
         window.dispatch(99, 0x202, 0, 32 << 16 | 74)
         self.assertIsNone(window.drag)
-        window.emit.assert_called_once_with({"connect": True})
+        window.emit.assert_not_called()
 
     def test_drag_never_suppresses_redraw_after_missed_release(self):
-        window = Window(Mock())
-        u = window.user = Mock()
+        window = connected_window(Mock())
+        u = window.user
         window.tracker = Mock()
         window.paint = Mock()
-        window.scale, window.hwnd = 1, 99
         window.rect = lambda: RECT(10, 10, 158, 106)
         u.GetAsyncKeyState.return_value = 0x8000
         window.dispatch(99, 0x201, 1, 32 << 16 | 74)

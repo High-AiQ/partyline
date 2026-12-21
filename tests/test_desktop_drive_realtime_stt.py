@@ -31,6 +31,7 @@ from partyline.desktop_drive_local_realtime import (
 )
 from partyline.desktop_drive_protocol import Ack, decode_binary
 from partyline.desktop_drive_realtime_stt import (
+    AdaptiveEndpoint,
     RealtimeSTTError,
     RealtimeTranscriptionStream,
     pcm16_rms,
@@ -332,6 +333,608 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
             await stream.start()
         self.assertIn("Could not connect to the live transcription server", str(ctx.exception))
         self.assertTrue(stream.closed)
+
+    async def test_noisy_audio_with_transcript_deltas_commits_after_transcript_idle(self):
+        commits = []
+        finals = []
+        partial_ready = asyncio.Event()
+        done = asyncio.Event()
+
+        async def handler(ws):
+            await ws.send(json.dumps({"type": "session.created", "id": "sess-noisy"}))
+            appends = 0
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "input_audio_buffer.append":
+                    appends += 1
+                    if appends == 1:
+                        await ws.send(json.dumps({"type": "transcription.delta", "delta": "open "}))
+                    elif appends == 2:
+                        await ws.send(json.dumps({"type": "transcription.delta", "delta": "settings"}))
+                elif msg["type"] == "input_audio_buffer.commit" and msg.get("final") is True:
+                    commits.append(msg)
+                    await ws.send(json.dumps({"type": "transcription.done", "text": "open settings"}))
+
+        async def on_partial(text):
+            if text == "open settings":
+                partial_ready.set()
+
+        async def on_final(text):
+            finals.append(text)
+            done.set()
+
+        clock = _FakeTimerClock()
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            settings = DriveSettings(
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                realtime_stt_base_url=f"http://127.0.0.1:{port}",
+            )
+            stream = RealtimeTranscriptionStream(
+                settings, on_partial=on_partial, on_final=on_final,
+                silence_duration_s=0.55, transcript_idle_s=1.0, call_later=clock.call_later,
+            )
+            await stream.start()
+            noisy_chunk = _tone_pcm16(1280, 600)  # 80 ms at 600 RMS (>300 RMS)
+            self.assertGreaterEqual(pcm16_rms(noisy_chunk), 500.0)
+            await stream.send_audio(noisy_chunk, 16000, 1)
+            await stream.send_audio(noisy_chunk, 16000, 1)
+            await asyncio.wait_for(partial_ready.wait(), 2.0)
+            # Keep streaming noisy >=500 RMS frames; transcript_idle_s commits after 1.0 s of no new words.
+            clock.advance(0.50)
+            await stream.send_audio(noisy_chunk, 16000, 1)
+            self.assertEqual(commits, [])
+            clock.advance(0.50)
+            await asyncio.wait_for(done.wait(), 2.0)
+            await stream.close()
+
+        self.assertEqual(len(commits), 1)
+        self.assertEqual(finals, ["open settings"])
+
+    async def test_steady_ambient_noise_adapts_floor_and_commits_after_speech(self):
+        commits = []
+        finals = []
+        ambient_seen = asyncio.Event()
+        done = asyncio.Event()
+
+        async def handler(ws):
+            await ws.send(json.dumps({"type": "session.created", "id": "sess-amb"}))
+            appends = 0
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "input_audio_buffer.append":
+                    appends += 1
+                    if appends == 5:
+                        ambient_seen.set()
+                elif msg["type"] == "input_audio_buffer.commit" and msg.get("final") is True:
+                    commits.append(msg)
+                    await ws.send(json.dumps({"type": "transcription.done", "text": "scroll down"}))
+
+        async def noop(_text):
+            return None
+
+        async def on_final(text):
+            finals.append(text)
+            done.set()
+
+        clock = _FakeTimerClock()
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            settings = DriveSettings(
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                realtime_stt_base_url=f"http://127.0.0.1:{port}",
+            )
+            stream = RealtimeTranscriptionStream(
+                settings, on_partial=noop, on_final=on_final,
+                silence_duration_s=0.55, transcript_idle_s=1.0, call_later=clock.call_later,
+            )
+            await stream.start()
+            ambient = _tone_pcm16(1280, 600)   # 80 ms at 600 RMS (above flat 300 RMS)
+            speech = _tone_pcm16(1280, 2500)   # 80 ms at 2500 RMS
+            # 1. 400 ms steady ambient noise seeds floor ~600 RMS without a spurious commit.
+            for _ in range(5):
+                await stream.send_audio(ambient, 16000, 1)
+            await asyncio.wait_for(ambient_seen.wait(), 2.0)
+            self.assertEqual(commits, [])
+            self.assertGreaterEqual(stream.vad.floor, 500.0)
+            # 2. 2.0 s of louder speech without partials preserves has_speech and floor.
+            for _ in range(25):
+                await stream.send_audio(speech, 16000, 1)
+            self.assertTrue(stream.vad.has_speech)
+            self.assertLess(stream.vad.floor, 800.0)
+            self.assertEqual(commits, [])
+            # 3. 560 ms return to 600 RMS ambient noise commits promptly after 0.55 s.
+            for _ in range(7):
+                await stream.send_audio(ambient, 16000, 1)
+            await asyncio.wait_for(done.wait(), 2.0)
+            await stream.close()
+
+        self.assertEqual(len(commits), 1)
+        self.assertEqual(finals, ["scroll down"])
+
+    async def test_initial_speech_without_partials_commits_on_silence(self):
+        commits = []
+        finals = []
+        done = asyncio.Event()
+
+        async def handler(ws):
+            await ws.send(json.dumps({"type": "session.created", "id": "sess-init"}))
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "input_audio_buffer.commit" and msg.get("final") is True:
+                    commits.append(msg)
+                    await ws.send(json.dumps({"type": "transcription.done", "text": "press enter"}))
+
+        async def noop(_text):
+            return None
+
+        async def on_final(text):
+            finals.append(text)
+            done.set()
+
+        clock = _FakeTimerClock()
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            settings = DriveSettings(
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                realtime_stt_base_url=f"http://127.0.0.1:{port}",
+            )
+            stream = RealtimeTranscriptionStream(
+                settings, on_partial=noop, on_final=on_final,
+                silence_duration_s=0.55, transcript_idle_s=1.0, call_later=clock.call_later,
+            )
+            await stream.start()
+            # 240 ms at 1200 RMS then 560 ms at 0 RMS (80 ms frames, no partials) must commit at 0.55 s.
+            for _ in range(3):
+                await stream.send_audio(_tone_pcm16(1280, 1200), 16000, 1)
+            for _ in range(7):
+                await stream.send_audio(_silence_pcm16(1280), 16000, 1)
+            await asyncio.wait_for(done.wait(), 2.0)
+            await stream.close()
+
+        self.assertEqual(len(commits), 1)
+        self.assertEqual(finals, ["press enter"])
+
+    async def test_repeated_transcript_deltas_reset_idle_timer_mid_sentence(self):
+        commits = []
+        finals = []
+        partial_seen = asyncio.Event()
+        done = asyncio.Event()
+        words = ["please ", "open ", "the ", "terminal"]
+
+        async def handler(ws):
+            await ws.send(json.dumps({"type": "session.created", "id": "sess-multi"}))
+            appends = 0
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "input_audio_buffer.append":
+                    if appends < len(words):
+                        await ws.send(json.dumps({"type": "transcription.delta", "delta": words[appends]}))
+                    appends += 1
+                elif msg["type"] == "input_audio_buffer.commit" and msg.get("final") is True:
+                    commits.append(msg)
+                    await ws.send(json.dumps({
+                        "type": "transcription.done", "text": "".join(words),
+                    }))
+
+        async def on_partial(text):
+            if text:
+                partial_seen.set()
+
+        async def on_final(text):
+            finals.append(text)
+            done.set()
+
+        clock = _FakeTimerClock()
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            settings = DriveSettings(
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                realtime_stt_base_url=f"http://127.0.0.1:{port}",
+            )
+            stream = RealtimeTranscriptionStream(
+                settings, on_partial=on_partial, on_final=on_final,
+                silence_duration_s=5.0, transcript_idle_s=1.0, call_later=clock.call_later,
+            )
+            await stream.start()
+            noisy = _tone_pcm16(1280, 650)
+            # 4 deltas spaced 0.70 s apart (2.80 s > 1.0 s total, < 1.0 s between words):
+            # must NOT cut off mid-sentence, then commits once 1.0 s passes after final word.
+            for _ in range(len(words)):
+                partial_seen.clear()
+                await stream.send_audio(noisy, 16000, 1)
+                await asyncio.wait_for(partial_seen.wait(), 2.0)
+                clock.advance(0.70)
+                self.assertEqual(commits, [])
+            clock.advance(0.30)
+            await asyncio.wait_for(done.wait(), 2.0)
+            await stream.close()
+
+        self.assertEqual(len(commits), 1)
+        self.assertEqual(finals, ["please open the terminal"])
+
+    async def test_long_dead_air_resets_silently_without_emitting_empty_final(self):
+        commits = []
+        finals = []
+        reset_handled = asyncio.Event()
+        speech_done = asyncio.Event()
+
+        async def handler(ws):
+            await ws.send(json.dumps({"type": "session.created", "id": "sess-dead"}))
+            async for raw in ws:
+                msg = json.loads(raw)
+                if msg["type"] == "input_audio_buffer.commit" and msg.get("final") is True:
+                    commits.append(msg)
+                    if len(commits) == 1:
+                        await ws.send(json.dumps({"type": "transcription.done", "text": ""}))
+                    else:
+                        await ws.send(json.dumps({"type": "transcription.done", "text": "next command"}))
+
+        async def on_partial(text):
+            if text == "" and len(commits) == 1:
+                reset_handled.set()
+
+        async def on_final(text):
+            finals.append(text)
+            speech_done.set()
+
+        clock = _FakeTimerClock()
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            settings = DriveSettings(
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                realtime_stt_base_url=f"http://127.0.0.1:{port}",
+            )
+            stream = RealtimeTranscriptionStream(
+                settings, on_partial=on_partial, on_final=on_final,
+                silence_duration_s=0.55, max_idle_audio_s=0.80, call_later=clock.call_later,
+            )
+            await stream.start()
+            ambient = _tone_pcm16(1280, 600)  # 80 ms at 600 RMS
+            for _ in range(10):  # 0.80 s >= max_idle_audio_s
+                await stream.send_audio(ambient, 16000, 1)
+            await asyncio.wait_for(reset_handled.wait(), 2.0)
+            self.assertEqual(finals, [])
+            # Subsequent real speech still commits and emits cleanly.
+            await stream.send_audio(_tone_pcm16(1280, 3000), 16000, 1)
+            for _ in range(7):
+                await stream.send_audio(ambient, 16000, 1)
+            await asyncio.wait_for(speech_done.wait(), 2.0)
+            await stream.close()
+
+        self.assertEqual(len(commits), 2)
+        self.assertEqual(finals, ["next command"])
+
+    async def test_transcript_idle_commit_waits_for_inflight_append_accounting(self):
+        wire = []
+        usage_events = []
+        finals = []
+        append2_paused = asyncio.Event()
+        release_drain = asyncio.Event()
+        appends = 0
+
+        class PausingWS:
+            async def send(self, raw: str) -> None:
+                nonlocal appends
+                msg = json.loads(raw)
+                wire.append(msg)
+                if msg["type"] == "input_audio_buffer.append":
+                    appends += 1
+                    if appends == 2:
+                        append2_paused.set()
+                        await release_drain.wait()
+
+            async def close(self) -> None:
+                return None
+
+        async def noop(_text):
+            return None
+
+        async def on_final(text):
+            finals.append(text)
+
+        clock = _FakeTimerClock()
+        settings = DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL)
+        stream = RealtimeTranscriptionStream(
+            settings, on_partial=noop, on_final=on_final,
+            on_usage=lambda **kw: usage_events.append(kw),
+            silence_duration_s=5.0, transcript_idle_s=1.0, call_later=clock.call_later,
+        )
+        stream.ws = PausingWS()
+        stream._generation_open = True
+
+        chunk = _tone_pcm16(1280, 600)  # 80 ms at 16 kHz
+        await stream.send_audio(chunk, 16000, 1)
+        await stream._handle_event({"type": "transcription.delta", "delta": "open"})
+
+        # Pause append #2 mid-send (written to wire, awaiting drain), then fire the 1.0 s idle timer.
+        append2_task = asyncio.create_task(stream.send_audio(chunk, 16000, 1))
+        await asyncio.wait_for(append2_paused.wait(), 2.0)
+        clock.advance(1.0)
+        await asyncio.sleep(0)
+        # Timer-driven commit must wait for append #2 accounting instead of committing only 0.08 s.
+        self.assertIsNotNone(stream.commit_task)
+        self.assertFalse(stream.commit_task.done())
+        self.assertEqual([m["type"] for m in wire],
+                         ["input_audio_buffer.append", "input_audio_buffer.append"])
+
+        release_drain.set()
+        await asyncio.wait_for(append2_task, 2.0)
+        await asyncio.wait_for(stream.commit_task, 2.0)
+        self.assertEqual([m["type"] for m in wire], [
+            "input_audio_buffer.append", "input_audio_buffer.append", "input_audio_buffer.commit",
+        ])
+        self.assertTrue(wire[-1].get("final"))
+
+        await stream._handle_event({"type": "transcription.done", "text": "open"})
+        await stream.close()
+        self.assertEqual(finals, ["open"])
+        self.assertEqual(len(usage_events), 1)
+        self.assertAlmostEqual(usage_events[0]["audio_seconds"], 0.16, places=6)
+
+    async def test_fresh_transcript_delta_cancels_queued_idle_commit_under_send_lock(self):
+        wire = []
+        usage_events = []
+        finals = []
+        append2_paused = asyncio.Event()
+        release_drain = asyncio.Event()
+        appends = 0
+
+        class PausingWS:
+            async def send(self, raw: str) -> None:
+                nonlocal appends
+                msg = json.loads(raw)
+                wire.append(msg)
+                if msg["type"] == "input_audio_buffer.append":
+                    appends += 1
+                    if appends == 2:
+                        append2_paused.set()
+                        await release_drain.wait()
+
+            async def close(self) -> None:
+                return None
+
+        async def noop(_text):
+            return None
+
+        async def on_final(text):
+            finals.append(text)
+
+        clock = _FakeTimerClock()
+        settings = DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL)
+        stream = RealtimeTranscriptionStream(
+            settings, on_partial=noop, on_final=on_final,
+            on_usage=lambda **kw: usage_events.append(kw),
+            silence_duration_s=5.0, transcript_idle_s=1.0, call_later=clock.call_later,
+        )
+        stream.ws = PausingWS()
+        stream._generation_open = True
+
+        chunk = _tone_pcm16(1280, 600)  # 80 ms at 16 kHz
+        await stream.send_audio(chunk, 16000, 1)
+        await stream._handle_event({"type": "transcription.delta", "delta": "open "})
+
+        # Pause append #2 at drain, queue idle commit at t=1.0, then receive a new word at t=1.1.
+        append2_task = asyncio.create_task(stream.send_audio(chunk, 16000, 1))
+        await asyncio.wait_for(append2_paused.wait(), 2.0)
+        clock.advance(1.0)
+        await asyncio.sleep(0)
+        stale_commit_task = stream.commit_task
+        self.assertIsNotNone(stale_commit_task)
+
+        clock.advance(0.1)
+        await stream._handle_event({"type": "transcription.delta", "delta": "settings"})
+        self.assertIsNotNone(stream.transcript_idle_timer)
+
+        # Releasing append #2 must NOT send the stale t=1.0 commit or cancel the fresh t=2.1 timer.
+        release_drain.set()
+        await asyncio.wait_for(append2_task, 2.0)
+        await asyncio.wait_for(stale_commit_task, 2.0)
+        self.assertEqual([m["type"] for m in wire],
+                         ["input_audio_buffer.append", "input_audio_buffer.append"])
+        self.assertIsNotNone(stream.transcript_idle_timer)
+        self.assertFalse(stream.transcript_idle_timer.cancelled)
+
+        # Still no commit before t=2.1, then commits cleanly at t=2.1 with full 0.16 s accounted.
+        clock.advance(0.9)
+        await asyncio.sleep(0)
+        self.assertEqual(len(wire), 2)
+        clock.advance(0.1)
+        await asyncio.wait_for(stream.commit_task, 2.0)
+        self.assertEqual([m["type"] for m in wire], [
+            "input_audio_buffer.append", "input_audio_buffer.append", "input_audio_buffer.commit",
+        ])
+        self.assertTrue(wire[-1].get("final"))
+
+        await stream._handle_event({"type": "transcription.done", "text": "open settings"})
+        await stream.close()
+        self.assertEqual(finals, ["open settings"])
+        self.assertEqual(len(usage_events), 1)
+        self.assertAlmostEqual(usage_events[0]["audio_seconds"], 0.16, places=6)
+
+    async def test_fresh_partial_cancels_queued_dead_air_reset_under_send_lock(self):
+        wire = []
+        finals = []
+        append_paused = asyncio.Event()
+        release_drain = asyncio.Event()
+        pause_next_append = False
+
+        class PausingWS:
+            async def send(self, raw: str) -> None:
+                nonlocal pause_next_append
+                msg = json.loads(raw)
+                wire.append(msg)
+                if msg["type"] == "input_audio_buffer.append" and pause_next_append:
+                    pause_next_append = False
+                    append_paused.set()
+                    await release_drain.wait()
+
+            async def close(self) -> None:
+                return None
+
+        async def noop(_text):
+            return None
+
+        async def on_final(text):
+            finals.append(text)
+
+        clock = _FakeTimerClock()
+        settings = DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL)
+        stream = RealtimeTranscriptionStream(
+            settings, on_partial=noop, on_final=on_final,
+            silence_duration_s=0.55, transcript_idle_s=1.0, max_idle_audio_s=12.0,
+            call_later=clock.call_later,
+        )
+        stream.ws = PausingWS()
+        stream._generation_open = True
+
+        # 11.84 s silence + 160 ms speech hits the 12.0 s dead-air threshold and queues reset,
+        # while the next back-to-back append acquires _send_lock and pauses at drain.
+        silent = _silence_pcm16(1280)      # 80 ms at 0 RMS
+        speech = _tone_pcm16(1280, 2500)   # 80 ms at 2500 RMS
+        for _ in range(148):
+            await stream.send_audio(silent, 16000, 1)
+        await stream.send_audio(speech, 16000, 1)
+
+        async def send_threshold_then_pause():
+            nonlocal pause_next_append
+            await stream.send_audio(speech, 16000, 1)  # 12.0 s -> queues stale reset task
+            pause_next_append = True
+            await stream.send_audio(speech, 16000, 1)  # acquires _send_lock before reset runs
+
+        append_task = asyncio.create_task(send_threshold_then_pause())
+        await asyncio.wait_for(append_paused.wait(), 2.0)
+        stale_reset_task = stream.commit_task
+        self.assertIsNotNone(stale_reset_task)
+        await asyncio.sleep(0)  # Let stale_reset_task block on _send_lock.
+        await stream._handle_event({"type": "transcription.delta", "delta": "open"})
+        self.assertEqual(stream.vad.idle_audio_s, 0.0)
+        self.assertIsNotNone(stream.transcript_idle_timer)
+
+        # Releasing the append must NOT send the stale dead-air reset or cancel the idle timer.
+        release_drain.set()
+        await asyncio.wait_for(append_task, 2.0)
+        await asyncio.wait_for(stale_reset_task, 2.0)
+        self.assertFalse(any(m["type"] == "input_audio_buffer.commit" for m in wire))
+        self.assertIsNotNone(stream.transcript_idle_timer)
+        self.assertFalse(stream.transcript_idle_timer.cancelled)
+
+        # Utterance still commits cleanly after transcript_idle_s.
+        clock.advance(1.0)
+        await asyncio.wait_for(stream.commit_task, 2.0)
+        self.assertEqual(wire[-1], {"type": "input_audio_buffer.commit", "final": True})
+        await stream._handle_event({"type": "transcription.done", "text": "open"})
+        await stream.close()
+        self.assertEqual(finals, ["open"])
+
+    def test_adaptive_endpoint_preserves_speech_and_floor_adaptation(self):
+        # 1. Immediate speech at 1200 RMS (240 ms) followed by 560 ms at 0 RMS must commit at 0.55 s.
+        vad1 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
+        for _ in range(3):
+            self.assertIsNone(vad1.feed(1200.0, 0.08))
+        for _ in range(6):
+            self.assertIsNone(vad1.feed(0.0, 0.08))
+        self.assertEqual(vad1.feed(0.0, 0.08), "commit")
+
+        # 2. 400 ms at 600 RMS + 2.0 s at 2500 RMS + 560 ms at 600 RMS must keep floor ~600 and commit.
+        vad2 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
+        for _ in range(5):
+            self.assertIsNone(vad2.feed(600.0, 0.08))
+        self.assertGreaterEqual(vad2.floor, 550.0)
+        for _ in range(25):
+            self.assertIsNone(vad2.feed(2500.0, 0.08))
+        self.assertTrue(vad2.has_speech)
+        self.assertLess(vad2.floor, 700.0)
+        for _ in range(6):
+            self.assertIsNone(vad2.feed(600.0, 0.08))
+        self.assertEqual(vad2.feed(600.0, 0.08), "commit")
+
+        # 3. Clean quiet frames respect custom base_rms.
+        vad3 = AdaptiveEndpoint(silence_duration_s=0.20, base_rms=800.0, max_idle_audio_s=10.0)
+        self.assertIsNone(vad3.feed(0.0, 0.05))
+        self.assertEqual(vad3.threshold, 800.0)
+        self.assertIsNone(vad3.feed(700.0, 0.05))
+        self.assertFalse(vad3.has_speech)
+        self.assertIsNone(vad3.feed(1200.0, 0.05))
+        self.assertTrue(vad3.has_speech)
+        for _ in range(3):
+            self.assertIsNone(vad3.feed(0.0, 0.05))
+        self.assertEqual(vad3.feed(0.0, 0.05), "commit")
+
+        # 4. Low initial seed (0 RMS) followed by steady 600 RMS ambient adapts up and commits speech.
+        vad4 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
+        self.assertIsNone(vad4.feed(0.0, 0.08))
+        for _ in range(63):  # 5.04 s at 600 RMS
+            self.assertIsNone(vad4.feed(600.0, 0.08))
+        self.assertGreaterEqual(vad4.floor, 550.0)
+        self.assertFalse(vad4.has_speech)
+        for _ in range(5):  # 400 ms at 2500 RMS
+            self.assertIsNone(vad4.feed(2500.0, 0.08))
+        self.assertTrue(vad4.has_speech)
+        for _ in range(6):
+            self.assertIsNone(vad4.feed(600.0, 0.08))
+        self.assertEqual(vad4.feed(600.0, 0.08), "commit")
+
+        # 5. Sustained speech at 1200 RMS after 0 RMS seed still commits on 560 ms silence.
+        vad5 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
+        self.assertIsNone(vad5.feed(0.0, 0.08))
+        for _ in range(25):  # 2.0 s at 1200 RMS
+            self.assertIsNone(vad5.feed(1200.0, 0.08))
+        for _ in range(6):
+            self.assertIsNone(vad5.feed(0.0, 0.08))
+        self.assertEqual(vad5.feed(0.0, 0.08), "commit")
+
+        # 6. Soft speech at 1400 RMS over 600 RMS ambient still commits on return to 600 RMS.
+        vad6 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
+        for _ in range(5):
+            self.assertIsNone(vad6.feed(600.0, 0.08))
+        for _ in range(20):  # 1.6 s at 1400 RMS
+            self.assertIsNone(vad6.feed(1400.0, 0.08))
+        for _ in range(6):
+            self.assertIsNone(vad6.feed(600.0, 0.08))
+        self.assertEqual(vad6.feed(600.0, 0.08), "commit")
+
+        # 7. Fast downward adaptation when confirmed ambient floor drops.
+        vad7 = AdaptiveEndpoint(silence_duration_s=0.20, base_rms=300.0)
+        for _ in range(5):
+            vad7.feed(600.0, 0.08)
+        vad7.reset_utterance()
+        self.assertGreaterEqual(vad7.floor, 550.0)
+        for _ in range(6):
+            vad7.feed(50.0, 0.05)
+        self.assertLess(vad7.floor, 200.0)
+
+
+class _FakeTimerHandle:
+    def __init__(self, deadline: float, callback) -> None:
+        self.deadline = deadline
+        self.callback = callback
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class _FakeTimerClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.handles: list[_FakeTimerHandle] = []
+
+    def call_later(self, delay: float, callback) -> _FakeTimerHandle:
+        handle = _FakeTimerHandle(self.now + delay, callback)
+        self.handles.append(handle)
+        return handle
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+        while True:
+            due = [h for h in self.handles if not h.cancelled and h.deadline <= self.now + 1e-9]
+            if not due:
+                break
+            due.sort(key=lambda h: h.deadline)
+            handle = due[0]
+            self.handles.remove(handle)
+            handle.callback()
 
 
 class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):

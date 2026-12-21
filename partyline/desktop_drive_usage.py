@@ -2,6 +2,7 @@
 
 import json
 import logging
+import sqlite3
 import time
 from datetime import datetime
 from typing import Annotated
@@ -41,16 +42,24 @@ DEFAULT_RATES = {
     "openai:gpt-4.1": _rate(2, .50, 8),
     "openai:gpt-4.1-mini": _rate(.40, .10, 1.60),
     "openai:gpt-5.4-mini": _rate(.75, .075, 4.50),
+    "openai:gpt-6-luna": _rate(.10, .01, .50),
+    "openai:gpt-6.1-terra": _rate(1.00, .05, 5.00),
+    "openai:gpt-6.2-sol": _rate(2.00, .10, 10.00),
+    "openai:gpt-6.3-astra": _rate(8.00, .40, 40.00),
     "openai:gpt-4o-transcribe": _rate(audio=.006),
     "openai:gpt-4o-mini-transcribe": _rate(audio=.003),
     "openai:gpt-transcribe": _rate(audio=.0045),
     "openai:whisper-1": _rate(audio=.006),
     "anthropic:claude-haiku-4-5": _rate(1, .10, 5),
+    "anthropic:claude-haiku-5-5": _rate(.10, .005, .50),
     "anthropic:claude-sonnet-4-5": _rate(3, .30, 15),
     "anthropic:claude-sonnet-4-6": _rate(3, .30, 15),
     "anthropic:claude-sonnet-5-5": _rate(2, .10, 10),
     "anthropic:claude-opus-5-5": _rate(4, .20, 20),
     "gemini:gemini-2.5-flash-lite": _rate(.10, .01, .40),
+    "gemini:gemini-4-hydrogen": _rate(1.50, .075, 7.50),
+    "gemini:gemini-helium": _rate(1.50, .075, 7.50),
+    "gemini:gemini-4-neon": _rate(3.00, .15, 15.00),
 }
 
 
@@ -116,6 +125,53 @@ def _estimate(rate, prompt, cached, output, seconds):
              + output * rate["output_per_1m"]) / 1e6 + seconds * rate["audio_per_min"] / 60)
 
 
+_COST_SQL = ("((input_tokens-cached_tokens)*? + cached_tokens*? + output_tokens*?)/1e6"
+             " + audio_seconds*?/60")
+
+
+def _rate_args(rate):
+    return (rate["input_per_1m"], rate["cached_per_1m"], rate["output_per_1m"], rate["audio_per_min"])
+
+
+def _backfill_conn(conn, owner_id=None, *, session_id=None, since=None):
+    clauses = ["base_cost_usd IS NULL", "(input_tokens>0 OR output_tokens>0 OR audio_seconds>0)"]
+    params = []
+    for col, val in (("owner_id=?", owner_id), ("session_id=?", session_id), ("ts>=?", since)):
+        if val is not None:
+            clauses.append(col)
+            params.append(val)
+    where = " AND ".join(clauses)
+    rows = conn.execute(
+        f"SELECT DISTINCT owner_id, vendor, model FROM desktop_drive_usage WHERE {where}", params
+    ).fetchall()
+    custom_by_owner = {}
+    for oid, vendor, model in rows:
+        key = f"{vendor}:{model}"
+        rate = DEFAULT_RATES.get(key)
+        if rate is None or vendor in LOCAL:
+            continue
+        if oid not in custom_by_owner:
+            setting = conn.execute("SELECT value FROM settings WHERE key=?",
+                                   (f"desktop_drive_rates:{oid}",)).fetchone()
+            custom_by_owner[oid] = json.loads(setting[0]) if setting else {}
+        effective = custom_by_owner[oid].get(key, rate)
+        conn.execute(
+            f"UPDATE desktop_drive_usage SET base_cost_usd={_COST_SQL},"
+            f"cost_usd=CASE WHEN priced=0 THEN {_COST_SQL} ELSE cost_usd END,"
+            f"priced=CASE WHEN priced=0 THEN 1 ELSE priced END"
+            f" WHERE {where} AND owner_id=? AND vendor=? AND model=?",
+            (*_rate_args(rate), *_rate_args(effective), *params, oid, vendor, model),
+        )
+
+
+def backfill_default_rates(db, owner_id=None, *, session_id=None, since=None):
+    """Populate built-in default pricing for previously unpriced rows now in DEFAULT_RATES."""
+    if not isinstance(getattr(db, "conn", None), sqlite3.Connection):
+        return
+    with db.lock, db.conn as conn:
+        _backfill_conn(conn, owner_id, session_id=session_id, since=since)
+
+
 def save_rates(db, owner_id, table: RateTable):
     """Reprice only changed models in the same transaction as the setting."""
     key = f"desktop_drive_rates:{owner_id}"
@@ -134,13 +190,10 @@ def save_rates(db, owner_id, table: RateTable):
                 conn.execute("UPDATE desktop_drive_usage SET cost_usd=base_cost_usd,"
                              "priced=base_cost_usd IS NOT NULL" + where, params)
             else:
-                rate = rates[name]
-                conn.execute("""UPDATE desktop_drive_usage SET priced=1, cost_usd=
-                    ((input_tokens-cached_tokens)*? + cached_tokens*? + output_tokens*?)/1e6
-                    + audio_seconds*?/60""" + where +
-                    " AND (input_tokens>0 OR output_tokens>0 OR audio_seconds>0)",
-                    (rate["input_per_1m"], rate["cached_per_1m"], rate["output_per_1m"],
-                     rate["audio_per_min"], *params))
+                conn.execute(f"UPDATE desktop_drive_usage SET priced=1, cost_usd={_COST_SQL}" + where
+                             + " AND (input_tokens>0 OR output_tokens>0 OR audio_seconds>0)",
+                             (*_rate_args(rates[name]), *params))
+        _backfill_conn(conn, owner_id)
 
 
 def record_usage(db, owner_id, session_id, *, role, vendor, model, input_tokens=0, cached_tokens=0,
@@ -193,6 +246,7 @@ def _groups(db, owner, condition, bound):
 
 def session_usage(db, owner_id, session_id):
     try:
+        backfill_default_rates(db, owner_id, session_id=session_id)
         return _totals(list(_groups(db, owner_id, "session_id=?", session_id)))
     except Exception:
         return _totals([])
@@ -202,6 +256,7 @@ def usage_summary(db, owner_id, window="7d"):
     now = time.time()
     since = (datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
              if window == "today" else now - {"7d": 7, "30d": 30}[window] * 86400)
+    backfill_default_rates(db, owner_id, since=since)
     rates = _custom(db, owner_id)
     rows = list(_groups(db, owner_id, "ts>=?", since))
     for row in rows:

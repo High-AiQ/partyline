@@ -3,6 +3,7 @@ import ctypes
 import hashlib
 import io
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -310,6 +311,17 @@ class UpdateCleanupTests(unittest.TestCase):
             self.assertTrue((root / "1.6.0").exists())
 
 class WindowsShortcutTests(unittest.TestCase):
+    def test_shell_uses_win32com_dispatch_and_no_helper_module_imports_comtypes(self):
+        from partyline_helper import windows_shortcut as shortcuts
+        dispatch = Mock(return_value="wscript")
+        client = SimpleNamespace(Dispatch=dispatch)
+        with patch.dict(sys.modules, {"win32com": SimpleNamespace(client=client), "win32com.client": client}):
+            self.assertEqual(shortcuts.shell(), "wscript")
+        dispatch.assert_called_once_with("WScript.Shell")
+        helper_dir = Path(shortcuts.__file__).resolve().parent
+        for path in helper_dir.rglob("*.py"):
+            self.assertNotIn("comtypes", path.read_text(encoding="utf-8"), str(path))
+
     def test_rollback_install_repairs_the_start_menu_and_uninstall_icon(self):
         from partyline_helper import windows_shortcut as shortcuts, install_windows
         with tempfile.TemporaryDirectory() as directory:

@@ -34,6 +34,7 @@ TOOL_TO_VERB = {
 }
 _PX = {"type": "integer", "description": "Full-screen X pixel coordinate (origin top left)."}
 _PY = {"type": "integer", "description": "Full-screen Y pixel coordinate (origin top left)."}
+_NOTCH = {"type": "integer", "minimum": -100, "maximum": 100}
 _TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
     ("click", "Click the mouse at full-screen coordinates (x, y).",
      {"x": _PX, "y": _PY, "button": {"type": "string", "enum": ["left", "right", "middle"]}},
@@ -43,9 +44,9 @@ _TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
     ("move", "Move the pointer to full-screen (x, y).", {"x": _PX, "y": _PY}, ["x", "y"]),
     ("drag", "Drag from (x1, y1) to (x2, y2) in full-screen pixels.",
      {"x1": _PX, "y1": _PY, "x2": _PX, "y2": _PY}, ["x1", "y1", "x2", "y2"]),
-    ("scroll", "Scroll at full-screen (x, y). Positive dy scrolls up; negative dy scrolls down.",
-     {"x": _PX, "y": _PY, "dx": {"type": "integer"}, "dy": {"type": "integer"}},
-     ["x", "y", "dx", "dy"]),
+    ("scroll", "Scroll wheel notches at full-screen (x, y) (range -100..100; e.g. dy=-5 scrolls down "
+               "~half page, dy=-10 ~full page; positive dy scrolls up; dx defaults to 0).",
+     {"x": _PX, "y": _PY, "dx": _NOTCH, "dy": _NOTCH}, ["x", "y"]),
     ("type_text", "Type literal UTF-8 text into the focused control.",
      {"text": {"type": "string"}}, ["text"]),
     ("press_key", "Press a key or chord such as enter, tab, escape, ctrl+l, or alt+tab.",
@@ -109,19 +110,14 @@ def chat_completions_tools() -> list[dict]:
 
 
 def tools_for_vendor(vendor: str) -> list[dict]:
-    if vendor == "openai":
-        return openai_tools()
-    if vendor == "anthropic":
-        return anthropic_tools()
-    if vendor == "gemini":
-        return gemini_tools()
-    return chat_completions_tools()
+    return {"openai": openai_tools, "anthropic": anthropic_tools,
+            "gemini": gemini_tools}.get(vendor, chat_completions_tools)()
 
 
-def _check_keys(args: dict, required: set[str], optional: set[str] = frozenset()) -> None:
-    keys = set(args)
-    if not required.issubset(keys) or not keys.issubset(required | optional):
-        raise ValueError("invalid tool arguments")
+def _check_keys(args: dict, required: set[str], optional: set[str] = frozenset(),
+                msg: str = "invalid tool arguments") -> None:
+    if not required.issubset(args) or not set(args).issubset(required | optional):
+        raise ValueError(msg)
 
 
 def _finite_number(raw) -> float:
@@ -132,11 +128,22 @@ def _finite_number(raw) -> float:
     return float(raw)
 
 
-def _valid_text(raw, *, allow_blank: bool = False, max_len: int = MAX_TEXT_LEN) -> str:
-    if not isinstance(raw, str) or len(raw) > max_len or (not allow_blank and not raw.strip()):
+def _valid_text(raw, *, allow_blank: bool = False, clip_len: int | None = None) -> str:
+    if not isinstance(raw, str) or len(raw) > MAX_TEXT_LEN or (not allow_blank and not raw.strip()):
         raise ValueError("invalid text argument")
     raw.encode()
-    return raw
+    return raw.lstrip()[:clip_len] if clip_len and len(raw) > clip_len else raw
+
+
+def _scroll_delta(raw) -> int:
+    if raw is None:
+        return 0
+    if (isinstance(raw, bool) or not isinstance(raw, (int, float))
+            or (isinstance(raw, float) and not math.isfinite(raw)) or abs(raw) > 10000):
+        raise ValueError("invalid scroll")
+    if abs(raw) <= 100:
+        return round(raw)
+    return max(1, min(100, round(abs(raw) / 60))) * (1 if raw > 0 else -1)
 
 
 def validate_tool_call(
@@ -157,8 +164,8 @@ def validate_tool_call(
         return "overlay", validate_overlay_payload(args, width, height, active_overlay)
     if verb in ("type", "say", "ask", "done", "note"):
         _check_keys(args, {"text"})
-        limit = MAX_NOTE_TEXT if verb == "note" else MAX_TEXT_LEN
-        return verb, {"text": _valid_text(args["text"], allow_blank=(verb == "type"), max_len=limit)}
+        clip = MAX_NOTE_TEXT if verb == "note" else None
+        return verb, {"text": _valid_text(args["text"], allow_blank=(verb == "type"), clip_len=clip)}
     if verb in ("press", "hold", "release"):
         _check_keys(args, {"key"})
         return verb, {"key": validate_key(verb, args["key"])}
@@ -183,12 +190,9 @@ def validate_tool_call(
         return "drag", {"x1": clamp_coord(args["x1"], width), "y1": clamp_coord(args["y1"], height),
                         "x2": clamp_coord(args["x2"], width), "y2": clamp_coord(args["y2"], height)}
     if verb == "scroll":
-        _check_keys(args, {"x", "y", "dx", "dy"})
-        dx, dy = _finite_number(args["dx"]), _finite_number(args["dy"])
-        if abs(dx) > 100 or abs(dy) > 100:
-            raise ValueError("invalid scroll")
+        _check_keys(args, {"x", "y"}, {"dx", "dy"}, "invalid scroll")
         return "scroll", {"x": clamp_coord(args["x"], width), "y": clamp_coord(args["y"], height),
-                          "dx": round(dx), "dy": round(dy)}
+                          "dx": _scroll_delta(args.get("dx")), "dy": _scroll_delta(args.get("dy"))}
     if verb == "zoom":
         _check_keys(args, {"x", "y"}, {"width", "height"})
         raw_w = DEFAULT_ZOOM_W if args.get("width") is None else args["width"]

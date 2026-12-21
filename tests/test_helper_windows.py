@@ -585,6 +585,23 @@ class SelfCheckTests(unittest.TestCase):
                 patch.object(features, "check", side_effect=RuntimeError("no pillow")):
             self.assertEqual(runtime.selfcheck((), lambda n: None), ["Pillow: RuntimeError: no pillow"])
 
+    def test_windows_selfcheck_checks_shortcut_module_win32com_and_shell(self):
+        self.assertIn("win32com.client", runtime.WINDOWS_CHECKED)
+        self.assertIn("partyline_helper.windows_shortcut", runtime.WINDOWS_CHECKED)
+        loaded = []
+        with patch.dict(sys.modules, {"tkinter": SimpleNamespace(Tcl=lambda: Mock())}), \
+                patch("PIL.features.check", return_value=True), \
+                patch("partyline_helper.windows_shortcut.shell", return_value=Mock()) as make_shell:
+            self.assertEqual(runtime.selfcheck(load=loaded.append, windows=True), [])
+        self.assertIn("win32com.client", loaded)
+        self.assertIn("partyline_helper.windows_shortcut", loaded)
+        make_shell.assert_called_once_with()
+        with patch.dict(sys.modules, {"tkinter": SimpleNamespace(Tcl=lambda: Mock())}), \
+                patch("PIL.features.check", return_value=True), \
+                patch("partyline_helper.windows_shortcut.shell", side_effect=RuntimeError("no com")):
+            self.assertEqual(runtime.selfcheck(load=lambda n: None, windows=True),
+                             ["windows_shortcut.shell: RuntimeError: no com"])
+
     def test_cli_exit_status_follows_the_problems(self):
         for problems, code, text in (([], 0, "OK"), (["x: broken"], 1, "x: broken")):
             with patch("partyline_helper.runtime.selfcheck", return_value=problems), \
@@ -648,6 +665,26 @@ class CliWindowsCommandsTests(unittest.TestCase):
             cli.main(["run", "--log", str(Path(tmp) / "helper.log")])
         opening.assert_not_called()
         self.assertIn("Not paired yet", out.getvalue())
+
+    def test_import_error_reports_bundled_component_when_frozen_and_extra_hint_when_unfrozen(self):
+        for frozen, exc, expected, forbidden in (
+            (True, ModuleNotFoundError("No module named 'win32com'", name="win32com"),
+             "missing a bundled component (win32com)", "uv sync --extra helper"),
+            (True, ImportError("broken"),
+             "missing a bundled component.", "uv sync --extra helper"),
+            (False, ModuleNotFoundError("No module named 'pystray'", name="pystray"),
+             "uv sync --extra helper", "bundled component"),
+        ):
+            with self.subTest(frozen=frozen, name=exc.name), \
+                    patch.object(sys, "frozen", frozen, create=True), \
+                    patch("partyline_helper.links.dispatch", side_effect=exc), \
+                    patch.object(cli, "fail") as failed, \
+                    self.assertRaises(SystemExit) as leaving:
+                cli.main(["install"])
+            self.assertEqual(leaving.exception.code, 1)
+            message = failed.call_args.args[0]
+            self.assertIn(expected, message)
+            self.assertNotIn(forbidden, message)
 
     def test_run_wires_status_and_the_tray_on_windows_only(self):
         with patch("partyline_helper.desktop.Desktop", return_value=Mock(scale=1)), \

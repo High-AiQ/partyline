@@ -126,6 +126,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         events = Classifier(self.grant.encoder.geometry)
         hud = Window(self.drive.control)
         hud.user, hud.scale = Mock(), 1
+        hud.visible = True
         hud.painted = Card("idle")
 
         for ignored in (dict(tag=EVENT_TAG), dict(injected=True)):

@@ -37,6 +37,7 @@ class HookTests(unittest.TestCase):
     def test_only_physical_click_release_on_scaled_emblem_or_label_toggles(self):
         events = Classifier(GEO)
         window = Window(Mock())
+        window.visible = True
         window.hwnd = 5
         window.user = Mock()
 

@@ -63,6 +63,7 @@ class Window:
 
     def __init__(self, emit):
         self.emit = emit
+        self.visible = False
         self.card = self.painted = Card()
         self.ready = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True, name="drive-hud")
@@ -84,12 +85,16 @@ class Window:
             self.user.PostMessageW(self.hwnd, NOTE, 0, 0)
 
     def talk_at(self, x, y):
+        if not self.visible or not self.painted.connected:
+            return False
         point = w.POINT(x, y)
         if not self.user.ScreenToClient(self.hwnd, c.byref(point)):
             return False
         return self.painted.button((point.x+self.inset)/self.scale, point.y/self.scale) == "talk"
 
     def avoid(self, *points):
+        if not self.visible:
+            return 1
         self.targets = points
         if not self.hwnd or not self.user.SendMessageW(self.hwnd, AVOID, 0, 0):
             raise OSError("Cannot move desktop controls")
@@ -102,6 +107,14 @@ class Window:
 
     def paint(self, initial=False):
         card = self.card
+        if not card.connected:
+            self.visible = False
+            self.user.ShowWindow(self.hwnd, 0)  # SW_HIDE
+            self.user.KillTimer(self.hwnd, 1)
+            self.cancel_drag()
+            self.step = len(REVEAL)-1
+            self.painted, self.inset, self.surface = card, 0, None
+            return
         transition = bool(card.caption) != bool(self.painted.caption)
         if transition:
             if self.note and self.note.anchor is None:
@@ -112,7 +125,7 @@ class Window:
             else:
                 self.user.KillTimer(self.hwnd, 1)
         image, inset = reveal(render(card, self.scale), self.scale, REVEAL[self.step])
-        if initial:
+        if initial or not self.visible:
             mid = (self.area.left+self.area.right)//2
             top = self.area.top + round(10*self.scale)
         else:
@@ -121,6 +134,9 @@ class Window:
         pos = clamp(self.area, image.size, mid-image.width//2, top)
         present(self.user, self.gdi, self.hwnd, image, pos)
         self.painted, self.inset, self.surface = card, inset, image
+        if not self.visible:
+            self.user.ShowWindow(self.hwnd, 8)  # SW_SHOWNA
+            self.visible = True
 
     def move(self, x, y):
         return self.user.SetWindowPos(self.hwnd, None, x, y, 0, 0, 0x15)
@@ -159,7 +175,6 @@ class Window:
             self.paint(initial=True)
             if self.closing:
                 return
-            u.ShowWindow(hwnd, 4)
             self.ready.set()
             msg = w.MSG()
             while u.GetMessageW(c.byref(msg), None, 0, 0) > 0:
@@ -184,20 +199,18 @@ class Window:
     def drag_to(self, x, y, released):
         if not self.drag:
             return
-        sx, sy, mid, top, pressed = self.drag
+        sx, sy, mid, top, dragging = self.drag
         dx, dy = x-sx, y-sy
-        if pressed is None or max(abs(dx), abs(dy)) > 4*self.scale:
-            self.drag = (sx, sy, mid, top, None)
+        if dragging or max(abs(dx), abs(dy)) > 4*self.scale:
+            self.drag = (sx, sy, mid, top, True)
             rect = self.rect()
             size = rect.right-rect.left, rect.bottom-rect.top
             self.move(*clamp(self.area, size, mid+dx-size[0]//2, top+dy))
-        elif released and pressed == "connect" and not self.painted.connected:
-            self.emit({"connect": True})
         if released:
             self.cancel_drag()
 
     def mouse(self, msg, wp, lp):
-        if self.user.GetMessageExtraInfo() == EVENT_TAG:
+        if not self.visible or self.user.GetMessageExtraInfo() == EVENT_TAG:
             return
         px, py = c.c_short(lp).value, c.c_short(lp >> 16).value
         if msg == 0x201:
@@ -209,14 +222,12 @@ class Window:
                 self.emit({"disconnect": True})
             elif (x-self.painted.size[0]/2)**2 + (y-32)**2 <= 26**2:
                 r = self.rect()
-                self.drag = (r.left+px, r.top+py, (r.left+r.right)//2, r.top, button)
+                self.drag = (r.left+px, r.top+py, (r.left+r.right)//2, r.top, button is None)
                 self.tracker.start()
                 # A quick release can precede installation. Leave that click to
                 # WM_LBUTTONUP and never retain a global hook after the press.
                 if not self.primary_down():
                     self.tracker.stop()
-            elif button == "connect":
-                self.emit({"connect": True})
         elif self.drag:
             if msg == 0x200 and not wp & 1:  # No MK_LBUTTON, e.g. after losing the release
                 self.cancel_drag()
@@ -243,6 +254,8 @@ class Window:
                 self.layer.show(self.note, self.scale, bool(self.painted.caption))
                 return 0
             if msg == AVOID:
+                if not self.visible:
+                    return 1
                 pos = placement(self.rect(), self.area, self.targets, self.surface)
                 return int(pos is None or self.move(*pos))
             if msg == 0x2E0:  # WM_DPICHANGED

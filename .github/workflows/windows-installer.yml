@@ -132,6 +132,10 @@ jobs:
             -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$PWD\install.log"
           if ($setup.ExitCode -ne 0) { Get-Content install.log; throw "setup exited $($setup.ExitCode)" }
           if (-not (Test-Path "$app\PartylineHelper.exe")) { throw "not installed to $app" }
+          $install = Start-Process "$app\PartylineHelper.exe" -ArgumentList "install" -Wait -PassThru `
+            -RedirectStandardOutput install-cmd.txt
+          if (Test-Path install-cmd.txt) { Get-Content install-cmd.txt }
+          if ($install.ExitCode -ne 0) { throw "install command failed ($($install.ExitCode))" }
           reg query "HKCU\Software\Classes\partyline\shell\open\command"
           if ($LASTEXITCODE -ne 0) { throw "partyline:// handler not registered" }
           reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v PartylineHelper
