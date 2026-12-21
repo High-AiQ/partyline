@@ -21,7 +21,13 @@ _INTERRUPTED_BANNER = re.compile(
 )
 _SECURITY_OR_MENU_DIALOG = re.compile(
     r"\b(?:trust\s+this\s+(?:directory|folder)|sign\s+in|log\s+in|"
-    r"update\s+available|use\s+(?:arrow|↑|↓)|esc\s+to\s+(?:cancel|interrupt))\b",
+    r"update\s+available|use\s+(?:arrow|↑|↓)|esc\s+to\s+(?:cancel|interrupt)|"
+    r"choose\s+an?\s+action|select\s+an?\s+option)\b",
+    re.IGNORECASE,
+)
+_SELECTION_LINE = re.compile(r"^(?:[>❯]\s*\S|\d+[.)]\s+\S)")
+_STATUS_FOOTER_LINE = re.compile(
+    r"^(?:›(?:\s*)$|.*(?:\?\s*for\s+shortcuts|\d+%\s+left|context\s+left).*)$",
     re.IGNORECASE,
 )
 _ABOVE_CHROME_BLOCKER = re.compile(
@@ -43,19 +49,27 @@ TRUNCATED_LENGTH_OVER_TOLERANCE = 512
 
 
 def codex_interrupted_banner(screen: str) -> bool:
-    """Whether Codex is showing its dismissible interrupted-turn banner (never a security menu)."""
+    """Whether Codex's dismissible interrupted-turn banner has focus (never a menu)."""
     lines = [line.strip() for line in screen.splitlines() if line.strip()]
     if not lines:
         return False
-    tail = lines[-4:]
-    joined = " ".join(tail)
-    if _SECURITY_OR_MENU_DIALOG.search(joined):
+    tail = lines[-6:]
+    if _SECURITY_OR_MENU_DIALOG.search(" ".join(tail)):
         return False
-    for line in tail:
+    if any(_SELECTION_LINE.match(line) for line in tail):
+        return False
+    banner_idx = None
+    for idx in range(len(tail) - 1, -1, -1):
+        line = tail[idx]
         match = _COMPOSER_LINE.match(line)
         if match and (body := (match.group("body") or "").strip()) and _MENU_OPTION_BODY.match(body):
             return False
-    return any(_INTERRUPTED_BANNER.match(line) for line in tail)
+        if banner_idx is None and _INTERRUPTED_BANNER.match(line):
+            banner_idx = idx
+    if banner_idx is None:
+        return False
+    # Positive focus check: only an empty `›` composer or Codex status footer may follow.
+    return all(_STATUS_FOOTER_LINE.match(line) for line in tail[banner_idx + 1:])
 
 
 def codex_composer_ready(screen: str) -> bool:

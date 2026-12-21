@@ -125,12 +125,10 @@ class WakeSettlement:
             return True
         if not truncated or not digest.strip():
             return False
-        expected_bytes = len(digest.encode("utf-8"))
         return matches_truncated_payload(
             content,
             " ".join(digest.split()),
-            expected_bytes=expected_bytes,
-            under_tolerance=max(1024, expected_bytes // 8),
+            expected_bytes=len(digest.encode("utf-8")),
         )
 
     async def _settle_user_input_record(self, record: dict, content: str) -> None:

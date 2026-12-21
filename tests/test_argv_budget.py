@@ -25,7 +25,7 @@ from partyline.adapters.argv_budget import (
     utf8_len,
 )
 from partyline.adapters.base import Adapter as BaseAdapter
-from partyline.adapters.delivery_proof import codex_composer_ready
+from partyline.adapters.delivery_proof import codex_composer_ready, codex_interrupted_banner
 from partyline.adapters.bundled.antigravity import adapter as antigravity_module
 from partyline.adapters.bundled.antigravity.adapter import PartylineAdapter as AntigravityAdapter
 from partyline.adapters.bundled.claude.adapter import PartylineAdapter as ClaudeAdapter
@@ -325,6 +325,17 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
             "The build was interrupted yesterday, I fixed it.\n› \n  gpt-5.4 · 92% left"
         ))
 
+        # Banner still visible above a `>` selection menu must NEVER receive Enter.
+        banner_with_menu = (
+            "■ Conversation interrupted\n"
+            "Choose an action:\n"
+            "> 1. Approve\n"
+            "  2. Deny"
+        )
+        self.assertFalse(codex_interrupted_banner(banner_with_menu))
+        self.assertFalse(codex_composer_ready(banner_with_menu))
+        adapter.screen_text = lambda: banner_with_menu
+
         delivery = track_continuation(runtime, adapter, "codex-blk", [msg], timeout=5.0)
         for _ in range(5):
             await asyncio.sleep(0)
@@ -434,8 +445,11 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(adapter._claim_token, pasted[0][:256])
         marker = adapter._jsonl_receipts[0]["marker"]
 
-        # Marker-only, incomplete untruncated, too-short truncated, and ~4 KB truncated
-        # records (misrepresenting a 150 KB paste) must NOT credit.
+        # Marker-only, incomplete untruncated, too-short truncated, ~4 KB truncated, and
+        # 145 KB (5 KB short) truncated records must NOT credit OR remove the outstanding wake.
+        head = pasted[0][:1000]
+        full_omitted = utf8_len(pasted[0]) - utf8_len(head)
+        short_omitted = full_omitted - 5_000
         bad_records = (
             {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": marker},
             {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": pasted[0][:300]},
@@ -447,24 +461,37 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
             {
                 "source": "USER_EXPLICIT", "type": "USER_INPUT",
                 "truncated_fields": ["content"],
-                "content": f"<USER_REQUEST>\n{pasted[0][:1000]}\n<truncated 3000 bytes>\n</USER_REQUEST>",
+                "content": f"<USER_REQUEST>\n{head}\n<truncated 3000 bytes>\n</USER_REQUEST>",
+            },
+            {
+                "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                "truncated_fields": ["content"],
+                "content": f"<USER_REQUEST>\n{head}\n<truncated {short_omitted} bytes>\n</USER_REQUEST>",
             },
         )
-        for bad in bad_records:
+        # First check the 145 KB (5 KB short) record while the wake is still on attempt 1:
+        # BOTH credit and WakeSettlement must reject it, keeping the wake retryable!
+        short_record = bad_records[-1]
+        self.assertEqual(len(adapter._outstanding), 1)
+        await adapter._observe_jsonl_paste(short_record)
+        self.assertEqual(db.get_attachment("agy-1")["last_seen"], 0)
+        self.assertFalse(adapter._evidences(
+            short_record["content"], adapter._outstanding[0].paste, truncated=True,
+        ))
+        self.assertEqual(len(adapter._outstanding), 1)
+
+        for bad in bad_records[:-1]:
             await adapter._observe_jsonl_paste(bad)
-            await adapter._settle_user_input_record(bad, bad["content"])
             self.assertEqual(db.get_attachment("agy-1")["last_seen"], 0)
 
         # Real declared-truncated USER_INPUT (~4 KB head, accurate omitted byte count) proves
         # BOTH claim and receipt even with literal `<truncated 1 bytes>` in the head prose.
-        head = pasted[0][:1000]
-        omitted = utf8_len(pasted[0]) - utf8_len(head)
         record = {
             "source": "USER_EXPLICIT",
             "type": "USER_INPUT",
             "created_at": "2026-12-21T01:00:00Z",
             "truncated_fields": ["content"],
-            "content": f"<USER_REQUEST>\n{head}\n<truncated {omitted} bytes>\n</USER_REQUEST>",
+            "content": f"<USER_REQUEST>\n{head}\n<truncated {full_omitted} bytes>\n</USER_REQUEST>",
         }
         line = json.dumps(record) + "\n"
         if adapter._claim_in_line(line):

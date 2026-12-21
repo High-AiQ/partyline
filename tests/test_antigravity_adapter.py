@@ -384,7 +384,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         adapter._startup_prompt = f"{head}\n[astra]: {'y' * 4000}\nnonce-abc"
         record = json.loads(step(
             1, "USER_EXPLICIT", "USER_INPUT",
-            f"<USER_REQUEST>\n{head}\n<truncated 3206 bytes>\ncontinue\n"
+            f"<USER_REQUEST>\n{head}\n<truncated 4011 bytes>\ncontinue\n"
             "</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>",
             created=now, truncated_fields=["content"],
         ))
