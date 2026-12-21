@@ -131,7 +131,7 @@ class ClaudeJsonlReceiptTest(unittest.IsolatedAsyncioTestCase):
             "type": "response_item",
             "payload": {
                 "type": "message", "role": "user",
-                "content": [{"type": "input_text", "text": receipt["marker"]}],
+                "content": [{"type": "input_text", "text": f"{receipt['marker']}\n\n{receipt['digest']}"}],
             },
         }
 
@@ -149,7 +149,7 @@ class ClaudeJsonlReceiptTest(unittest.IsolatedAsyncioTestCase):
             "type": "message",
             "message": {
                 "role": "user",
-                "content": [{"type": "text", "text": receipt["marker"]}],
+                "content": [{"type": "text", "text": f"{receipt['marker']}\n\n{receipt['digest']}"}],
             },
         }
 
@@ -186,7 +186,7 @@ class ClaudeJsonlReceiptTest(unittest.IsolatedAsyncioTestCase):
         first_receipt = adapter._jsonl_receipts[0]
         record = {
             "type": "user", "timestamp": first_receipt["pasted_at"] + 0.01,
-            "message": {"content": first_receipt["marker"]},
+            "message": {"content": f"{first_receipt['marker']}\n\n{first_receipt['digest']}"},
         }
 
         await adapter._observe_jsonl_paste(record)
@@ -216,7 +216,7 @@ class ClaudeJsonlReceiptTest(unittest.IsolatedAsyncioTestCase):
             "created_at": datetime.fromtimestamp(
                 int(paste["pasted_at"]), tz=UTC,
             ).isoformat(),
-            "content": paste["marker"],
+            "content": f"{paste['marker']}\n\n{paste['digest']}",
         }
 
         await adapter._observe_jsonl_paste(record)
@@ -233,7 +233,7 @@ class ClaudeJsonlReceiptTest(unittest.IsolatedAsyncioTestCase):
         receipt = adapter._jsonl_receipts[0]
         current = {
             "type": "user", "timestamp": receipt["pasted_at"] + 0.01,
-            "message": {"content": receipt["marker"]},
+            "message": {"content": f"{receipt['marker']}\n\n{receipt['digest']}"},
         }
         path = f"{self.temp.name}/claude.jsonl"
         with open(path, "w", encoding="utf-8") as transcript:
@@ -298,7 +298,7 @@ class ClaudeJsonlReceiptTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(retry_receipt["marker"], first_marker)
         delivered = {
             "type": "user", "timestamp": retry_receipt["pasted_at"] + 0.01,
-            "message": {"content": retry_receipt["marker"]},
+            "message": {"content": f"{retry_receipt['marker']}\n\n{retry_receipt['digest']}"},
         }
         await adapter._observe_jsonl_paste(delivered)
         self.assertEqual(self.db.get_attachment("att")["last_seen"], message_id)
@@ -325,9 +325,23 @@ class ClaudeJsonlReceiptTest(unittest.IsolatedAsyncioTestCase):
 
         await adapter._observe_jsonl_paste({
             "type": "user", "timestamp": receipt["pasted_at"] + 0.01,
-            "message": {"content": receipt["marker"]},
+            "message": {"content": f"{receipt['marker']}\n\n{receipt['digest']}"},
         })
         await self.presence.ended("line", "att", "owner")
 
         self.assertEqual(adapter.send_keys.await_count, 1)
         self.assertEqual(self.db.get_attachment("att")["last_seen"], message_id)
+
+    async def test_marker_only_or_incomplete_user_record_does_not_credit_paste(self):
+        adapter = self.make_adapter()
+        message_id = self.add_wake()
+        await adapter.deliver([{"id": message_id}])
+        receipt = adapter._jsonl_receipts[0]
+
+        for bad_content in (receipt["marker"], f"{receipt['marker']}\n\nwake with"):
+            await adapter._observe_jsonl_paste({
+                "type": "user", "timestamp": receipt["pasted_at"] + 0.01,
+                "message": {"content": bad_content},
+            })
+            self.assertEqual(self.db.get_attachment("att")["last_seen"], 0)
+            self.assertEqual(len(adapter._jsonl_receipts), 1)

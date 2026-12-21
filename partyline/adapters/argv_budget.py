@@ -23,7 +23,6 @@ Passing an unbounded unread backlog, briefing, or saved command through
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 from pathlib import Path
@@ -61,7 +60,6 @@ __all__ = [
     "stage_resume_prompt",
     "utf8_len",
     "validate_argv",
-    "wait_ready_or_event",
 ]
 
 
@@ -244,24 +242,3 @@ def bound_argv_prompt(
                 return pointer
             path.unlink(missing_ok=True)
     return _fallback_truncated(adapter, text, limit, include_claim=include_claim)
-
-
-async def wait_ready_or_event(adapter, event: asyncio.Event) -> bool:
-    """Wait until ``adapter`` is transcript-ready or ``event`` signals TUI boot."""
-    if adapter._ready.is_set():
-        return adapter._ready_result is True
-    ready_task = asyncio.create_task(adapter._ready.wait())
-    boot_task = asyncio.create_task(event.wait())
-    try:
-        done, pending = await asyncio.wait(
-            {ready_task, boot_task}, return_when=asyncio.FIRST_COMPLETED
-        )
-        for task in pending:
-            task.cancel()
-        if ready_task in done:
-            return adapter._ready_result is True
-        return not getattr(adapter, "_stopping", False) and adapter.alive()
-    finally:
-        for task in (ready_task, boot_task):
-            if not task.done():
-                task.cancel()

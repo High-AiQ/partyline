@@ -25,7 +25,8 @@ import json
 import os
 from partyline.adapters.events import watch_files
 
-from partyline.adapters.argv_budget import bounded_startup_prompt, stage_resume_prompt, wait_ready_or_event
+from partyline.adapters.argv_budget import bounded_startup_prompt, stage_resume_prompt
+from partyline.adapters.delivery_proof import wait_codex_composer_ready
 from partyline.adapters.base import Adapter as BaseAdapter
 from partyline.adapters.session_seed import seed, seed_private_file
 from partyline.adapters.bundled.codex.resume_usage import tail_history_with_usage
@@ -167,11 +168,8 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
         return None
 
     async def wait_continuation_ready(self) -> bool:
-        """Unblock deferred resume delivery once Codex's TUI boots or claims a rollout."""
-        if not self.resume:
-            return await self.wait_ready()
-        booted = self.__dict__.setdefault("_resume_tui_booted", asyncio.Event())
-        return await wait_ready_or_event(self, booted)
+        """Gate deferred resume pastes on Codex's composer actually being ready for input."""
+        return await wait_codex_composer_ready(self) if self.resume else await self.wait_ready()
 
     @watch_files(lambda self: [
         os.path.join(getattr(self, "_home", "") or HOME_ROOT + "/" + self.att.get("id", ""),
@@ -182,8 +180,6 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
         await asyncio.sleep(6.0)
         if not self.alive():
             return
-        if self.resume and not getattr(self, "_startup_prompt", ""):
-            self.__dict__.setdefault("_resume_tui_booted", asyncio.Event()).set()
 
         # Prefer thread history on resume; rollouts remain the fallback.
         if self.resume and (thread_id := self.att.get("cli_session")):

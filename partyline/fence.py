@@ -55,6 +55,8 @@ from .argv_limits import (
     MAX_ARGV_TOTAL_BYTES,
     SCOPE_ARGV_HEADROOM_BYTES,
     argv_within_budget,
+    effective_execve_total_limit,
+    execve_total_bytes,
     validate_argv,
 )
 from .fence_paths import darwin_write_set, write_set
@@ -258,7 +260,7 @@ def _wrap_launch(att: dict, command: list[str], fenced: bool) -> list[str]:
     return _build_bwrap_argv(att, command)
 
 
-def launch_argv(adapter) -> list[str]:
+def launch_argv(adapter, *, env=None) -> list[str]:
     """Build a fenced spawn argv; adapters may replace incompatible CLI sandboxes."""
     if callable(revalidate := getattr(adapter, "_revalidate_before_launch", None)):
         revalidate()
@@ -272,11 +274,12 @@ def launch_argv(adapter) -> list[str]:
         available, reason = backend_available()
         if not available:
             raise FenceUnavailable(_refusal(reason))
-    total_limit = MAX_ARGV_TOTAL_BYTES - (
-        SCOPE_ARGV_HEADROOM_BYTES if sys.platform.startswith("linux") else 0
-    )
+    headroom = SCOPE_ARGV_HEADROOM_BYTES if sys.platform.startswith("linux") else 0
+    total_limit = MAX_ARGV_TOTAL_BYTES - headroom
+    execve_limit = effective_execve_total_limit() - headroom
     argv = _wrap_launch(adapter.att, adapter.build_command(), fenced)
-    if not argv_within_budget(argv, total_limit=total_limit):
+    if (not argv_within_budget(argv, total_limit=total_limit)
+            or (env is not None and execve_total_bytes(argv, env) > execve_limit)):
         from .adapters.argv_budget import demote_staged_startup_prompt
 
         if demote_staged_startup_prompt(adapter):

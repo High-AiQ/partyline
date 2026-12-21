@@ -8,6 +8,7 @@ import os
 import time
 import uuid
 from contextlib import contextmanager
+from partyline.adapters.delivery_proof import paste_payload_matches
 
 
 
@@ -121,18 +122,17 @@ class JsonlPasteReceipts:
             raise
 
     async def _observe_jsonl_paste(self, record: dict) -> None:
-        text = _user_text(record)
-        if text is None:
-            return
-        await self.observe_paste_text(text)
+        if (text := _user_text(record)) is not None:
+            await self.observe_paste_text(text, truncated="content" in (record.get("truncated_fields") or ()))
 
-    async def observe_paste_text(self, text: str) -> None:
-        """Settle a paste from structured user text outside JSONL adapters."""
+    async def observe_paste_text(self, text: str, *, truncated: bool = False) -> None:
+        """Settle a paste from structured user text when payload evidence is present."""
         observed = _normal(text)
         match = next((receipt for receipt in self._jsonl_receipts
-                      if not receipt["proven"] and (
-                          receipt["marker"] in observed
-                          or any(marker in observed for marker in receipt.get("retry_markers", ()))
+                      if not receipt["proven"] and any(
+                          paste_payload_matches(observed, marker, receipt["digest"],
+                                                truncated=truncated, raw_text=text)
+                          for marker in (receipt["marker"], *receipt.get("retry_markers", ()))
                       )), None)
         if match is not None:
             match["proven"] = True

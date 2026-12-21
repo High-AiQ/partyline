@@ -24,6 +24,8 @@ from partyline.adapters.argv_budget import (
     argv_total_bytes,
     utf8_len,
 )
+from partyline.adapters.base import Adapter as BaseAdapter
+from partyline.adapters.delivery_proof import codex_composer_ready
 from partyline.adapters.bundled.antigravity import adapter as antigravity_module
 from partyline.adapters.bundled.antigravity.adapter import PartylineAdapter as AntigravityAdapter
 from partyline.adapters.bundled.claude.adapter import PartylineAdapter as ClaudeAdapter
@@ -230,6 +232,8 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
 
         adapter.send_keys = simulate_codex_lazy_rollout
         adapter._fresh = lambda _ts: True
+        screen = ""
+        adapter.screen_text = lambda: screen
 
         with (
             patch("partyline.adapters.bundled.codex.adapter.asyncio.sleep", AsyncMock()),
@@ -241,6 +245,22 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
             run_task = asyncio.create_task(adapter._run())
             delivery = track_continuation(runtime, adapter, "codex-lazy", [msg], timeout=5.0)
             try:
+                # 1. Delayed boot (blank screen): paste must be held even after _run()'s sleep.
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                self.assertEqual(pasted_texts, [])
+
+                # 2. Interrupted banner on screen: paste must remain held.
+                screen = "Previous session interrupted — press Enter to continue\n› "
+                adapter.changed()
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                self.assertEqual(pasted_texts, [])
+                self.assertEqual(db.get_attachment("codex-lazy")["last_seen"], 0)
+
+                # 3. Composer unblocked and drawn: paste fires, lazy rollout appears, credit lands.
+                screen = "OpenAI Codex\n› "
+                adapter.changed()
                 self.assertTrue(await asyncio.wait_for(delivery, 5.0))
                 self.assertEqual(len(pasted_texts), 1)
                 self.assertIn(payload, pasted_texts[0])
@@ -252,6 +272,40 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
                 alive = False
                 adapter.changed()
                 await asyncio.wait_for(run_task, 2.0)
+
+    async def test_codex_blocked_composer_never_pastes_if_process_exits(self):
+        db = Db(f"{self.tmp.name}/partyline-blocked.db")
+        self.addCleanup(db.close)
+        runtime = ChatRuntime(db)
+        db.create_conversation("line", "Line")
+        db.add_attachment("codex-blk", "line", "terra", "codex", ["codex"], self.tmp.name, "owner-1")
+        db.set_cli_session("codex-blk", "session-blk", "owner-1")
+        db.set_attachment_status("codex-blk", "running", "owner-1")
+        msg = db.add_message("line", "greg", "human", "@terra " + ("F" * 150_000))
+
+        att = {
+            "id": "codex-blk", "conv_id": "line", "name": "terra", "cwd": self.tmp.name,
+            "command": ["codex"], "cli_session": "session-blk", "resume": True,
+            "runtime_owner": "owner-1",
+            "adapter_metadata": {"capabilities": {"transcript": True}},
+        }
+        adapter = event_clock(CodexAdapter(att, AsyncMock(), AsyncMock()))
+        alive = True
+        adapter.alive = lambda: alive
+        adapter.send_keys = AsyncMock()
+        adapter.screen_text = lambda: "Do you trust this directory?\n1. Yes\n2. No"
+        self.assertFalse(codex_composer_ready(adapter.screen_text()))
+
+        delivery = track_continuation(runtime, adapter, "codex-blk", [msg], timeout=5.0)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        adapter.send_keys.assert_not_awaited()
+
+        alive = False
+        adapter.changed()
+        self.assertFalse(await asyncio.wait_for(delivery, 2.0))
+        adapter.send_keys.assert_not_awaited()
+        self.assertEqual(db.get_attachment("codex-blk")["last_seen"], 0)
 
     async def test_codex_exit_before_rollout_never_credits_deferred_paste(self):
         """If Codex exits after the PTY write before recording the payload, last_seen stays uncredited."""
@@ -279,6 +333,7 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         adapter = event_clock(CodexAdapter(att, AsyncMock(), AsyncMock()))
         alive = True
         adapter.alive = lambda: alive
+        adapter.screen_text = lambda: "OpenAI Codex\n› "
         runtime.live["codex-die"] = adapter
         runtime._record_unproved(db.get_attachment("codex-die"), adapter, [msg])
 
@@ -289,7 +344,6 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
             adapter._mark_not_ready()
 
         adapter.send_keys = paste_then_crash
-        adapter.__dict__.setdefault("_resume_tui_booted", asyncio.Event()).set()
 
         delivery = track_continuation(runtime, adapter, "codex-die", [msg], timeout=5.0)
         with self.assertRaises(RuntimeError):
@@ -306,15 +360,24 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         db.set_attachment_status("agy-1", "running", "owner-1")
         payload = "\u4e2d" * 50_000  # 150,000 UTF-8 bytes
         msg = db.add_message("line", "greg", "human", f"@sol {payload}")
+        posted: list[tuple[str, str, str]] = []
 
-        adapter = self._make_antigravity(
-            resume=True, cli_session=CONV_ID, tmp_dir=self.tmp.name,
-            extra={
-                "conv_id": "line",
-                "runtime_owner": "owner-1",
-                "confirm_delivery_ids": lambda ids: runtime.confirm_delivery_ids("agy-1", ids, "owner-1"),
-            },
-        )
+        async def record_post(sender: str, sender_type: str, body: str):
+            posted.append((sender, sender_type, body))
+
+        adapter = event_clock(AntigravityAdapter({
+            "id": "agy-1",
+            "name": "sol",
+            "cwd": self.tmp.name,
+            "command": ["agy"],
+            "resume": True,
+            "cli_session": CONV_ID,
+            "tmp_dir": self.tmp.name,
+            "conv_id": "line",
+            "runtime_owner": "owner-1",
+            "adapter_metadata": {"command": ["agy"], "capabilities": {"transcript": True}},
+            "confirm_delivery_ids": lambda ids: runtime.confirm_delivery_ids("agy-1", ids, "owner-1"),
+        }, record_post, AsyncMock()))
         adapter.alive = lambda: True
         runtime.live["agy-1"] = adapter
         runtime._record_unproved(db.get_attachment("agy-1"), adapter, [msg])
@@ -334,8 +397,25 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         while not pasted:
             await asyncio.sleep(0)
         self.assertEqual(db.get_attachment("agy-1")["last_seen"], 0)
+        # Claim token sits at the head of the paste so 4 KB truncation cannot strip it.
+        self.assertIn(adapter._claim_token, pasted[0][:256])
+        marker = adapter._jsonl_receipts[0]["marker"]
 
-        # Simulate Antigravity recording a declared-truncated USER_INPUT containing the paste head.
+        # Marker-only, incomplete untruncated, and too-short truncated records must NOT credit.
+        bad_records = (
+            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": marker},
+            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": pasted[0][:300]},
+            {
+                "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                "truncated_fields": ["content"],
+                "content": f"<USER_REQUEST>\n{pasted[0][:200]}\n<truncated 149800 bytes>\n</USER_REQUEST>",
+            },
+        )
+        for bad in bad_records:
+            await adapter._observe_jsonl_paste(bad)
+            self.assertEqual(db.get_attachment("agy-1")["last_seen"], 0)
+
+        # Real declared-truncated USER_INPUT (~4 KB head) proves BOTH claim and receipt.
         head = pasted[0][:1000]
         record = {
             "source": "USER_EXPLICIT",
@@ -344,10 +424,17 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
             "truncated_fields": ["content"],
             "content": f"<USER_REQUEST>\n{head}\n<truncated 149000 bytes>\n</USER_REQUEST>",
         }
+        line = json.dumps(record) + "\n"
+        if adapter._claim_in_line(line):
+            adapter._mark_claim_proven()
         await adapter._observe_jsonl_paste(record)
         await adapter._settle_user_input_record(record, record["content"])
+        self.assertTrue(adapter._claim_proven)
         self.assertTrue(await asyncio.wait_for(delivery, 2.0))
         self.assertEqual(db.get_attachment("agy-1")["last_seen"], msg["id"])
+        # Because the activation claim survived truncation, agent speech is relayed, not suppressed.
+        await adapter.post("sol", "agent", "processed full backlog")
+        self.assertEqual(posted, [("sol", "agent", "processed full backlog")])
 
 
 class FreshBriefingAndAggregateFenceBoundTest(unittest.TestCase):
@@ -501,6 +588,70 @@ class FreshBriefingAndAggregateFenceBoundTest(unittest.TestCase):
         self.assertEqual(adapter._startup_prompt, "")
         self.assertEqual(argv[-3:], ["codex", "resume", "session-agg"])
         _assert_bounded_scoped_argv(self, argv)
+
+    def test_launch_argv_demotes_staged_prompt_when_envp_pushes_combined_execve_over_budget(self):
+        att = {
+            "id": "codex-env-agg", "conv_id": "line", "name": "terra", "cwd": self.tmp.name,
+            "command": ["codex"], "cli_session": "session-env", "resume": True,
+            "adapter_metadata": {"capabilities": {"transcript": True}},
+        }
+        adapter = event_clock(CodexAdapter(att, AsyncMock(), AsyncMock()))
+        self.assertTrue(adapter.stage_startup_delivery(
+            [{"id": 1, "sender": "greg", "body": "@terra " + ("M" * 55_000)}]
+        ))
+        demoted = []
+        adapter._on_startup_prompt_demoted = lambda: demoted.append(True)
+        # 4 x 40 KiB env entries = 160 KiB: each entry <= 64 KiB, but +55 KiB argv exceeds 192 KiB.
+        large_env = {f"VAR_{i}": "V" * 40_000 for i in range(4)}
+
+        with patch("partyline.fence.features.enabled", return_value=False):
+            argv = fence.launch_argv(adapter, env=large_env)
+
+        self.assertEqual(demoted, [True])
+        self.assertEqual(adapter._startup_prompt, "")
+        self.assertEqual(argv, ["codex", "resume", "session-env"])
+        process_memory.validate_spawn(argv, large_env)
+
+
+class SpawnEnvValidationTest(unittest.IsolatedAsyncioTestCase):
+    async def test_base_start_rejects_oversized_envp_before_popen(self):
+        class EnvAdapter(BaseAdapter):
+            def __init__(self, extra_env):
+                super().__init__(
+                    {"id": "env-1", "name": "env", "cwd": "/tmp", "command": ["echo", "ok"]},
+                    AsyncMock(), AsyncMock(),
+                )
+                self._extra_env = extra_env
+
+            def spawn_env(self):
+                return dict(self._extra_env)
+
+        # Single env entry > 64 KiB (e.g. >128 KiB would E2BIG in execve).
+        secret = "TOPSECRET" + ("S" * 140_000)
+        single = EnvAdapter({"HUGE_SECRET_VAR": secret})
+        with (
+            patch("partyline.fence.features.enabled", return_value=False),
+            patch("partyline.process_exit.new_scope", return_value=None),
+            patch.object(process_memory.shutil, "which", return_value="/usr/bin/systemd-run"),
+            patch("partyline.adapters.base.subprocess.Popen") as popen,
+        ):
+            with self.assertRaises(ArgvTooLargeError) as caught:
+                await single.start()
+        popen.assert_not_called()
+        self.assertIn("HUGE_SECRET_VAR", str(caught.exception))
+        self.assertNotIn("TOPSECRET", str(caught.exception))
+
+        # Combined inherited + adapter envp > 192 KiB.
+        combined = EnvAdapter({f"BIG_{i}": "B" * 50_000 for i in range(5)})
+        with (
+            patch("partyline.fence.features.enabled", return_value=False),
+            patch("partyline.process_exit.new_scope", return_value=None),
+            patch.object(process_memory.shutil, "which", return_value="/usr/bin/systemd-run"),
+            patch("partyline.adapters.base.subprocess.Popen") as popen,
+        ):
+            with self.assertRaises(ArgvTooLargeError):
+                await combined.start()
+        popen.assert_not_called()
 
 
 class GlobalProseResumeRevalidationArgvTest(unittest.IsolatedAsyncioTestCase):

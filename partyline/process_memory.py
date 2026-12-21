@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-from .argv_limits import validate_argv
+from .argv_limits import validate_argv, validate_spawn as validate_spawn
 
 DEFAULT_PROCESS_MEMORY_LIMIT = "4G"
 

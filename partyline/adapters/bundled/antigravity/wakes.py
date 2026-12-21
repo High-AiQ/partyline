@@ -83,6 +83,12 @@ def _timestamp(created_at) -> float | None:
 class WakeSettlement:
     """Mixin for PartylineAdapter: how pasted wakes are proven or retried."""
 
+    def _with_claim(self, text: str) -> str:
+        """Place the activation claim at the head so 4 KB transcript truncation cannot strip it."""
+        if not self.pastes_claim() or self._claim_proven or not text.strip():
+            return text
+        return f"{self._claim_token}\n\n{text}"
+
     def _contains(self, content: str, probe: str) -> bool:
         """Whitespace-normalized containment: the TUI may reflow a long paste,
         so a digest matches the submitted input up to whitespace runs."""
