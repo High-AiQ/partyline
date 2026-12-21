@@ -6,6 +6,7 @@ from uuid import uuid4
 from fastapi import HTTPException
 
 from .desktop_drive_events import Approval, BrowserUpdates, DesktopEvent, Owner
+from .desktop_drive_local_realtime import LocalRealtimeSupervisor
 from .desktop_drive_protocol import Ack, Frame, Hud, UserInput, Utterance, decode_binary
 from .desktop_drive_session import SOCKET_ERRORS, DriveSession
 from .mention_relay import post_private
@@ -27,6 +28,21 @@ class DesktopDriveHub:
         self.lock = asyncio.Lock()
         self.changed = BrowserUpdates(self).changed
         self.cleanup = set()
+        self.realtime_supervisor = LocalRealtimeSupervisor(on_change=self._notify_realtime_state)
+
+    def _notify_realtime_state(self):
+        owners = set()
+        if self.active is not None:
+            owners.add(self.active.owner.user_id)
+        for group in getattr(self.runtime, "sockets", {}).values():
+            for ws in group:
+                if owner := getattr(ws, "screen_owner_id", None):
+                    owners.add(owner)
+        for owner in owners:
+            self.changed(owner)
+
+    async def close(self):
+        await self.realtime_supervisor.close()
 
     def status(self, user_id):
         devices = [{"device_id": d["id"], "name": d["name"], "os": d["os"]}
@@ -34,7 +50,8 @@ class DesktopDriveHub:
         active = self.active
         return DesktopEvent(type="desktop_status", devices=devices,
                             active=active.view() if active and active.owner.user_id == user_id else None,
-                            pending=[req for req in self.pending.values() if req.user_id == user_id])
+                            pending=[req for req in self.pending.values() if req.user_id == user_id],
+                            realtime_stt_states=self.realtime_supervisor.states())
 
     def connected(self, device):
         return self.screen.devices.get(device["id"]) is device and capable(device)

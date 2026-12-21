@@ -37,6 +37,7 @@ class DesktopEvent(BaseModel):
     devices: list[dict]
     active: dict | None
     pending: list[Approval]
+    realtime_stt_states: dict[str, dict] = Field(default_factory=dict)
 
 
 class BrowserUpdates:

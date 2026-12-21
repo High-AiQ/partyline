@@ -1,6 +1,8 @@
 import asyncio
 import ctypes as c
 import io
+import math
+import random
 import struct
 import sys
 from types import SimpleNamespace
@@ -11,10 +13,16 @@ from PIL import Image
 
 from partyline.desktop_drive_protocol import Audio, Frame, decode_binary as server_decode
 from partyline_helper.drive_audio import Microphone, WaveIn
-from partyline_helper.drive_vad import Endpoint
+from partyline_helper.drive_vad import FRAME_BYTES, ONSET, PAUSE, RATE, Endpoint
 from partyline_helper.drive_capture import Encoder, MonitorCapture, capture, select_monitor
 from partyline_helper.drive_protocol import AUDIO, decode_binary, encode_binary
 from tests.screen_helper_fakes import MONITOR, FakeDesktop, checkpoint
+
+
+def tones(frames, frequencies=(340, 680, 1020, 1360, 1700), level=100):
+    count = frames*FRAME_BYTES//2
+    return struct.pack(f"<{count}h", *(round(level*sum(math.sin(math.tau*f*i/RATE)
+                                                      for f in frequencies)) for i in range(count)))
 
 
 class MediaTests(unittest.IsolatedAsyncioTestCase):
@@ -146,8 +154,8 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(cleanup)
         mic.toggle(Mock())
         wake = device.start.call_args.args[0]
-        quiet = struct.pack("<h", 20)*1600
-        voice = struct.pack("<hh", 1500, -1500)*800
+        quiet = struct.pack("<h", 20)*(FRAME_BYTES//2)
+        voice = tones(1)
 
         async def feed(*chunks):
             device.read.return_value = chunks
@@ -159,50 +167,148 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(1):
                 return server_decode(await out.get())
 
-        await feed(voice, quiet*6, voice)
+        await feed(voice, quiet*10, voice*(ONSET-1))
         self.assertTrue(out.empty())
         await feed(voice[:512], voice[512:])
         opening, data = await read()
-        self.assertEqual((opening.final, data), (False, b""))
-        self.assertEqual(await read(), (opening, quiet*3 + voice*2))
-        await feed(quiet*8)
-        for _ in range(8):
+        self.assertEqual((opening.final, opening.hands_free, opening.stream, data), (False, True, False, b""))
+        self.assertEqual(await read(), (opening, quiet*9 + voice*ONSET))
+        await feed(quiet*(PAUSE-1))
+        for _ in range(PAUSE-1):
             self.assertEqual(await read(), (opening, quiet))
-        cancelled, _ = await read()
-        self.assertTrue(cancelled.cancel)
-        self.assertFalse(cancelled.final)
-
-        for _ in range(2):
-            await feed(voice*4, quiet*7)
-            self.assertEqual(await read(), (opening, b""))
-            self.assertEqual(await read(), (opening, voice*2))
-            for data in [voice]*2 + [quiet]*7:
-                self.assertEqual(await read(), (opening, data))
-            self.assertTrue(out.empty())
-            await feed(quiet)
-            self.assertEqual(await read(), (opening, quiet))
-            final, data = await read()
-            self.assertEqual((final.final, final.cancel, data), (True, False, b""))
-            self.assertFalse(mic.speaking)
-        await feed(voice*2)
+        self.assertTrue(out.empty())
+        await feed(quiet)
+        self.assertEqual(await read(), (opening, quiet))
+        final, data = await read()
+        self.assertEqual((final.final, final.cancel, data), (True, False, b""))
+        self.assertFalse(mic.speaking)
+        await feed(voice*ONSET)
         self.assertEqual(await read(), (opening, b""))
-        self.assertEqual(await read(), (opening, voice*2))
+        self.assertEqual(await read(), (opening, voice*ONSET))
         mic.toggle(Mock())
-        self.assertEqual(await read(), (cancelled, b""))
+        cancelled, data = await read()
+        self.assertEqual((cancelled, data),
+                         (opening.model_copy(update=dict(cancel=True, stop_listening=True)), b""))
         device.stop.assert_called_once()
         await feed(voice*8)
         self.assertTrue(out.empty())
         self.assertIsNone(mic.device)
 
-    def test_hands_free_duration_limit_rearms(self):
+    def test_no_takeover_for_dc_hum_or_two_steady_tones_then_short_quiet_word(self):
         put = Mock()
         vad = Endpoint(put, Mock())
-        with patch("partyline_helper.drive_vad.MAX_TAKE", 4*3200):
-            vad.feed(struct.pack("<h", -5000)*6400)
-            put.assert_called_with(b"", final=True, cancel=False)
+        vad.feed(struct.pack("<h", 14000)*4096)
+        for freqs in [(60,), (120,), (60, 120), (440, 880), (697, 1209), (441, 498)]:
+            vad.feed(tones(24, freqs, 14000))
+            put.assert_not_called()
+        vad.feed(tones(4, (60, 120, 330, 490, 760, 910), 35))
+        self.assertTrue(vad.speaking)
+        vad.feed(bytes(FRAME_BYTES*PAUSE))
+        put.assert_called_with(b"", final=True)
+        self.assertFalse(vad.speaking)
+
+    def test_dual_tones_with_background_hiss_do_not_trigger_takeover(self):
+        for frequencies in ((), (697, 1209), (441, 498), (60, 120)):
+            with self.subTest(frequencies=frequencies):
+                noise = random.Random(42)
+                samples = struct.iter_unpack("<h", tones(32, frequencies, 1000))
+                noisy = b"".join(struct.pack("<h", x+noise.randint(-30, 30)) for x, in samples)
+                put, changed = Mock(), Mock()
+                vad = Endpoint(put, changed)
+                vad.feed(bytes(12*FRAME_BYTES)+noisy+bytes(PAUSE*FRAME_BYTES))
+                put.assert_not_called()
+                changed.assert_not_called()
+                vad.feed(tones(4, level=25)+bytes(PAUSE*FRAME_BYTES))
+                put.assert_called_with(b"", final=True)
+
+    def test_sustained_hiss_trains_floor_without_taking_over_or_holding_a_take(self):
+        rng = random.Random(42)
+        hiss = struct.pack("<64000h", *(rng.randint(-200, 200) for _ in range(4*RATE)))
+        put, changed = Mock(), Mock()
+        vad = Endpoint(put, changed)
+        vad.feed(bytes(12*FRAME_BYTES)+hiss)
+        self.assertGreater(vad.floor, 50)
+        put.assert_not_called()
+        changed.assert_not_called()
+        vad.feed(tones(ONSET, level=150))
+        self.assertTrue(vad.speaking)
+        vad.feed(hiss[:PAUSE*FRAME_BYTES])
+        put.assert_called_with(b"", final=True)
+        self.assertFalse(vad.speaking)
+
+    def test_quiet_short_command_with_and_without_mains_hum(self):
+        # Two strong vowel peaks and much weaker harmonics at about 36 counts RMS.
+        count = 4*FRAME_BYTES//2
+        for hum in (0, 5000):
+            with self.subTest(hum=hum):
+                samples = []
+                for i in range(count):
+                    t = math.tau*i/RATE
+                    vowel = 35*(math.sin(340*t)+math.sin(680*t))
+                    harmonics = 6*sum(math.sin(f*t) for f in (1020, 1360, 1700))
+                    samples.append(round(vowel+harmonics+hum*(math.sin(60*t)+math.sin(120*t))))
+                put = Mock()
+                vad = Endpoint(put, Mock())
+                background = tones(12, (60, 120), hum)
+                vad.feed(background+struct.pack(f"<{count}h", *samples))
+                self.assertTrue(vad.speaking)
+                vad.feed(tones(PAUSE, (60, 120), hum))
+                put.assert_called_with(b"", final=True)
+
+    def test_floor_adapts_before_speech_and_duration_limit_rearms(self):
+        put = Mock()
+        vad = Endpoint(put, Mock())
+        for level in range(10, 70, 5):
+            vad.feed(tones(8, level=level))
+        put.assert_not_called()
+        self.assertGreater(vad.floor, 70)
+        vad.feed(bytes(32*FRAME_BYTES))
+        self.assertLess(vad.floor, 5)
+        with patch("partyline_helper.drive_vad.MAX_TAKE", 12*FRAME_BYTES):
+            vad.feed(tones(ONSET))
+            put.assert_called_with(b"", final=True)
             self.assertFalse(vad.speaking)
-            vad.feed(struct.pack("<h", -5000)*3200)
+            vad.feed(tones(ONSET))
             self.assertTrue(vad.speaking)
+
+    async def test_live_continuous_silence_and_shutdown_under_backpressure(self):
+        source, changed = Mock(), Mock()
+        source.read.return_value = [bytes(FRAME_BYTES)]
+        source.stop.return_value = [b"cd"]
+        gate, out = asyncio.Event(), asyncio.Queue()
+
+        async def send(packet):
+            await out.put(decode_binary(packet))
+            await gate.wait()
+
+        mic = Microphone("s", send, lambda: source)
+        mic.live_audio = True
+        task = asyncio.create_task(mic.stream())
+        try:
+            async with asyncio.timeout(2):
+                mic.toggle(changed)
+                signal = source.start.call_args.args[0]
+                signal()
+                meta = dict(session_id="s", format="pcm16", channels=1, sample_rate=16000,
+                            stream=True, hands_free=True, final=False)
+                self.assertEqual(await out.get(), (AUDIO, meta, bytes(FRAME_BYTES)))
+                source.read.return_value = [bytes([i])*FRAME_BYTES for i in range(100)]
+                signal()
+                await checkpoint()
+                self.assertLessEqual(len(mic.queue), 16)
+                self.assertFalse(mic.speaking)
+                mic.toggle(changed)
+                signal()
+                gate.set()
+                await checkpoint()
+                packets = [out.get_nowait() for _ in range(out.qsize())]
+                self.assertLessEqual(len(packets), 16)
+                self.assertEqual(packets, [(AUDIO, dict(meta, cancel=True, stop_listening=True), b"")])
+                self.assertEqual(changed.call_count, 2)
+                self.assertFalse(mic.hands_free)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     def test_wave_buffer_reuse_and_release(self):
         mm = Mock()
@@ -220,6 +326,9 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
             device = WaveIn()
             signal = Mock()
             device.start(signal)
+            self.assertEqual(len(mm.waveInOpen.argtypes), 6)
+            self.assertEqual(mm.waveInAddBuffer.restype, c.c_uint)
+            self.assertEqual(mm.waveInReset.argtypes, [c.c_void_p])
             header = device.pending[0]
             c.memmove(header.data, b"ab", 2)
             header.flags, header.recorded = 1, 2

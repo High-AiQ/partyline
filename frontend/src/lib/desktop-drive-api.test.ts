@@ -13,6 +13,7 @@ import {
   formatDecisionLabel,
   formatStatusLabel,
   sortPendingApprovals,
+  statusDotClass,
   validateDriveSettings,
 } from "./desktop-drive-helpers";
 import { WireEventSchema } from "./events";
@@ -62,8 +63,31 @@ describe("desktop-drive contracts", () => {
       },
     });
     expect(status.active?.status).toBe("driving");
+    expect(status.active?.messages).toEqual([]);
     expect(status.settings.decision_model).toBe("openai:gpt-6-luna");
     expect(status.pending[0]?.req_id).toBe("req-1");
+
+    const needsInputEvent = DesktopStatusEventSchema.parse({
+      type: "desktop_status",
+      devices: status.devices,
+      active: {
+        owner_label: "Human",
+        device_id: "dev-1",
+        conv_id: "conv-1",
+        attachment_id: null,
+        session_id: "sess-1",
+        line_name: "release",
+        status: "needs_input",
+        text: "Which tab?",
+        messages: [
+          { role: "user", text: "close the tab", kind: "message", ts: 10 },
+          { role: "assistant", text: "Which tab?", kind: "question", ts: 11 },
+        ],
+      },
+      pending: [],
+    });
+    expect(needsInputEvent.active?.status).toBe("needs_input");
+    expect(needsInputEvent.active?.messages).toHaveLength(2);
 
     const wsStatus = WireEventSchema.parse({
       type: "desktop_status",
@@ -123,6 +147,15 @@ describe("desktop-drive contracts", () => {
       user_clicks: [],
     });
     expect(result.actions).toHaveLength(1);
+    expect(result.needs_input).toBe(false);
+
+    const askResult = DesktopUtteranceResultSchema.parse({
+      ok: true,
+      status: "needs_input",
+      summary: "Which workspace?",
+      needs_input: true,
+    });
+    expect(askResult.needs_input).toBe(true);
   });
 });
 
@@ -226,24 +259,34 @@ describe("desktopDriveApi serialization", () => {
     fetchMock.mockResolvedValueOnce(jsonResponse(okResult));
     const audio = new Blob(["speech"], { type: "audio/webm;codecs=opus" });
     const { signal } = new AbortController();
-    await desktopDriveApi.utteranceAudio(audio, { sessionId, signal });
-    expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/desktop/utterance?session_id=original%2Fone");
+    await desktopDriveApi.utteranceAudio(audio, { sessionId, signal, handsFree: true });
+    expect(fetchMock.mock.calls[2]?.[0]).toBe(
+      "/api/desktop/utterance?session_id=original%2Fone&hands_free=true",
+    );
     expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(audio);
     expect(fetchMock.mock.calls[2]?.[1]?.signal).toBe(signal);
   });
 
-  it("serializes only the four DriveSettings fields on PUT /api/settings/desktop-drive", async () => {
+  it("serializes only the six DriveSettings fields on PUT /api/settings/desktop-drive", async () => {
     const listing = {
       planner_model: "openai-compatible:vision",
       planner_base_url: "https://planner.example.com/v1",
       decision_model: "openai-compatible:fast-judge",
       decision_base_url: "https://decisions.example.com/v1",
+      realtime_stt_model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602",
+      realtime_stt_base_url: "http://127.0.0.1:8123",
       providers: ["openai", "gemini"],
       available_planners: ["openai:gpt-6-luna", "openai-compatible:local"],
       decision_options: [
         { model: "openai:gpt-6-luna", available: true },
         { model: "openai-compatible:local", available: true },
         { model: "local", available: true },
+      ],
+      realtime_stt_providers: ["openai"],
+      realtime_stt_options: [
+        { model: "off", available: true },
+        { model: "openai:gpt-4o-transcribe", available: true },
+        { model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602", available: true },
       ],
       voice_preset: {
         name: "openai",
@@ -267,6 +310,8 @@ describe("desktopDriveApi serialization", () => {
       planner_base_url: "https://planner.example.com/v1",
       decision_model: "openai-compatible:fast-judge",
       decision_base_url: "https://decisions.example.com/v1",
+      realtime_stt_model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602",
+      realtime_stt_base_url: "http://127.0.0.1:8123",
     });
   });
 });
@@ -278,6 +323,8 @@ describe("desktop-drive helpers", () => {
       planner_base_url: null,
       decision_model: "gemini:gemini-decision-2",
       decision_base_url: null,
+      realtime_stt_model: "off",
+      realtime_stt_base_url: null,
       providers: ["gemini"],
       available_planners: ["gemini:gemini-helium", "openai-compatible:local"],
       decision_options: [
@@ -286,6 +333,13 @@ describe("desktop-drive helpers", () => {
         { model: "gemini:gemini-decision-1", available: true },
         { model: "openai-compatible:local", available: true },
         { model: "local", available: true },
+      ],
+      realtime_stt_providers: [],
+      realtime_stt_options: [
+        { model: "off", available: true },
+        { model: "openai:gpt-4o-transcribe", available: false },
+        { model: "openai:gpt-transcribe", available: false },
+        { model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602", available: true },
       ],
       voice_preset: {
         name: "faster-whisper",
@@ -324,13 +378,15 @@ describe("desktop-drive helpers", () => {
     expect(decisionGroups[1]?.configured).toBe(true);
   });
 
-  it("validates planner and decision model formats and compatible base URL constraints", () => {
+  it("validates planner, decision, and realtime STT model formats and base URL constraints", () => {
     expect(
       validateDriveSettings({
         planner_model: "openai-compatible:local",
         planner_base_url: null,
         decision_model: "local",
         decision_base_url: null,
+        realtime_stt_model: "off",
+        realtime_stt_base_url: null,
       }).planner_base_url,
     ).toBeTruthy();
 
@@ -340,6 +396,8 @@ describe("desktop-drive helpers", () => {
         planner_base_url: null,
         decision_model: "openai-compatible:local",
         decision_base_url: null,
+        realtime_stt_model: "off",
+        realtime_stt_base_url: null,
       }).decision_base_url,
     ).toBeTruthy();
 
@@ -349,7 +407,31 @@ describe("desktop-drive helpers", () => {
         planner_base_url: null,
         decision_model: "openai-compatible:local",
         decision_base_url: "https://user:pass@decisions.example.com/v1",
+        realtime_stt_model: "off",
+        realtime_stt_base_url: null,
       }).decision_base_url,
+    ).toBeTruthy();
+
+    expect(
+      validateDriveSettings({
+        planner_model: "openai:gpt-6-luna",
+        planner_base_url: null,
+        decision_model: "local",
+        decision_base_url: null,
+        realtime_stt_model: "openai-compatible:custom-asr",
+        realtime_stt_base_url: null,
+      }).realtime_stt_base_url,
+    ).toBeTruthy();
+
+    expect(
+      validateDriveSettings({
+        planner_model: "openai:gpt-6-luna",
+        planner_base_url: null,
+        decision_model: "local",
+        decision_base_url: null,
+        realtime_stt_model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602",
+        realtime_stt_base_url: "ws://user:pass@127.0.0.1:8123",
+      }).realtime_stt_base_url,
     ).toBeTruthy();
 
     expect(
@@ -358,6 +440,8 @@ describe("desktop-drive helpers", () => {
         planner_base_url: "https://planner.example.com/v1",
         decision_model: "anthropic:claude-haiku-5-5",
         decision_base_url: null,
+        realtime_stt_model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602",
+        realtime_stt_base_url: "ws://127.0.0.1:8123",
       }),
     ).toEqual({});
   });
@@ -365,6 +449,8 @@ describe("desktop-drive helpers", () => {
   it("formats status/decision labels and sorts current-line approvals first", () => {
     expect(formatStatusLabel("idle")).toBe("Ready");
     expect(formatStatusLabel("driving")).toBe("Driving");
+    expect(formatStatusLabel("needs_input")).toBe("Needs input");
+    expect(statusDotClass("needs_input")).toContain("bg-gold");
     expect(formatDecisionLabel({ model: "local", available: true })).toContain("offline heuristics");
     expect(formatDecisionLabel({ model: "openai-compatible:local", available: true })).toContain(
       "custom URL",

@@ -5,6 +5,9 @@ import re
 from .desktop_drive_commands import parse_command
 
 SHORTCUTS = {
+    "left": "left", "right": "right", "up": "up", "down": "down",
+    "enter": "enter", "escape": "escape", "backspace": "backspace",
+    "close window": "alt+f4",
     "page up": "pageup", "page down": "pagedown",
     "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab",
     "zoom in": "ctrl+=", "zoom out": "ctrl+-", "reload": "ctrl+r", "refresh": "ctrl+r",
@@ -14,7 +17,9 @@ SHORTCUTS = {
 
 def instant(text):
     directive = text.strip()
-    phrase = " ".join(directive.lower().rstrip(".!?").split())
+    if not directive or directive.endswith("?"):
+        return None
+    phrase = " ".join(directive.lower().rstrip(".!").split())
     if phrase in SHORTCUTS:
         return "press", {"key": SHORTCUTS[phrase]}
     if match := re.fullmatch(r"scroll (up|down)(?: (\d{1,3}|page))?", phrase):

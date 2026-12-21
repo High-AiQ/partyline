@@ -41,8 +41,25 @@ DECIDERS = (
     "openai-compatible:local",
     "local",
 )
+DEFAULT_LOCAL_VOXTRAL_URL = "http://127.0.0.1:8123"
+DEFAULT_LOCAL_NEMOTRON_URL = "http://127.0.0.1:8124"
+LOCAL_VOXTRAL_MODEL = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602"
+LOCAL_NEMOTRON_MODEL = "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b"
+LOCAL_REALTIME_DEFAULTS = {
+    LOCAL_VOXTRAL_MODEL: DEFAULT_LOCAL_VOXTRAL_URL,
+    LOCAL_NEMOTRON_MODEL: DEFAULT_LOCAL_NEMOTRON_URL,
+}
+REALTIME_STTS = (
+    "off",
+    "openai:gpt-4o-transcribe",
+    "openai:gpt-transcribe",
+    LOCAL_VOXTRAL_MODEL,
+    LOCAL_NEMOTRON_MODEL,
+)
+REALTIME_STT_PROVIDERS = ("openai", "openai-compatible")
 MODEL_PATTERN = r"^[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*$"
 DECISION_MODEL_PATTERN = r"^(?:local|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$"
+REALTIME_STT_MODEL_PATTERN = r"^(?:off|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$"
 
 
 def key_for(provider):
@@ -57,13 +74,38 @@ def default_decision_model() -> str:
     return "local"
 
 
-def _validate_base_url(value: str | None) -> None:
+def _validate_base_url(value: str | None, *, allow_ws: bool = False) -> None:
     if value is None:
         return
     url = urlsplit(value)
-    if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
-            or url.query or url.fragment or "\\" in value):
-        raise ValueError("use an HTTP(S) base URL without credentials, query or fragment")
+    schemes = ("http", "https", "ws", "wss") if allow_ws else ("http", "https")
+    if (url.scheme not in schemes or not url.hostname or url.username is not None
+            or url.password is not None or url.query or url.fragment or "\\" in value):
+        label = "HTTP(S)/WS(S)" if allow_ws else "HTTP(S)"
+        raise ValueError(f"use an {label} base URL without credentials, query or fragment")
+
+
+def realtime_stt_configured(settings: "DriveSettings") -> bool:
+    model = settings.realtime_stt_model
+    if model == "off":
+        return False
+    if model == "fake" or model.startswith("fake:"):
+        return True
+    provider = model.split(":", 1)[0]
+    if provider == "openai":
+        return bool(key_for("openai"))
+    if provider == "openai-compatible":
+        return bool(settings.realtime_stt_base_url)
+    return False
+
+
+def local_realtime_targets(settings: "DriveSettings | None" = None) -> dict[str, str | None]:
+    targets: dict[str, str | None] = dict(LOCAL_REALTIME_DEFAULTS)
+    if settings and settings.realtime_stt_model.startswith("openai-compatible:"):
+        targets[settings.realtime_stt_model] = (
+            settings.realtime_stt_base_url or LOCAL_REALTIME_DEFAULTS.get(settings.realtime_stt_model)
+        )
+    return targets
 
 
 class DriveSettings(BaseModel):
@@ -73,6 +115,8 @@ class DriveSettings(BaseModel):
     decision_model: str = Field(default_factory=default_decision_model, max_length=200,
                                 pattern=DECISION_MODEL_PATTERN)
     decision_base_url: str | None = Field(default=None, max_length=1024)
+    realtime_stt_model: str = Field(default="off", max_length=200, pattern=REALTIME_STT_MODEL_PATTERN)
+    realtime_stt_base_url: str | None = Field(default=None, max_length=1024)
 
     @model_validator(mode="before")
     @classmethod
@@ -97,6 +141,17 @@ class DriveSettings(BaseModel):
             if dec_provider == "openai-compatible" and not self.decision_base_url:
                 raise ValueError("compatible decision models require a base URL")
         _validate_base_url(self.decision_base_url)
+
+        if self.realtime_stt_model not in ("off", "fake"):
+            rt_provider = self.realtime_stt_model.split(":", 1)[0]
+            if rt_provider not in (*REALTIME_STT_PROVIDERS, "fake"):
+                raise ValueError("unsupported realtime transcription model")
+            if rt_provider == "openai-compatible" and not self.realtime_stt_base_url:
+                if default_url := LOCAL_REALTIME_DEFAULTS.get(self.realtime_stt_model):
+                    self.realtime_stt_base_url = default_url
+                else:
+                    raise ValueError("compatible realtime transcription models require a base URL")
+        _validate_base_url(self.realtime_stt_base_url, allow_ws=True)
         return self
 
     def save(self, db, owner):
@@ -104,10 +159,20 @@ class DriveSettings(BaseModel):
 
     @classmethod
     def load(cls, db, owner):
-        return cls.model_validate_json(db.get_setting(f"desktop_drive:{owner}") or "{}")
+        raw = db.get_setting(f"desktop_drive:{owner}")
+        return cls.model_validate_json(raw if isinstance(raw, str) and raw else "{}")
 
-    def listing(self, db):
+    def listing(self, db, *, realtime_states: dict[str, dict] | None = None):
         providers = [name for name in KEYS if key_for(name)]
+        rt_providers = [name for name in ("openai",) if key_for(name)]
+        states = dict(realtime_states) if realtime_states is not None else {
+            model: {"state": "not_loaded", "detail": None} for model in local_realtime_targets(self)
+        }
+        current_state = (
+            states.get(self.realtime_stt_model, {"state": "not_loaded", "detail": None})
+            if self.realtime_stt_model.startswith("openai-compatible:")
+            else None
+        )
         return {
             **self.model_dump(),
             "providers": providers,
@@ -122,5 +187,16 @@ class DriveSettings(BaseModel):
                 }
                 for model in DECIDERS
             ],
+            "realtime_stt_providers": rt_providers,
+            "realtime_stt_options": [
+                {
+                    "model": model,
+                    "available": True if model == "off" or model.startswith("openai-compatible:")
+                    else model.split(":", 1)[0] in rt_providers,
+                }
+                for model in REALTIME_STTS
+            ],
+            "realtime_stt_state": current_state,
+            "realtime_stt_states": states,
             "voice_preset": voice_preset_summary(db),
         }

@@ -67,6 +67,8 @@ describe("desktopDrive reactive store", () => {
         planner_base_url: null,
         decision_model: "openai:gpt-6-luna",
         decision_base_url: null,
+        realtime_stt_model: "off",
+        realtime_stt_base_url: null,
       },
     });
     await loading;
@@ -163,6 +165,8 @@ describe("desktopDrive reactive store", () => {
       line_name: "dev",
       status: "idle",
       text: "Connected",
+      caption: "",
+      messages: [],
     });
     vi.spyOn(desktopDriveApi, "utteranceText").mockResolvedValue({
       ok: true,
@@ -171,6 +175,7 @@ describe("desktopDrive reactive store", () => {
       said: [],
       actions: [],
       paused_by_user: false,
+      needs_input: false,
       user_clicks: [],
     });
     vi.spyOn(desktopDriveApi, "utteranceAudio").mockResolvedValue({
@@ -180,6 +185,7 @@ describe("desktopDrive reactive store", () => {
       said: [],
       actions: [],
       paused_by_user: false,
+      needs_input: false,
       user_clicks: [],
     });
     vi.spyOn(desktopDriveApi, "disconnect").mockResolvedValue({ ok: true, status: "disconnected" });
@@ -210,6 +216,8 @@ describe("desktopDrive reactive store", () => {
       line_name: "ops",
       status: "idle",
       text: "Connected",
+      caption: "",
+      messages: [],
     };
 
     let resolveDisconnect!: (value: { ok: true; status: "disconnected" }) => void;
@@ -232,6 +240,8 @@ describe("desktopDrive reactive store", () => {
         line_name: "ops",
         status: "idle",
         text: "Connected to Studio",
+        caption: "",
+        messages: [],
       },
       pending: [],
     });
@@ -275,6 +285,8 @@ describe("desktopDrive reactive store", () => {
         line_name: "new-line",
         status: "idle",
         text: "Ready on New Desk",
+        caption: "",
+        messages: [],
       },
       pending: [],
     });
@@ -288,6 +300,8 @@ describe("desktopDrive reactive store", () => {
       line_name: "old-line",
       status: "idle",
       text: "Old secret text",
+      caption: "",
+      messages: [],
     });
     const result = await approving;
 
@@ -313,6 +327,8 @@ describe("desktopDrive reactive store", () => {
       line_name: "ops",
       status: "idle",
       text: "Ready on A",
+      caption: "",
+      messages: [],
     };
 
     const fetchMock = vi.fn((path: string) => {
@@ -330,6 +346,8 @@ describe("desktopDrive reactive store", () => {
             line_name: "ops",
             status: "idle",
             text: "Ready on B",
+            caption: "",
+            messages: [],
           },
           pending: [],
         });
@@ -381,6 +399,8 @@ describe("desktopDrive reactive store", () => {
       line_name: "ops",
       status: "idle",
       text: "Ready on A",
+      caption: "",
+      messages: [],
     };
 
     let utteranceCalls = 0;
@@ -450,6 +470,8 @@ describe("desktopDrive reactive store", () => {
       line_name: "ops",
       status: "idle",
       text: "Ready on A",
+      caption: "",
+      messages: [],
     };
 
     const fetchMock = vi.fn((path: string) => {
@@ -466,6 +488,8 @@ describe("desktopDrive reactive store", () => {
             line_name: "ops",
             status: "idle",
             text: "Ready on B",
+            caption: "",
+            messages: [],
           },
           pending: [],
         });
@@ -538,6 +562,8 @@ describe("desktopDrive reactive store", () => {
         line_name: "alice-line",
         status: "idle",
         text: "Alice secret",
+        caption: "",
+        messages: [],
       },
       pending: [],
       settings: {
@@ -545,6 +571,8 @@ describe("desktopDrive reactive store", () => {
         planner_base_url: null,
         decision_model: "openai:gpt-6-luna",
         decision_base_url: null,
+        realtime_stt_model: "off",
+        realtime_stt_base_url: null,
       },
     });
     await loading;
@@ -588,6 +616,8 @@ describe("desktopDrive reactive store", () => {
         line_name: "ops",
         status: "idle",
         text: "Connected",
+        caption: "",
+        messages: [],
       },
       pending: [],
     });
@@ -625,6 +655,8 @@ describe("desktopDrive reactive store", () => {
         line_name: "ops",
         status: "driving",
         text: "Clicking button",
+        caption: "",
+        messages: [],
       },
       pending: [],
     });
@@ -645,6 +677,8 @@ describe("desktopDrive reactive store", () => {
             line_name: "ops",
             status: "driving",
             text: "Typing query",
+            caption: "",
+            messages: [],
           },
           pending: [],
         });
@@ -699,6 +733,8 @@ describe("desktopDrive reactive store", () => {
       line_name: "ops",
       status: "idle" as const,
       text: "Connected",
+      caption: "",
+      messages: [],
     };
 
     // 1. Delayed Connect after WS reported helper disconnected (active: null).
@@ -806,5 +842,65 @@ describe("desktopDrive reactive store", () => {
       status: "driving",
       text: "Typing command",
     });
+  });
+
+  it("syncs needs_input phase and conversation messages via desktop_status and clears stale errors", () => {
+    desktopDrive.error = "Previous error";
+    desktopDrive.applyEvent(
+      WireEventSchema.parse({
+        type: "desktop_status",
+        devices: [{ device_id: "d1", name: "Workstation", os: "linux" }],
+        active: {
+          owner_label: "Human",
+          device_id: "d1",
+          conv_id: "c1",
+          attachment_id: null,
+          session_id: "sess-conv",
+          line_name: "ops",
+          status: "needs_input",
+          text: "Which account should I open?",
+          messages: [
+            { role: "user", text: "open my inbox", kind: "message", ts: 1 },
+            { role: "assistant", text: "Which account should I open?", kind: "question", ts: 2 },
+          ],
+        },
+        pending: [],
+      }) as Parameters<typeof desktopDrive.applyEvent>[0],
+    );
+
+    expect(desktopDrive.active?.status).toBe("needs_input");
+    expect(desktopDrive.active?.messages).toHaveLength(2);
+    expect(desktopDrive.error).toBeNull();
+  });
+
+  it("syncs realtime_stt_states across desktop_status events and resets cleanly", () => {
+    const model = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602";
+    desktopDrive.applyEvent(
+      WireEventSchema.parse({
+        type: "desktop_status",
+        devices: [],
+        active: null,
+        pending: [],
+        realtime_stt_states: { [model]: { state: "loading", detail: "Loading speech model…" } },
+      }) as Parameters<typeof desktopDrive.applyEvent>[0],
+    );
+    expect(desktopDrive.realtimeSttStates[model]).toEqual({
+      state: "loading",
+      detail: "Loading speech model…",
+    });
+
+    desktopDrive.applyEvent(
+      WireEventSchema.parse({
+        type: "desktop_status",
+        devices: [],
+        active: null,
+        pending: [],
+        realtime_stt_states: { [model]: { state: "loaded", detail: null } },
+      }) as Parameters<typeof desktopDrive.applyEvent>[0],
+    );
+    expect(desktopDrive.realtimeSttStates[model]).toEqual({ state: "loaded", detail: null });
+
+    desktopDrive.reset();
+    expect(desktopDrive.realtimeSttStates).toEqual({});
   });
 });

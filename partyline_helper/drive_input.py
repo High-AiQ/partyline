@@ -58,6 +58,8 @@ def absolute(value, origin, size):
 class Injector:
     def __init__(self, user=None):
         self.user = user or c.WinDLL("user32", use_last_error=True)
+        self.user.GetSystemMetrics.argtypes = [c.c_int]
+        self.user.GetSystemMetrics.restype = c.c_int
         self.user.SendInput.argtypes = [c.c_uint, c.POINTER(Input), c.c_int]
         self.user.SendInput.restype = c.c_uint
 
@@ -117,6 +119,16 @@ class Actions:
     def button(self, name):
         down, up = BUTTONS[name]
         self.down(name, mouse(down), mouse(up))
+
+    async def execute_visible(self, verb, args, avoid, pointer):
+        physical = self.geometry.physical
+        if verb == "drag":
+            avoid(physical(args["x1"], args["y1"]), physical(args["x2"], args["y2"]))
+        elif verb in ("click", "double", "scroll", "move"):
+            point = (physical(args["x"], args["y"]) if "x" in args
+                     else pointer())
+            avoid(point)
+        await self.execute(verb, args)
 
     async def execute(self, verb, args):
         try:

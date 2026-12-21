@@ -111,6 +111,8 @@ describe("DesktopDriveApprovalBanner", () => {
       line_name: "qa",
       status: "idle",
       text: "Connected",
+      caption: "",
+      messages: [],
     });
     const decline = vi.spyOn(desktopDriveApi, "decline").mockResolvedValue({ status: "declined" });
 

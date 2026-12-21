@@ -12,8 +12,12 @@ def prepare():
                            "(needs the xdg-desktop-portal ScreenCast/RemoteDesktop route)")
     if sys.platform == "win32":
         # Must precede initializing the Windows Graphics Capture backend.
-        if not ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        context = ctypes.windll.user32.SetProcessDpiAwarenessContext
+        context.argtypes, context.restype = [ctypes.c_void_p], wintypes.BOOL
+        if not context(ctypes.c_void_p(-4)):
+            awareness = ctypes.windll.shcore.SetProcessDpiAwareness
+            awareness.argtypes, awareness.restype = [ctypes.c_int], ctypes.c_long
+            awareness(2)
 
 
 class Desktop:
@@ -42,17 +46,24 @@ class Desktop:
         monitors = []
         callback = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)
         callback_type = callback(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p,
-                                 ctypes.POINTER(wintypes.RECT), ctypes.c_long)
+                                 ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
 
         def collect(handle, _dc, rectangle, _data):
             rect = rectangle.contents
             monitors.append((handle, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
             return 1
 
-        ctypes.windll.user32.EnumDisplayMonitors(None, None, callback_type(collect), 0)
+        displays = ctypes.windll.user32.EnumDisplayMonitors
+        displays.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.RECT), callback_type, wintypes.LPARAM]
+        displays.restype = wintypes.BOOL
+        displays(None, None, callback_type(collect), 0)
+        dpi = ctypes.windll.shcore.GetDpiForMonitor
+        dpi.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.POINTER(ctypes.c_uint),
+                        ctypes.POINTER(ctypes.c_uint)]
+        dpi.restype = ctypes.c_long
         for index, (handle, x, y, width, height) in enumerate(monitors, 1):
             dx, dy = ctypes.c_uint(), ctypes.c_uint()
-            ctypes.windll.shcore.GetDpiForMonitor(handle, 0, ctypes.byref(dx), ctypes.byref(dy))
+            dpi(handle, 0, ctypes.byref(dx), ctypes.byref(dy))
             result.append(dict(id=index, x=x, y=y, width=width, height=height,
                                scale=dx.value / 96 or 1.0, primary=x == 0 and y == 0))
         return result

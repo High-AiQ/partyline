@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, Mock
 
 from partyline_helper.drive_capture import Geometry
 from partyline_helper.drive_hooks import Classifier, Hooks
+from partyline_helper.drive_hud import Card
+from partyline_helper.drive_hud_win32 import Window
 from partyline_helper.drive_input import EVENT_TAG, Actions, Injector, Input, absolute, keyboard, mouse
 
 GEO = Geometry(-1920, -500, 1920, 1080, 1280, 720)
@@ -31,6 +33,41 @@ class HookTests(unittest.TestCase):
         self.assertEqual(events.mouse(0x207, 0, 0, 3)["button"], "middle")
         self.assertEqual(events.mouse(0x200, 0, 0, 4)["kind"], "move")
         self.assertIsNone(events.mouse(0x202, 0, 0, 4))
+
+    def test_only_physical_click_release_on_scaled_emblem_or_label_toggles(self):
+        events = Classifier(GEO)
+        window = Window(Mock())
+        window.hwnd = 5
+        window.user = Mock()
+
+        def to_client(hwnd, point):
+            point._obj.x -= 100
+            point._obj.y -= 10
+            return True
+
+        window.user.ScreenToClient.side_effect = to_client
+
+        def event(msg, dx=0, y=32, **kw):
+            return events.mouse(msg, 100+round((mid+dx)*scale), 10+round(y*scale), 1,
+                                hwnd=5, hud=5, talk_at=window.talk_at, scale=scale, **kw)
+
+        for scale in (1, 1.25, 1.5, 1.75, 2):
+            for mid in (74, 170):
+                window.painted = Card("idle", caption="yes" if mid == 170 else "")
+                window.scale = scale
+                for y in (32, 76):
+                    self.assertIsNone(event(0x201, y=y))
+                    self.assertEqual(event(0x202, y=y), {"hands_free": True})
+                    self.assertIsNone(event(0x202, y=y))
+                for dx, y in [(45, 76), (0, 106), (-40, 45)]:
+                    self.assertIsNone(event(0x201, dx, y))
+                    self.assertIsNone(event(0x202, dx, y))
+                for kw in (dict(injected=True), dict(tag=EVENT_TAG)):
+                    self.assertIsNone(event(0x201, **kw))
+                    self.assertIsNone(event(0x202))
+                self.assertIsNone(event(0x201))
+                self.assertIsNone(event(0x200, 6))
+                self.assertIsNone(event(0x202))
 
     def test_escape_needs_two_distinct_physical_presses(self):
         events = Classifier(GEO)

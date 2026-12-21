@@ -4,7 +4,7 @@ import time
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .desktop_drive_settings import DriveSettings
+from .desktop_drive_settings import DriveSettings, local_realtime_targets
 from .auth_guard import request_principal
 from .compaction_limit import SETTING as MAX_COMPACTIONS, global_limit
 from .global_prose_delivery import push_global_prose
@@ -18,15 +18,33 @@ def settings_router(runtime) -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/settings/desktop-drive")
-    def drive_settings(request: Request):
+    async def drive_settings(request: Request):
         _require_human(request)
-        return DriveSettings.load(runtime.db, request_principal(request).user_id).listing(runtime.db)
+        settings = DriveSettings.load(runtime.db, request_principal(request).user_id)
+        states = None
+        if screen_hub := getattr(runtime, "screen_hub", None):
+            states = await screen_hub.drive.realtime_supervisor.refresh_states(
+                local_realtime_targets(settings)
+            )
+        return settings.listing(runtime.db, realtime_states=states)
 
     @router.put("/api/settings/desktop-drive")
-    def save_drive_settings(request: Request, body: DriveSettings):
+    async def save_drive_settings(request: Request, body: DriveSettings):
         _require_human(request)
-        body.save(runtime.db, request_principal(request).user_id)
-        return body.listing(runtime.db)
+        owner = request_principal(request).user_id
+        body.save(runtime.db, owner)
+        states = None
+        if screen_hub := getattr(runtime, "screen_hub", None):
+            active = screen_hub.drive.active
+            if active and active.owner.user_id == owner:
+                if active.realtime_stt_model != body.realtime_stt_model:
+                    await active.audio_stream.close()
+                    active.realtime_stt_model = body.realtime_stt_model
+                screen_hub.drive.changed(owner)
+            states = await screen_hub.drive.realtime_supervisor.refresh_states(
+                local_realtime_targets(body)
+            )
+        return body.listing(runtime.db, realtime_states=states)
 
     @router.get("/api/settings/global_prose", response_model=GlobalProseResponse)
     def get_global_prose(request: Request):

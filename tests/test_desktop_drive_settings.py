@@ -19,7 +19,17 @@ from partyline.desktop_drive_decisions import (
     evaluate_step,
 )
 from partyline.desktop_drive_providers import stream_plan
-from partyline.desktop_drive_settings import DECIDERS, PLANNERS, DriveSettings
+from partyline.desktop_drive_settings import (
+    DECIDERS,
+    DEFAULT_LOCAL_NEMOTRON_URL,
+    DEFAULT_LOCAL_VOXTRAL_URL,
+    LOCAL_NEMOTRON_MODEL,
+    LOCAL_VOXTRAL_MODEL,
+    PLANNERS,
+    REALTIME_STTS,
+    DriveSettings,
+    realtime_stt_configured,
+)
 from partyline.desktop_drive_stt import transcribe
 from tests.test_desktop_drive_routes import DesktopFixture
 
@@ -43,6 +53,10 @@ class Settings(DesktopFixture):
         self.assertIn("openai:gpt-6.3-astra", body["available_planners"])
         self.assertIn("gemini:gemini-helium", body["available_planners"])
         self.assertEqual([item["model"] for item in body["decision_options"]], list(DECIDERS))
+        self.assertEqual(body["realtime_stt_model"], "off")
+        self.assertIsNone(body["realtime_stt_base_url"])
+        self.assertEqual(body["realtime_stt_providers"], ["openai"])
+        self.assertEqual([item["model"] for item in body["realtime_stt_options"]], list(REALTIME_STTS))
         self.assertIn("voice_preset", body)
         self.assertIn("name", body["voice_preset"])
         values = {
@@ -50,10 +64,29 @@ class Settings(DesktopFixture):
             "planner_base_url": "https://example.test/v1",
             "decision_model": "openai-compatible:fast-judge",
             "decision_base_url": "https://decisions.example.test/v1",
+            "realtime_stt_model": LOCAL_VOXTRAL_MODEL,
+            "realtime_stt_base_url": "ws://127.0.0.1:8123",
         }
         self.assertEqual(self.client.put(PATH, json=values).status_code, 200)
         for key, value in values.items():
             self.assertEqual(self.client.get(PATH).json()[key], value)
+        # Local Voxtral and Nemotron presets default cleanly to :8123 / :8124 when base URL is omitted.
+        vox_resp = self.client.put(PATH, json={"realtime_stt_model": LOCAL_VOXTRAL_MODEL})
+        self.assertEqual(vox_resp.status_code, 200)
+        self.assertEqual(vox_resp.json()["realtime_stt_base_url"], DEFAULT_LOCAL_VOXTRAL_URL)
+        self.assertEqual(vox_resp.json()["realtime_stt_state"]["state"], "not_loaded")
+        self.assertIn(LOCAL_VOXTRAL_MODEL, vox_resp.json()["realtime_stt_states"])
+        self.assertIn(LOCAL_NEMOTRON_MODEL, vox_resp.json()["realtime_stt_states"])
+        self.assertTrue(realtime_stt_configured(DriveSettings.load(self.db, 1)))
+
+        nem_resp = self.client.put(PATH, json={"realtime_stt_model": LOCAL_NEMOTRON_MODEL})
+        self.assertEqual(nem_resp.status_code, 200)
+        self.assertEqual(nem_resp.json()["realtime_stt_base_url"], DEFAULT_LOCAL_NEMOTRON_URL)
+        self.assertEqual(nem_resp.json()["realtime_stt_state"]["state"], "not_loaded")
+
+        status_resp = self.client.get("/api/desktop/status").json()
+        self.assertEqual(status_resp["realtime_stt_state"]["state"], "not_loaded")
+        self.assertIn(LOCAL_NEMOTRON_MODEL, status_resp["realtime_stt_states"])
         self.assertNotEqual(self.client.get(PATH, headers=self.other).json()["planner_model"],
                             values["planner_model"])
         for invalid in (
@@ -64,6 +97,10 @@ class Settings(DesktopFixture):
             {"decision_model": "unrecognized:model"},
             {"decision_model": "openai-compatible:local"},
             {"decision_base_url": "https://user:pass@decisions.example.test"},
+            {"realtime_stt_model": "anthropic:claude"},
+            {"realtime_stt_model": "openai-compatible:custom-asr"},
+            {"realtime_stt_base_url": "ws://user:pass@127.0.0.1:8123"},
+            {"realtime_stt_base_url": "http://127.0.0.1:8123?token=bad"},
             {"unexpected_field": "nope"},
         ):
             self.assertEqual(self.client.put(PATH, json=invalid).status_code, 422)
@@ -80,7 +117,15 @@ class Settings(DesktopFixture):
             self.assertEqual(loaded.planner_model, "openai:gpt-5.4-mini")
             self.assertEqual(loaded.decision_model, "local")
             self.assertIsNone(loaded.decision_base_url)
+            self.assertEqual(loaded.realtime_stt_model, "off")
+            self.assertIsNone(loaded.realtime_stt_base_url)
+            self.assertFalse(realtime_stt_configured(loaded))
             listing = loaded.listing(self.db)
+            self.assertEqual(listing["realtime_stt_providers"], [])
+            rt_avail = {item["model"]: item["available"] for item in listing["realtime_stt_options"]}
+            self.assertTrue(rt_avail["off"])
+            self.assertFalse(rt_avail["openai:gpt-4o-transcribe"])
+            self.assertTrue(rt_avail[LOCAL_VOXTRAL_MODEL])
             avail = {item["model"]: item["available"] for item in listing["decision_options"]}
             self.assertFalse(avail["openai:gpt-6-luna"])
             self.assertFalse(avail["gemini:gemini-decision-2"])

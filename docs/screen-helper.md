@@ -30,22 +30,24 @@ commands described below.
 
 ## Live Desktop Drive on Windows
 
-On Windows build 19041 or later, the floating card and tray offer **Connect**
-and **Disconnect**. The helper enables Drive only if Windows can exclude the
-card from capture. Drag the card by its background to reposition it.
+On Windows build 19041 or later, click the floating emblem or **Connect**
+to start Drive. Drag the emblem to move it. Click **×** to disconnect.
+The tray also offers both actions. Drive requires Windows capture exclusion
+for both the controls and any click-through text notes.
 
 Connecting streams the full monitor under the pointer at session start.
 Keyboard and pointer commands can interact with the entire computer.
-The card shows who has control and the current instruction status. A physical
-click or key interrupts a directive. Press **Esc twice** within 400 ms to end
-the session. See [Desktop Drive](desktop-drive.md) for approval and data flow.
+A physical click or key interrupts a directive. Press **Esc twice** within
+400 ms to end the session. See [Desktop Drive](desktop-drive.md) for approval
+and data flow.
 
-Click **Hands-free** to listen continuously. The button shows **Listening** or
-**Speaking**. Speech streams to the server after a short onset and sends after
-800 ms of quiet or 60 seconds. Background sound can also trigger it. Click
-again to discard unfinished speech and close the mic. With Hands-free off,
-hold **Ctrl+Space** to stream and release to send. Older servers that cannot
-discard a partial take show **Hotkey only**.
+While connected, click the emblem or status to toggle hands-free listening.
+In live mode the helper sends continuous microphone audio, including silence
+and background sounds, to the server. Captions appear beneath the status.
+Switching off ends the stream. In batch mode the helper detects speech
+locally, includes a short lead-in, and sends after about half a second of
+quiet or 60 seconds. Switching off discards any unfinished batch take.
+With hands-free off or unavailable, hold **Ctrl+Space** to talk and release to send.
 To change the shortcut, set the environment variable
 `PARTYLINE_DRIVE_HOTKEY` before launching the helper, for example to
 `ctrl+shift+space`. Pick a shortcut that does not conflict with the foreground

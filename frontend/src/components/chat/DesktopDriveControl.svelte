@@ -2,7 +2,7 @@
   /** Header control for 1-click desktop drive connect, device picking, status pill, and disconnect. */
   import { desktopDrive } from "../../state/desktop-drive.svelte.js";
   import { room } from "../../state/room.svelte.js";
-  import { formatStatusLabel } from "../../lib/desktop-drive-helpers";
+  import { formatStatusLabel, statusDotClass } from "../../lib/desktop-drive-helpers";
   import { tooltip } from "../../lib/tooltip";
   import DesktopDriveLiveBar from "./DesktopDriveLiveBar.svelte";
 
@@ -19,21 +19,7 @@
   const active = $derived(desktopDrive.active);
   const visible = $derived(devices.length > 0 || active !== null);
   const statusLabel = $derived(active ? formatStatusLabel(active.status) : "");
-  const dotClass = $derived.by(() => {
-    switch (active?.status) {
-      case "idle":
-        return "bg-green";
-      case "driving":
-      case "thinking":
-        return "bg-copper animate-pulse-led";
-      case "listening":
-        return "bg-sky animate-pulse-led";
-      case "paused":
-        return "bg-gold";
-      default:
-        return "bg-cream-faint";
-    }
-  });
+  const dotClass = $derived(statusDotClass(active?.status));
 
   function connectDevice(deviceId: string): void {
     pickerOpen = false;

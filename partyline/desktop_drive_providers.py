@@ -10,10 +10,16 @@ from .desktop_drive_settings import key_for
 OPENAI_RESPONSE_ERRORS = {"error", "response.failed", "response.incomplete", "response.refusal.done"}
 
 
+class MissingProviderKeyError(ValueError):
+    def __init__(self, vendor: str):
+        self.vendor = vendor
+        super().__init__(f"missing provider key for {vendor}")
+
+
 def _request(settings, vendor, model, prompt, image):
     key = key_for(vendor)
     if not key and vendor != "openai-compatible":
-        raise ValueError("missing provider key")
+        raise MissingProviderKeyError(vendor)
     if vendor == "openai":
         return (
             "https://api.openai.com/v1/responses",

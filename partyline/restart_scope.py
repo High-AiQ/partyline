@@ -152,6 +152,7 @@ async def shutdown_runtime(runtime) -> None:
     runtime.stopping = True
     if hub := getattr(runtime, "screen_hub", None):
         hub.updates.close()
+        await hub.drive.close()
     runtime._shutdown_resume = snapshot_shutdown_plan(runtime.db, runtime.live)
     from .attachment_stop_audit import direct_stop
     for ident, adapter in list(runtime.live.items()):

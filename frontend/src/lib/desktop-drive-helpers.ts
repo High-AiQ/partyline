@@ -9,8 +9,26 @@ import type {
 } from "./desktop-drive-contracts";
 
 import { DECISION_PRESETS, DESKTOP_DRIVE_PROVIDERS } from "./desktop-drive-presets";
+import { validateRealtimeStt } from "./desktop-drive-realtime";
 export { DECISION_PRESETS, DESKTOP_DRIVE_PROVIDERS } from "./desktop-drive-presets";
 export type { ProviderMeta } from "./desktop-drive-presets";
+export {
+  DEFAULT_LOCAL_NEMOTRON_URL,
+  DEFAULT_LOCAL_VOXTRAL_URL,
+  LOCAL_NEMOTRON_MODEL,
+  LOCAL_REALTIME_DEFAULTS,
+  LOCAL_VOXTRAL_MODEL,
+  REALTIME_STT_CUSTOM_VALUE,
+  REALTIME_STT_PRESETS,
+  buildRealtimeSttGroups,
+  defaultRealtimeUrlFor,
+  formatRealtimeSttLabel,
+  isCompatibleRealtimeStt,
+  knownRealtimeSttModels,
+  realtimeStateMeta,
+  type RealtimeSttBadgeMeta,
+  type RealtimeSttOptionGroup,
+} from "./desktop-drive-realtime";
 
 export const PLANNER_CUSTOM_VALUE = "__custom__";
 export const DECISION_CUSTOM_VALUE = "__custom__";
@@ -40,6 +58,8 @@ export interface DriveSettingsValidationErrors {
   planner_base_url?: string;
   decision_model?: string;
   decision_base_url?: string;
+  realtime_stt_model?: string;
+  realtime_stt_base_url?: string;
 }
 
 export function plannerProvider(model: string): string {
@@ -191,6 +211,8 @@ export function validateDriveSettings(draft: DesktopDriveSettings): DriveSetting
     "decision models",
   );
   if (decUrlErr) errors.decision_base_url = decUrlErr;
+
+  Object.assign(errors, validateRealtimeStt(draft.realtime_stt_model, draft.realtime_stt_base_url));
   return errors;
 }
 
@@ -200,11 +222,30 @@ const STATUS_LABELS: Record<DesktopDriveStatusPhase, string> = {
   thinking: "Thinking",
   driving: "Driving",
   paused: "Paused",
+  needs_input: "Needs input",
   disconnected: "Disconnected",
 };
 
 export function formatStatusLabel(status: DesktopDriveStatusPhase): string {
   return STATUS_LABELS[status];
+}
+
+export function statusDotClass(status: DesktopDriveStatusPhase | undefined): string {
+  switch (status) {
+    case "idle":
+      return "bg-green";
+    case "driving":
+    case "thinking":
+      return "bg-copper animate-pulse-led";
+    case "listening":
+      return "bg-sky animate-pulse-led";
+    case "paused":
+      return "bg-gold";
+    case "needs_input":
+      return "bg-gold animate-pulse-led";
+    default:
+      return "bg-cream-faint";
+  }
 }
 
 export function formatDecisionLabel(option: DesktopDecisionOption): string {

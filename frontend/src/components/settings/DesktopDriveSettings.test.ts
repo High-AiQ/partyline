@@ -13,6 +13,8 @@ const baseListing: DesktopDriveSettingsListing = {
   planner_base_url: null,
   decision_model: "openai:gpt-6-luna",
   decision_base_url: null,
+  realtime_stt_model: "off",
+  realtime_stt_base_url: null,
   providers: ["openai", "gemini"],
   available_planners: [
     "openai:gpt-6-luna",
@@ -30,6 +32,19 @@ const baseListing: DesktopDriveSettingsListing = {
     { model: "openai-compatible:local", available: true },
     { model: "local", available: true },
   ],
+  realtime_stt_providers: ["openai"],
+  realtime_stt_options: [
+    { model: "off", available: true },
+    { model: "openai:gpt-4o-transcribe", available: true },
+    { model: "openai:gpt-transcribe", available: true },
+    { model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602", available: true },
+    { model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b", available: true },
+  ],
+  realtime_stt_state: null,
+  realtime_stt_states: {
+    "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602": { state: "not_loaded", detail: null },
+    "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b": { state: "not_loaded", detail: null },
+  },
   voice_preset: {
     name: "openai",
     kind: "openai-compatible",
@@ -118,6 +133,8 @@ describe("DesktopDriveSettings", () => {
         planner_base_url: null,
         decision_model: "gemini:gemini-decision-2",
         decision_base_url: null,
+        realtime_stt_model: "off",
+        realtime_stt_base_url: null,
       });
       expect(document.querySelector("[data-save-phase]")?.textContent).toContain("saved ✓");
     } finally {
@@ -181,6 +198,8 @@ describe("DesktopDriveSettings", () => {
         planner_base_url: "https://planner.example.com/v1",
         decision_model: "openai-compatible:fast-judge",
         decision_base_url: "https://decisions.example.com/v1",
+        realtime_stt_model: "off",
+        realtime_stt_base_url: null,
       });
     } finally {
       await unmount(component);
@@ -333,6 +352,101 @@ describe("DesktopDriveSettings", () => {
       await settle();
       expect(document.querySelector("[data-voice-preset-status]")?.textContent).toContain("Review-New");
       expect(document.querySelector("[data-voice-preset-status]")?.textContent).not.toContain("Review-Voice");
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("configures Live transcription for OpenAI Realtime, Local Voxtral default URL, and Custom", async () => {
+    vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue(baseListing);
+    const save = vi.spyOn(desktopDriveApi, "saveSettings").mockResolvedValue({
+      ...baseListing,
+      realtime_stt_model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602",
+      realtime_stt_base_url: "ws://127.0.0.1:8123",
+    });
+
+    const component = mount(DesktopDriveSettings, { target: document.body });
+    try {
+      await settle();
+      const realtime = document.querySelector<HTMLSelectElement>("#desktopDriveRealtimeStt");
+      const form = document.querySelector<HTMLFormElement>("#desktopDriveSettingsForm");
+      if (!realtime || !form) throw new Error("missing realtime controls");
+      expect(realtime.value).toBe("off");
+      expect(document.querySelector("#setting-desktop-drive-realtime-stt")?.textContent).toContain(
+        "Live transcription",
+      );
+
+      // Selecting Local Voxtral auto-fills default http://127.0.0.1:8123 and shows Not loaded badge.
+      realtime.value = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602";
+      realtime.dispatchEvent(new Event("change", { bubbles: true }));
+      flushSync();
+
+      const urlInput = document.querySelector<HTMLInputElement>("#desktopDriveRealtimeSttBaseUrl");
+      expect(urlInput?.value).toBe("http://127.0.0.1:8123");
+      expect(
+        document.querySelector("[data-realtime-stt-state]")?.getAttribute("data-realtime-stt-state"),
+      ).toBe("not_loaded");
+
+      // Switching to Local Nemotron swaps default URL to http://127.0.0.1:8124 cleanly.
+      realtime.value = "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b";
+      realtime.dispatchEvent(new Event("change", { bubbles: true }));
+      flushSync();
+      expect(urlInput?.value).toBe("http://127.0.0.1:8124");
+
+      // WebSocket state transitions update the Settings badge live with zero polling.
+      desktopDrive.applyEvent({
+        type: "desktop_status",
+        devices: [],
+        active: null,
+        pending: [],
+        realtime_stt_states: {
+          "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b": {
+            state: "loading",
+            detail: "Loading speech model…",
+          },
+        },
+      });
+      await settle();
+      expect(
+        document.querySelector("[data-realtime-stt-state]")?.getAttribute("data-realtime-stt-state"),
+      ).toBe("loading");
+      expect(document.querySelector("[data-realtime-stt-state]")?.textContent).toContain("Loading…");
+
+      desktopDrive.applyEvent({
+        type: "desktop_status",
+        devices: [],
+        active: null,
+        pending: [],
+        realtime_stt_states: {
+          "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b": { state: "loaded", detail: null },
+        },
+      });
+      await settle();
+      expect(
+        document.querySelector("[data-realtime-stt-state]")?.getAttribute("data-realtime-stt-state"),
+      ).toBe("loaded");
+
+      // Switch back to Voxtral, edit URL to ws://127.0.0.1:8123, and save.
+      realtime.value = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602";
+      realtime.dispatchEvent(new Event("change", { bubbles: true }));
+      flushSync();
+      expect(urlInput?.value).toBe("http://127.0.0.1:8123");
+      if (!urlInput) throw new Error("missing realtime URL input");
+      urlInput.value = "ws://127.0.0.1:8123";
+      urlInput.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+
+      form.requestSubmit();
+      await settle();
+      expect(save).toHaveBeenCalledWith({
+        planner_model: "openai:gpt-6-luna",
+        planner_base_url: null,
+        decision_model: "openai:gpt-6-luna",
+        decision_base_url: null,
+        realtime_stt_model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602",
+        realtime_stt_base_url: "ws://127.0.0.1:8123",
+      });
+      expect(document.querySelector("[title]")).toBeNull();
     } finally {
       await unmount(component);
     }

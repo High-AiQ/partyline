@@ -1,0 +1,163 @@
+/** Grouping, formatting, live-state badge metadata, and validation for Realtime STT settings. */
+import type {
+  DesktopDriveSettingsListing,
+  DesktopRealtimeSttOption,
+  DesktopRealtimeSttState,
+} from "./desktop-drive-contracts";
+import {
+  DEFAULT_LOCAL_NEMOTRON_URL,
+  DEFAULT_LOCAL_VOXTRAL_URL,
+  LOCAL_NEMOTRON_MODEL,
+  LOCAL_REALTIME_DEFAULTS,
+  LOCAL_VOXTRAL_MODEL,
+  REALTIME_STT_PRESETS,
+} from "./desktop-drive-presets";
+
+export {
+  DEFAULT_LOCAL_NEMOTRON_URL,
+  DEFAULT_LOCAL_VOXTRAL_URL,
+  LOCAL_NEMOTRON_MODEL,
+  LOCAL_REALTIME_DEFAULTS,
+  LOCAL_VOXTRAL_MODEL,
+  REALTIME_STT_PRESETS,
+};
+
+export const REALTIME_STT_CUSTOM_VALUE = "__custom__";
+const REALTIME_PROVIDERS = new Set(["openai", "openai-compatible", "fake"]);
+const REALTIME_MODEL_PATTERN = /^(?:off|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$/;
+
+export interface RealtimeSttOptionGroup {
+  provider: string;
+  label: string;
+  configured: boolean;
+  requiresKey: boolean;
+  options: DesktopRealtimeSttOption[];
+}
+
+export interface RealtimeSttBadgeMeta {
+  label: string;
+  badgeClass: string;
+  dotClass: string;
+}
+
+function modelProvider(model: string): string {
+  const colon = model.indexOf(":");
+  return colon > 0 ? model.slice(0, colon) : "";
+}
+
+export function isCompatibleRealtimeStt(model: string): boolean {
+  return modelProvider(model.trim()) === "openai-compatible";
+}
+
+export function defaultRealtimeUrlFor(model: string): string | null {
+  return LOCAL_REALTIME_DEFAULTS[model.trim()] ?? null;
+}
+
+export function realtimeStateMeta(status: DesktopRealtimeSttState | null | undefined): RealtimeSttBadgeMeta {
+  switch (status?.state) {
+    case "loading":
+      return {
+        label: "Loading…",
+        badgeClass: "border-copper/55 bg-copper/15 text-copper-hot",
+        dotClass: "bg-copper animate-pulse-led",
+      };
+    case "loaded":
+      return {
+        label: "Loaded",
+        badgeClass: "border-green/50 bg-green/10 text-green",
+        dotClass: "bg-green",
+      };
+    case "error":
+      return {
+        label: "Error",
+        badgeClass: "border-red/50 bg-red/10 text-red",
+        dotClass: "bg-red",
+      };
+    default:
+      return {
+        label: "Not loaded",
+        badgeClass: "border-line bg-ink-3 text-cream-faint",
+        dotClass: "bg-cream-faint",
+      };
+  }
+}
+
+export function buildRealtimeSttGroups(listing: DesktopDriveSettingsListing): RealtimeSttOptionGroup[] {
+  const configured = new Set(
+    listing.realtime_stt_providers.length > 0 ? listing.realtime_stt_providers : listing.providers,
+  );
+  const availability = new Map(listing.realtime_stt_options.map((opt) => [opt.model, opt.available]));
+  return REALTIME_STT_PRESETS.map((preset) => {
+    const models: string[] = [...preset.models];
+    for (const opt of listing.realtime_stt_options) {
+      const provider = opt.model === "off" ? "off" : modelProvider(opt.model);
+      if (provider === preset.provider && !models.includes(opt.model)) models.push(opt.model);
+    }
+    return {
+      provider: preset.provider,
+      label: preset.label,
+      configured: preset.requiresKey ? configured.has(preset.provider) : true,
+      requiresKey: preset.requiresKey,
+      options: models.map((model) => ({
+        model,
+        available: availability.get(model) ?? (preset.requiresKey ? configured.has(preset.provider) : true),
+      })),
+    };
+  });
+}
+
+export function knownRealtimeSttModels(groups: readonly RealtimeSttOptionGroup[]): Set<string> {
+  const models = new Set<string>();
+  for (const group of groups) for (const opt of group.options) models.add(opt.model);
+  return models;
+}
+
+export function formatRealtimeSttLabel(option: DesktopRealtimeSttOption): string {
+  if (option.model === "off") return "Off (use Settings → Voice)";
+  if (option.model === LOCAL_VOXTRAL_MODEL) {
+    return "Local Voxtral Realtime (mistralai/Voxtral-Mini-4B-Realtime-2602)";
+  }
+  if (option.model === LOCAL_NEMOTRON_MODEL) {
+    return "Local Nemotron Realtime (nvidia/nemotron-speech-streaming-en-0.6b)";
+  }
+  if (option.model.startsWith("openai-compatible:")) return `${option.model} (custom URL)`;
+  return `${option.model} (${option.available ? "API key set" : "OpenAI key not configured"})`;
+}
+
+function isValidRealtimeUrl(baseUrl: string): boolean {
+  if (baseUrl.length > 1024 || baseUrl.includes("\\")) return false;
+  try {
+    const p = new URL(baseUrl);
+    return (
+      (p.protocol === "http:" || p.protocol === "https:" || p.protocol === "ws:" || p.protocol === "wss:") &&
+      Boolean(p.hostname) &&
+      !p.username &&
+      !p.password &&
+      !p.search &&
+      !p.hash
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function validateRealtimeStt(
+  rawModel: string,
+  rawBaseUrl: string | null | undefined,
+): { realtime_stt_model?: string; realtime_stt_base_url?: string } {
+  const errors: { realtime_stt_model?: string; realtime_stt_base_url?: string } = {};
+  const model = rawModel.trim();
+  if (!REALTIME_MODEL_PATTERN.test(model) || model.length > 200) {
+    errors.realtime_stt_model = "Use off or vendor:model (for example openai:gpt-4o-transcribe).";
+  } else if (model !== "off" && model !== "fake" && !REALTIME_PROVIDERS.has(modelProvider(model))) {
+    errors.realtime_stt_model = "Unsupported live transcription provider.";
+  }
+  const url = (rawBaseUrl ?? "").trim();
+  if (isCompatibleRealtimeStt(model) && !url && !defaultRealtimeUrlFor(model)) {
+    errors.realtime_stt_base_url = "OpenAI-compatible live transcription requires an HTTP(S)/WS(S) base URL.";
+  } else if (url && !isValidRealtimeUrl(url)) {
+    errors.realtime_stt_base_url =
+      "Use an HTTP(S) or WS(S) base URL without credentials, query, or fragment.";
+  }
+  return errors;
+}

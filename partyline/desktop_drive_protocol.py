@@ -29,6 +29,9 @@ class Audio(SessionMessage):
     format: Literal["pcm16", "wav"]
     final: bool
     cancel: bool = False
+    stream: bool = False
+    hands_free: bool = False
+    stop_listening: bool = False
 
 
 def decode_binary(packet: bytes) -> tuple[Frame | Audio, bytes]:
@@ -68,6 +71,18 @@ class Start(SessionMessage):
     min_change: float = 0.003
     max_fps: int = 8
     audio_cancel: bool = True
+    live_audio: bool = False
+
+
+class Overlay(SessionMessage):
+    type: Literal["drive_overlay"] = "drive_overlay"
+    action: Literal["set", "clear"]
+    text: str = ""
+    x: int | None = None
+    y: int | None = None
+    color: str = "white"
+    size: Literal["sm", "md", "lg", "xl"] = "md"
+    theme: Literal["dark", "light"] = "dark"
 
 
 class Stop(SessionMessage):
@@ -82,10 +97,23 @@ class Command(SessionMessage):
     args: dict
 
 
+MAX_CHAT_ENTRY_CHARS = 500
+HUD_CHAT_ENTRIES = 12
+
+
+class ChatEntry(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str
+    kind: Literal["message", "reply", "question", "error"] = "message"
+    ts: float
+
+
 class Hud(SessionMessage):
     type: Literal["drive_hud"] = "drive_hud"
-    status: Literal["disconnected", "idle", "listening", "thinking", "driving", "paused"]
+    status: Literal["disconnected", "idle", "listening", "thinking", "driving", "paused", "needs_input"]
     text: str
     target: dict | None = None
     owner_label: str
     line_name: str | None
+    messages: list[ChatEntry] = Field(default_factory=list)
+    caption: str = ""
