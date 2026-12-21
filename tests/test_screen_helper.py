@@ -150,7 +150,7 @@ class IntegrationTests(unittest.IsolatedAsyncioTestCase):
             try:
                 self.assertEqual(ws.request.headers["Authorization"], "Bearer secret")
                 hello = json.loads(await ws.recv())
-                self.assertNotIn("monitors", hello)
+                self.assertEqual(hello["monitors"], [])
                 fake_desktop.monitors.assert_not_called()
                 self.assertEqual(hello["protocol"], 1)
                 self.assertEqual(hello["tools"], 1)

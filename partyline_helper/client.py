@@ -71,8 +71,9 @@ class Session(SessionTransport):
             await self.drive.close()
 
     async def connected(self, capabilities):
+        # Released protocol-1 servers require this list even when no monitors are advertised.
         await self.send("hello", protocol=1, device_name=self.name, os=platform.system(),
-                        helper_version=helper_version(),
+                        helper_version=helper_version(), monitors=[],
                         tools=TOOLS_VERSION, update_check=True, capabilities=capabilities,
                         auto_update=self.updates.enabled, update_recovery=recovery_path().exists())
         self.status.set("paired")
