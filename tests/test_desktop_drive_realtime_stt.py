@@ -639,15 +639,48 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(vad3.feed(0.0, 0.05))
         self.assertEqual(vad3.feed(0.0, 0.05), "commit")
 
-        # 4. Fast downward adaptation when confirmed ambient floor drops.
-        vad4 = AdaptiveEndpoint(silence_duration_s=0.20, base_rms=300.0)
-        for _ in range(5):
-            vad4.feed(600.0, 0.08)
-        vad4.reset_utterance()
+        # 4. Low initial seed (0 RMS) followed by steady 600 RMS ambient adapts up and commits speech.
+        vad4 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
+        self.assertIsNone(vad4.feed(0.0, 0.08))
+        for _ in range(63):  # 5.04 s at 600 RMS
+            self.assertIsNone(vad4.feed(600.0, 0.08))
         self.assertGreaterEqual(vad4.floor, 550.0)
+        self.assertFalse(vad4.has_speech)
+        for _ in range(5):  # 400 ms at 2500 RMS
+            self.assertIsNone(vad4.feed(2500.0, 0.08))
+        self.assertTrue(vad4.has_speech)
         for _ in range(6):
-            vad4.feed(50.0, 0.05)
-        self.assertLess(vad4.floor, 200.0)
+            self.assertIsNone(vad4.feed(600.0, 0.08))
+        self.assertEqual(vad4.feed(600.0, 0.08), "commit")
+
+        # 5. Sustained speech at 1200 RMS after 0 RMS seed still commits on 560 ms silence.
+        vad5 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
+        self.assertIsNone(vad5.feed(0.0, 0.08))
+        for _ in range(25):  # 2.0 s at 1200 RMS
+            self.assertIsNone(vad5.feed(1200.0, 0.08))
+        for _ in range(6):
+            self.assertIsNone(vad5.feed(0.0, 0.08))
+        self.assertEqual(vad5.feed(0.0, 0.08), "commit")
+
+        # 6. Soft speech at 1400 RMS over 600 RMS ambient still commits on return to 600 RMS.
+        vad6 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
+        for _ in range(5):
+            self.assertIsNone(vad6.feed(600.0, 0.08))
+        for _ in range(20):  # 1.6 s at 1400 RMS
+            self.assertIsNone(vad6.feed(1400.0, 0.08))
+        for _ in range(6):
+            self.assertIsNone(vad6.feed(600.0, 0.08))
+        self.assertEqual(vad6.feed(600.0, 0.08), "commit")
+
+        # 7. Fast downward adaptation when confirmed ambient floor drops.
+        vad7 = AdaptiveEndpoint(silence_duration_s=0.20, base_rms=300.0)
+        for _ in range(5):
+            vad7.feed(600.0, 0.08)
+        vad7.reset_utterance()
+        self.assertGreaterEqual(vad7.floor, 550.0)
+        for _ in range(6):
+            vad7.feed(50.0, 0.05)
+        self.assertLess(vad7.floor, 200.0)
 
 
 class _FakeTimerHandle:
