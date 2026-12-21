@@ -145,8 +145,8 @@ class RealtimeTranscriptionStream:
         self._cancel_silence_timer()
         if not self._has_audio or self.closed:
             return
-        self._has_audio = False
-        self._has_speech = False
+        self._has_audio = self._has_speech = False
+        self.meter.commit()
         self._silent_s = 0.0
         if self.provider != "openai":
             self._generation_open = False

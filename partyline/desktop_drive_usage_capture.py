@@ -1,5 +1,6 @@
 """Record decision usage and combine speech usage once per utterance."""
 
+from collections import deque
 from contextlib import suppress
 
 from .desktop_drive_usage import extract_provider_usage
@@ -17,18 +18,67 @@ def decision_usage(callback, key, payload=None):
 
 
 class SpeechMeter:
+    """Reserve sent PCM at commit or server VAD boundaries until each item completes."""
+
     def __init__(self, model_key, on_usage):
         self.key, self.callback = model_key, on_usage
-        self.seconds = 0.
+        self.seconds = self.allocated = 0.
+        self.commits = deque()
+        self.items = {}
         self.counters = {}
 
+    def _take(self, duration):
+        seconds = min(self.seconds, max(0., duration))
+        self.seconds = round(self.seconds - seconds, 9)
+        self.allocated += seconds
+        return seconds
+
+    def commit(self):
+        if self.seconds:
+            self.commits.append(self._take(self.seconds))
+
     def event(self, event, final):
-        self.counters.update(extract_provider_usage(self.key.partition(":")[0], event))
+        item = event.get("item_id")
+        if not isinstance(item, str):
+            item = ""
+        kind = event.get("type")
+        if kind == "input_audio_buffer.speech_stopped" and item:
+            end = event.get("audio_end_ms")
+            if type(end) in (int, float) and 0 < end < 1e12 and item not in self.items:
+                # A delayed VAD event may describe an already committed buffer.
+                if self.commits and end / 1000 <= self.allocated + 0.001:
+                    self.items[item] = self.commits.popleft()
+                else:
+                    self.items[item] = self._take(end / 1000 - self.allocated)
+        elif kind == "input_audio_buffer.committed" and item and item not in self.items:
+            self.items[item] = self.commits.popleft() if self.commits else self._take(self.seconds)
+        usage = extract_provider_usage(self.key.partition(":")[0], event)
+        if usage:
+            self.counters.setdefault(item, {}).update(usage)
         if final:
-            self.flush()
+            counters = self.counters.pop("", {})
+            counters.update(self.counters.pop(item, {}))
+            if item in self.items:
+                duration = self.items.pop(item)
+            elif self.commits:
+                duration = self.commits.popleft()
+            else:
+                # Without a boundary, only consume the duration reported for this item.
+                duration = self._take(counters.get("audio_seconds", self.seconds))
+            self._report(duration, counters)
+
+    def _report(self, duration, counters):
+        if duration or counters:
+            counters.setdefault("audio_seconds", duration)
+            report_usage(self.callback, "stt", self.key, counters)
 
     def flush(self):
-        if self.seconds or self.counters:
-            self.counters.setdefault("audio_seconds", self.seconds)
-            report_usage(self.callback, "stt", self.key, self.counters)
-            self.seconds, self.counters = 0., {}
+        for item, duration in self.items.items():
+            self._report(duration, self.counters.pop(item, {}))
+        self.items.clear()
+        while self.commits:
+            self._report(self.commits.popleft(), self.counters.pop("", {}))
+        for counters in self.counters.values():
+            self._report(self._take(counters.get("audio_seconds", self.seconds)), counters)
+        self.counters.clear()
+        self._report(self._take(self.seconds), {})

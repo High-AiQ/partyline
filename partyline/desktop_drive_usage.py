@@ -110,7 +110,7 @@ def _custom(db, owner):
 
 
 def _estimate(rate, prompt, cached, output, seconds):
-    if rate is None:
+    if rate is None or not (prompt or output or seconds):
         return None
     return (((prompt - cached) * rate["input_per_1m"] + cached * rate["cached_per_1m"]
              + output * rate["output_per_1m"]) / 1e6 + seconds * rate["audio_per_min"] / 60)
@@ -137,7 +137,8 @@ def save_rates(db, owner_id, table: RateTable):
                 rate = rates[name]
                 conn.execute("""UPDATE desktop_drive_usage SET priced=1, cost_usd=
                     ((input_tokens-cached_tokens)*? + cached_tokens*? + output_tokens*?)/1e6
-                    + audio_seconds*?/60""" + where,
+                    + audio_seconds*?/60""" + where +
+                    " AND (input_tokens>0 OR output_tokens>0 OR audio_seconds>0)",
                     (rate["input_per_1m"], rate["cached_per_1m"], rate["output_per_1m"],
                      rate["audio_per_min"], *params))
 
@@ -154,7 +155,10 @@ def record_usage(db, owner_id, session_id, *, role, vendor, model, input_tokens=
         if base is None:
             base = _estimate(DEFAULT_RATES.get(key), prompt, cached, output, seconds)
         override = _custom(db, owner_id).get(key)
-        cost = _estimate(override, prompt, cached, output, seconds) if override else base
+        # A stream closed before usage arrived has no units to reprice, even with an override.
+        cost = _estimate(override, prompt, cached, output, seconds)
+        if cost is None:
+            cost = base
         if vendor in LOCAL:
             cost = base = 0.
         db._exec("""INSERT INTO desktop_drive_usage

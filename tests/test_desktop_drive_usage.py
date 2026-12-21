@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import time
@@ -9,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx
 from pydantic import ValidationError
 
+from partyline.asr_backends import OpenAICompatible
 from partyline.desktop_drive_decisions import ask_decisions, STEP_DONE_QUESTION
 from partyline.desktop_drive_providers import stream_plan
 from partyline.desktop_drive_realtime_stt import RealtimeTranscriptionStream
@@ -18,6 +20,7 @@ from partyline.desktop_drive_tools import usage_hook
 from partyline.desktop_drive_usage import (
     RateTable, extract_provider_usage, record_usage, save_rates, session_usage, usage_summary,
 )
+from partyline.desktop_drive_usage_capture import metered_plan
 from partyline.desktop_drive_usage_schema import MIGRATIONS
 from tests.test_desktop_drive_routes import DesktopFixture
 from tests.test_desktop_drive_engine import frame
@@ -98,6 +101,29 @@ class UsageTests(DesktopFixture):
             self.assertEqual(self.client.delete(PATH).json(), {"ok": True})
             self.assertEqual(session_usage(self.db, active.owner.user_id, sid)["calls"], 0)
 
+    def test_early_planner_close_stays_unpriced_even_after_rate_edits(self):
+        events = [{"type": "response.output_text.delta", "delta": "click 1 2"},
+                  {"type": "response.completed", "response": {"usage": {"input_tokens": 42}}}]
+        data = "".join("data: " + json.dumps(e) + "\n\n" for e in events)
+        settings = DriveSettings(planner_model="openai:gpt-4o")
+
+        async def replan():
+            transport = httpx.MockTransport(lambda request: httpx.Response(200, text=data))
+            async with httpx.AsyncClient(transport=transport) as client:
+                stream = stream_plan(client, settings, "prompt", b"")
+                async with metered_plan(stream, lambda **kw: record_usage(self.db, 1, "s", **kw)):
+                    self.assertEqual(await anext(stream), "click 1 2")
+
+        with patch("partyline.desktop_drive_providers.key_for", return_value="key"):
+            asyncio.run(replan())
+            self.assertEqual(session_usage(self.db, 1, "s")["unpriced_calls"], 1)
+            save_rates(self.db, 1, RateTable(rates={"openai:gpt-4o": {"input_per_1m": 2}}))
+            asyncio.run(replan())
+        self.assertEqual(session_usage(self.db, 1, "s")["calls"], 2)
+        self.assertEqual(session_usage(self.db, 1, "s")["unpriced_calls"], 2)
+        self.assertTrue(all(row["cost_usd"] is None for row in self.db._exec(
+            "SELECT cost_usd FROM desktop_drive_usage")))
+
     def test_validation_and_clamping(self):
         for invalid in (True, "1", -1, float("nan"), float("inf")):
             with self.assertRaises(ValidationError):
@@ -177,3 +203,52 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
             backend.transcribe.return_value = SimpleNamespace(text="hello")
             await transcribe(None, data.getvalue(), on_usage=callback)
         callback.assert_called_once_with(role="stt", vendor="local", model="small", audio_seconds=1.)
+
+    async def test_batch_webm_uses_recognizer_seconds(self):
+        callback = Mock()
+        with patch("partyline.desktop_drive_stt.shared_registry") as registry, \
+                patch("partyline.asr_backends.urllib.request.urlopen") as send:
+            backend = OpenAICompatible("https://api.openai.com", "gpt-transcribe")
+            registry.return_value.get.return_value = backend
+            send.return_value.__enter__.return_value.read.return_value = (
+                b'{"text":"hello","usage":{"type":"duration","seconds":10}}')
+            await transcribe(None, b"compressed", "audio/webm", on_usage=callback)
+        callback.assert_called_once_with(role="stt", vendor="openai", model="gpt-transcribe",
+                                         audio_seconds=10.)
+
+    async def test_realtime_partial_completion_keeps_audio_for_close(self):
+        for commit in ("duration", "manual", "manual-vad"):
+            callback = Mock()
+            settings = DriveSettings(realtime_stt_model="openai:gpt-4o-transcribe")
+            stream = RealtimeTranscriptionStream(settings, on_partial=AsyncMock(), on_final=AsyncMock(),
+                                                 on_usage=callback)
+            stream.ws = AsyncMock()
+            await stream.send_audio(bytes(48000), 24000, 1, final=commit != "duration")
+            await stream.send_audio(bytes(96000), 24000, 1)
+            if commit == "manual-vad":
+                await stream._handle_event({"type": "input_audio_buffer.speech_stopped", "item_id": "a",
+                                            "audio_end_ms": 1000})
+            usage = {"seconds": 1} if commit == "duration" else {"output_tokens": 4}
+            await stream._handle_event({"type": "conversation.item.input_audio_transcription.completed",
+                                        "item_id": "a", "usage": usage})
+            await stream.close()
+            self.assertEqual([call.kwargs["audio_seconds"] for call in callback.call_args_list], [1., 2.])
+            self.assertNotIn("output_tokens", callback.call_args.kwargs)
+
+    async def test_realtime_vad_completions_can_arrive_out_of_order(self):
+        callback = Mock()
+        settings = DriveSettings(realtime_stt_model="openai:gpt-4o-transcribe")
+        stream = RealtimeTranscriptionStream(settings, on_partial=AsyncMock(), on_final=AsyncMock(),
+                                             on_usage=callback)
+        stream.ws = AsyncMock()
+        await stream.send_audio(bytes(144000), 24000, 1)
+        for item, end in (("a", 1000), ("b", 3000)):
+            await stream._handle_event({"type": "input_audio_buffer.speech_stopped", "item_id": item,
+                                        "audio_end_ms": end})
+            await stream._handle_event({"type": "input_audio_buffer.committed", "item_id": item})
+        for item, tokens in (("b", 20), ("a", 10)):
+            await stream._handle_event({"type": "conversation.item.input_audio_transcription.completed",
+                                        "item_id": item, "usage": {"input_tokens": tokens}})
+        await stream.close()
+        self.assertEqual([(c.kwargs["audio_seconds"], c.kwargs["input_tokens"])
+                          for c in callback.call_args_list], [(2., 20), (1., 10)])
