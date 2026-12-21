@@ -7,10 +7,10 @@ import wave
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from partyline.desktop_drive_commands import GRAMMAR, OVERLAY_COLORS, parse_command
+from partyline.desktop_drive_commands import GRAMMAR, OVERLAY_COLORS, build_turn_prompt, parse_command
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_instant import instant
-from partyline.desktop_drive_protocol import Ack, Frame, decode_binary
+from partyline.desktop_drive_protocol import Ack, Frame, Start, decode_binary
 from partyline.desktop_drive_session import DriveSession
 from partyline.desktop_drive_stt import as_wav
 
@@ -37,6 +37,7 @@ class ProtocolTests(unittest.TestCase):
         for bad in (b"", bytes(7), b"\1\0\0\0\x08{}", packet(1, b"x"), frame("one")[:-4]):
             with self.assertRaises(ValueError):
                 decode_binary(bad)
+        self.assertEqual(Start(session_id="one").min_change, 0.0002)
 
     def test_instant(self):
         for phrase, key in (("previous tab", "ctrl+shift+tab"), ("Next tab.", "ctrl+tab"),
@@ -106,6 +107,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("active_overlay", lower_grammar)
         self.assertIn("proactively", lower_grammar)
         self.assertIn("stuck", lower_grammar)
+        self.assertIn("screen_changed", lower_grammar)
         self.assertIn("clears and replaces", lower_grammar)
         self.assertIn("amber", OVERLAY_COLORS)
         self.assertIn("dark", OVERLAY_COLORS)
@@ -167,6 +169,18 @@ class ProtocolTests(unittest.TestCase):
             parse_command(f'overlay {{"text": "Hi", "x": {huge}, "y": -{huge}}}', 1280, 720),
             ("overlay", {"text": "Hi", "x": 1279, "y": 0, "color": "white", "size": "md", "theme": "dark"}),
         )
+
+    def test_build_turn_prompt_screen_changed_flag(self):
+        fake_session = SimpleNamespace(
+            conversation_history=lambda: [], active_overlay=None, breadcrumbs=lambda: [],
+        )
+        meta, _ = decode_binary(frame("one", 1))
+        turn0 = json.loads(build_turn_prompt(fake_session, meta, "open tab", [], [], None, None))
+        self.assertNotIn("screen_changed", turn0)
+        changed = json.loads(build_turn_prompt(fake_session, meta, "open tab", [], [], None, None, True))
+        self.assertIs(changed["screen_changed"], True)
+        unchanged = json.loads(build_turn_prompt(fake_session, meta, "open tab", [], [], None, None, False))
+        self.assertIs(unchanged["screen_changed"], False)
 
 
 

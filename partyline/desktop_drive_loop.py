@@ -7,11 +7,9 @@ from contextlib import aclosing
 import httpx
 from pydantic import BaseModel, Field
 
-from . import desktop_drive_stt as _stt
-from . import desktop_drive_tools as _tools
+from . import desktop_drive_stt as _stt, desktop_drive_tools as _tools
 from .desktop_drive_commands import (
-    CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_OVERLAY_TEXT, MAX_TURNS, build_turn_prompt,
-)
+    CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_OVERLAY_TEXT, MAX_TURNS, build_turn_prompt)
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
 from .desktop_drive_instant import instant
 from .desktop_drive_providers import MissingProviderKeyError, stream_plan
@@ -21,8 +19,9 @@ from .desktop_drive_stt import transcribe
 logger = logging.getLogger(__name__)
 _UNPARSED = "Planner reply could not be understood as desktop commands."
 _STEP_LIMIT = "Reached the step limit before finishing — let me know how you want to continue."
+_STAGNANT_ASK = "I tried that action a few times and the screen didn't change — want me to try another way?"
 _GENERIC_DONE = frozenset({"done", "finished", "completed", "ok"})
-_MAX_IDLE_META_TURNS = 3
+_MAX_IDLE_META_TURNS, _MAX_STAGNANT_REPEATS = 3, 3
 
 
 def _clip_overlay(text: str) -> str:
@@ -77,9 +76,9 @@ async def _idle_said(session, result):
 
 
 async def _plan(client, session, settings, instruction, result):
-    checked_seq, prev_jpeg, notes, pending_zoom = -1, None, [], None
+    checked_seq, prev_seq, prev_jpeg, notes, pending_zoom = -1, -1, None, [], None
     idle_turns, say_nudged, wait_frame, nudge = 0, False, False, None
-    on_usage = _tools.usage_hook(session, settings)
+    last_turn_actions, stagnant_repeats, on_usage = None, 0, _tools.usage_hook(session, settings)
     for turn in range(MAX_TURNS):
         if turn == 0:
             await session.hud("thinking", "Thinking")
@@ -89,7 +88,6 @@ async def _plan(client, session, settings, instruction, result):
             raise _SafeFailure("No screen frame received from the helper yet.") from exc
         active_zoom, pending_zoom = pending_zoom, None
         if turn > 0 and active_zoom is None and frame.seq > max(checked_seq, session.ack_seq):
-            checked_seq = frame.seq
             verdict = await evaluate_step(
                 client, settings, instruction=instruction, actions=result.actions[-12:], remaining=[],
                 jpeg=jpeg, prev_jpeg=prev_jpeg, include_replan=False, on_usage=session.record_usage)
@@ -97,23 +95,23 @@ async def _plan(client, session, settings, instruction, result):
                 return await _finish_step(session, verdict.summary)
         if turn > 0:
             await session.hud("thinking", "Thinking")
-        checked_seq, prev_jpeg = max(checked_seq, frame.seq), jpeg
-        prompt = build_turn_prompt(session, frame, instruction, result.actions, notes, active_zoom, nudge)
-        nudge, actions, meta_steps = None, 0, 0
-        done_summary = ask_prompt = last_overlay_text = last_said = None
-        overlay_used = overlay_cmd = used_tools = False
-        said_before, plain_lines, turn_verbs = len(result.said), [], []
+        screen_changed = None if turn == 0 else frame.seq > prev_seq
+        checked_seq, prev_seq, prev_jpeg = max(checked_seq, frame.seq), frame.seq, jpeg
+        prompt = build_turn_prompt(
+            session, frame, instruction, result.actions, notes, active_zoom, nudge, screen_changed)
+        done_summary = ask_prompt = last_overlay_text = last_said = nudge = None
+        meta_steps, overlay_used, overlay_cmd, used_tools = 0, False, False, False
+        said_before, plain_lines, turn_verbs, turn_actions = len(result.said), [], [], []
         try:
             async with aclosing(_tools.open_plan_stream(
                 stream_plan, client, settings, prompt, jpeg, on_usage=on_usage,
                 zoom_jpeg=active_zoom[0] if active_zoom else None,
-                zoom_region=active_zoom[1] if active_zoom else None,
-            )) as stream:
+                zoom_region=active_zoom[1] if active_zoom else None)) as stream:
                 async for kind, item in _tools.iter_plan_items(stream):
                     if done_summary is not None or ask_prompt is not None:
                         continue
                     used_tools = used_tools or kind == "tool"
-                    has_out = bool(actions or overlay_used or last_said is not None)
+                    has_out = bool(turn_actions or overlay_used or last_said is not None)
                     try:
                         parsed = _tools.decode_plan_item(
                             kind, item, frame.width, frame.height, session.active_overlay,
@@ -159,17 +157,16 @@ async def _plan(client, session, settings, instruction, result):
                         await session.set_overlay(text=_clip_overlay(last_said))
                         await session.hud("driving", last_said)
                     else:
-                        if actions >= MAX_ACTIONS:
+                        if len(turn_actions) >= MAX_ACTIONS:
                             break
-                        if actions and session.changed.is_set() and session.latest is not None:
+                        if turn_actions and session.changed.is_set() and session.latest is not None:
                             latest_frame, latest_jpeg = session.latest
                             if latest_frame.seq > max(checked_seq, session.ack_seq):
                                 checked_seq = latest_frame.seq
                                 verdict = await evaluate_step(
                                     client, settings, instruction=instruction, actions=result.actions[-12:],
                                     remaining=[{"verb": verb, "args": args}], jpeg=latest_jpeg,
-                                    prev_jpeg=jpeg, include_replan=True, on_usage=session.record_usage,
-                                )
+                                    prev_jpeg=jpeg, include_replan=True, on_usage=session.record_usage)
                                 if verdict.step_done:
                                     return await _finish_step(session, verdict.summary,
                                                               overlay_used=overlay_used, last_said=last_said)
@@ -177,9 +174,19 @@ async def _plan(client, session, settings, instruction, result):
                                     break
                         turn_verbs.append(verb)
                         await _act(session, result, verb, args)
-                        actions += 1
+                        turn_actions.append((verb, args))
         finally:
-            logger.info("desktop drive turn=%d tools=%s actions=%d", turn, turn_verbs, actions)
+            logger.info("desktop drive turn=%d tools=%s actions=%d", turn, turn_verbs, len(turn_actions))
+        if ask_prompt is None and done_summary is None and turn_actions:
+            same = screen_changed is False and turn_actions == last_turn_actions
+            last_turn_actions, stagnant_repeats = turn_actions, (stagnant_repeats + 1 if same else 1)
+            if stagnant_repeats < _MAX_STAGNANT_REPEATS:
+                idle_turns, say_nudged, wait_frame = 0, False, True
+                continue
+            if (await session.frame_for_turn(turn + 1))[0].seq > frame.seq:
+                idle_turns, say_nudged, wait_frame = 0, False, False
+                continue
+            ask_prompt, overlay_used = _STAGNANT_ASK, False
         if ask_prompt is not None:
             clipped = _clip_overlay(ask_prompt)
             if not (overlay_used and last_overlay_text and _clip_overlay(last_overlay_text) == clipped):
@@ -191,10 +198,7 @@ async def _plan(client, session, settings, instruction, result):
         if done_summary is not None:
             return await _finish_step(session, done_summary, overlay_used=overlay_used, last_said=last_said,
                                       record=not _same_reply(result.said, done_summary, say_nudged))
-        if actions:
-            idle_turns, say_nudged, wait_frame = 0, False, True
-            continue
-        wait_frame, idle_turns = False, idle_turns + 1
+        last_turn_actions, stagnant_repeats, wait_frame, idle_turns = None, 0, False, idle_turns + 1
         if not say_nudged and not overlay_cmd and meta_steps:
             if idle_turns < _MAX_IDLE_META_TURNS:
                 continue
@@ -256,8 +260,7 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False)
                 async with httpx.AsyncClient(timeout=15) as gate_client:
                     addressed = await evaluate_addressed(
                         gate_client, settings, transcript=text, awaiting_input=answering, jpeg=jpeg,
-                        instruction_context=session.conversation_history(), on_usage=session.record_usage,
-                    )
+                        instruction_context=session.conversation_history(), on_usage=session.record_usage)
                 if not addressed:
                     return await _ignore_hands_free(session, result, prev_text, answering)
             session.caption = ""

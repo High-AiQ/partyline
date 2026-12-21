@@ -116,8 +116,12 @@ class EngineOverlayPrecedenceTests(EngineTestCase):
         await self.session.set_overlay(text="Stale text before step limit")
         self.sent.clear()
 
+        step = 0
+
         async def endless_move(*args):
-            yield "move 0 0\n"
+            nonlocal step
+            step += 1
+            yield f"move {step % 100} 0\n"
 
         with patch("partyline.desktop_drive_loop.stream_plan", endless_move), \
                 patch.object(self.session, "frame_for_turn", return_value=self.session.latest):

@@ -97,8 +97,12 @@ class EngineErrorAndOverlayTests(EngineTestCase):
         self.assertEqual(res.summary, "Planner reply could not be understood as desktop commands.")
 
         # 6. Turn limit reached.
+        step = 0
+
         async def endless(*args):
-            yield "move 0 0\n"
+            nonlocal step
+            step += 1
+            yield f"move {step % 100} 0\n"
 
         with patch("partyline.desktop_drive_loop.stream_plan", endless), \
                 patch.object(self.session, "frame_for_turn", return_value=self.session.latest):

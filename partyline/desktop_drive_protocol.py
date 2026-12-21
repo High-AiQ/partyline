@@ -68,7 +68,7 @@ class Start(SessionMessage):
     type: Literal["drive_start"] = "drive_start"
     max_long_edge: int = 1280
     jpeg_quality: int = 75
-    min_change: float = 0.003
+    min_change: float = 0.0002
     max_fps: int = 8
     audio_cancel: bool = True
     live_audio: bool = False

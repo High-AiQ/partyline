@@ -5,10 +5,12 @@ import json
 import os
 import shlex
 import signal
+import time
 from contextlib import suppress
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from .desktop_drive_log import elapsed_ms, log_realtime
 from .desktop_drive_realtime_stt import RealtimeSTTError
 
 IDLE_STOP_S = 30.0
@@ -99,12 +101,13 @@ class LocalRealtimeSupervisor:
 
     def __init__(self, *, on_change=None, idle_stop_s: float = IDLE_STOP_S,
                  startup_timeout_s: float = STARTUP_TIMEOUT_S, stop_grace_s: float = STOP_GRACE_S):
-        self.on_change = on_change
-        self.idle_stop_s = idle_stop_s
-        self.startup_timeout_s = startup_timeout_s
-        self.stop_grace_s = stop_grace_s
+        self.on_change, self.idle_stop_s = on_change, idle_stop_s
+        self.startup_timeout_s, self.stop_grace_s = startup_timeout_s, stop_grace_s
         self._entries: dict[str, _Entry] = {}
         self._lock = asyncio.Lock()
+
+    def _log(self, event: str, model: str, target: tuple[str, int], **kw) -> None:
+        log_realtime(event=event, model=model, target=f"{target[0]}:{target[1]}", **kw)
 
     def _emit(self) -> None:
         if self.on_change is not None:
@@ -131,8 +134,7 @@ class LocalRealtimeSupervisor:
                 continue
             entry = self._entries.setdefault(model, _Entry(model=model))
             if (entry.start_task and not entry.start_task.done()) or (
-                entry.proc and entry.proc.returncode is None
-            ):
+                    entry.proc and entry.proc.returncode is None):
                 result[model] = entry.view()
                 continue
             entry.proc = None
@@ -170,9 +172,9 @@ class LocalRealtimeSupervisor:
                     entry.host, entry.port, entry.external = target[0], target[1], True
                     entry.leases += 1
                     self._set_state(entry, "loaded", None)
+                    self._log("ready", model, target, external=True)
                     return model
-                argv = resolve_launcher(model)
-                if not argv:
+                if not (argv := resolve_launcher(model)):
                     return None
                 entry.host, entry.port, entry.external = target[0], target[1], False
                 entry.leases += 1
@@ -185,14 +187,17 @@ class LocalRealtimeSupervisor:
                     proc = await asyncio.create_subprocess_exec(
                         *argv, env=env, stdin=asyncio.subprocess.DEVNULL,
                         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                        start_new_session=True,
-                    )
+                        start_new_session=True)
                 except OSError as exc:
                     entry.leases = max(0, entry.leases - 1)
                     self._set_state(entry, "error", "Could not launch local speech model")
+                    self._log("error", model, target, error_type=type(exc).__name__)
                     raise RealtimeSTTError("Could not start local speech model.") from exc
+                started = time.monotonic()
+                self._log("spawn", model, target)
                 entry.proc = proc
-                wait_task = entry.start_task = asyncio.create_task(self._wait_ready(entry, proc, target))
+                wait_task = entry.start_task = asyncio.create_task(
+                    self._wait_ready(entry, proc, target, started))
         if wait_task is not None:
             try:
                 await asyncio.shield(wait_task)
@@ -202,7 +207,7 @@ class LocalRealtimeSupervisor:
         return model
 
     async def _wait_ready(self, entry: _Entry, proc: asyncio.subprocess.Process,
-                          target: tuple[str, int]) -> None:
+                          target: tuple[str, int], started: float) -> None:
         delay = 0.05
         try:
             async with asyncio.timeout(self.startup_timeout_s):
@@ -210,9 +215,12 @@ class LocalRealtimeSupervisor:
                     if proc.returncode is not None:
                         entry.proc = None
                         self._set_state(entry, "error", "Local speech model exited before becoming ready")
+                        self._log("error", entry.model, target, ms=elapsed_ms(started),
+                                  error_type="ProcessExited")
                         raise RealtimeSTTError("Local speech model exited before becoming ready.")
                     if await port_ready(*target):
                         self._set_state(entry, "loaded", None)
+                        self._log("ready", entry.model, target, ms=elapsed_ms(started), external=False)
                         return
                     # no-poll (e): bounded backoff waiting for newly spawned local speech server socket
                     await asyncio.sleep(delay)
@@ -221,29 +229,24 @@ class LocalRealtimeSupervisor:
             await self._terminate_proc(proc)
             entry.proc = None
             self._set_state(entry, "error", "Timed out loading speech model")
+            self._log("error", entry.model, target, ms=elapsed_ms(started), error_type="TimeoutError")
             raise RealtimeSTTError("Timed out loading local speech model.") from exc
 
     async def release(self, lease_key: str | None) -> None:
-        if not lease_key:
-            return
         async with self._lock:
-            entry = self._entries.get(lease_key)
-            if entry is None:
-                return
-            entry.leases = max(0, entry.leases - 1)
-            if entry.leases == 0 and entry.proc is not None and not entry.external:
-                if entry.idle_timer is not None:
-                    entry.idle_timer.cancel()
-                loop = asyncio.get_running_loop()
-                entry.idle_timer = loop.call_later(self.idle_stop_s, self._schedule_idle_stop, lease_key)
+            if lease_key and (entry := self._entries.get(lease_key)) is not None:
+                entry.leases = max(0, entry.leases - 1)
+                if entry.leases == 0 and entry.proc is not None and not entry.external:
+                    if entry.idle_timer is not None:
+                        entry.idle_timer.cancel()
+                    entry.idle_timer = asyncio.get_running_loop().call_later(
+                        self.idle_stop_s, self._schedule_idle_stop, lease_key)
 
     def _schedule_idle_stop(self, key: str) -> None:
-        entry = self._entries.get(key)
-        if entry is None:
-            return
-        entry.idle_timer = None
-        if entry.leases == 0 and entry.proc is not None and not entry.external:
-            entry.stop_task = asyncio.create_task(self._idle_stop(entry))
+        if (entry := self._entries.get(key)) is not None:
+            entry.idle_timer = None
+            if entry.leases == 0 and entry.proc is not None and not entry.external:
+                entry.stop_task = asyncio.create_task(self._idle_stop(entry))
 
     async def _idle_stop(self, entry: _Entry) -> None:
         async with self._lock:
@@ -266,17 +269,15 @@ class LocalRealtimeSupervisor:
 
     @staticmethod
     def _signal_group(proc: asyncio.subprocess.Process, sig: int) -> None:
-        if proc.pid is None:
-            return
-        with suppress(ProcessLookupError, OSError):
-            if hasattr(os, "killpg"):
-                os.killpg(os.getpgid(proc.pid), sig)
-            else:
-                proc.terminate() if sig == signal.SIGTERM else proc.kill()
+        if proc.pid is not None:
+            with suppress(ProcessLookupError, OSError):
+                if hasattr(os, "killpg"):
+                    os.killpg(os.getpgid(proc.pid), sig)
+                else:
+                    proc.terminate() if sig == signal.SIGTERM else proc.kill()
 
     async def close(self) -> None:
-        procs: list[tuple[_Entry, asyncio.subprocess.Process]] = []
-        tasks: list[asyncio.Task] = []
+        procs, tasks = [], []
         async with self._lock:
             for entry in self._entries.values():
                 if entry.idle_timer is not None:

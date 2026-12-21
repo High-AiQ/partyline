@@ -18,12 +18,15 @@ CONTINUATION_NUDGE = (
 )
 
 
-def build_turn_prompt(session, frame, instruction, actions, notes, active_zoom, nudge) -> str:
+def build_turn_prompt(session, frame, instruction, actions, notes, active_zoom, nudge,
+                      screen_changed: bool | None = None) -> str:
     payload = {
         "instruction": instruction, "width": frame.width, "height": frame.height,
         "conversation": session.conversation_history(), "active_overlay": session.active_overlay,
         "human_input": session.breadcrumbs(), "actions": actions[-12:],
     }
+    if screen_changed is not None:
+        payload["screen_changed"] = screen_changed
     if notes:
         payload["notes"] = notes
     if active_zoom is not None:
@@ -61,6 +64,9 @@ ACT, DO NOT JUST NARRATE:
   switching windows; notes persist across turns without appearing on the user's screen.
 - Use zoom(x, y, width, height) whenever small text or controls are hard to read or click reliably; always
   click using full-screen pixel coordinates (origin top left; positive scroll dy is up).
+- Check actions and screen_changed before repeating an action: if an action (such as ctrl+t or clicking a
+  new-tab + button) already ran or screen_changed is false, do not repeat it blindly — move to the next step
+  or call ask if stuck.
 - Communicate proactively with say, ask, and done: give brief status updates during multi-step work and
   clearly explain whenever you are stuck, unsure, retrying, or waiting on the user.
 - Only call done when the task is actually complete or answering a pure question; call ask when genuinely
