@@ -11,14 +11,15 @@ import httpx
 from fastapi import FastAPI, HTTPException
 from PIL import Image
 
-from partyline.desktop_drive_commands import GRAMMAR, OVERLAY_COLORS, parse_command
+from partyline.desktop_drive_commands import GRAMMAR, MAX_TURNS, OVERLAY_COLORS, parse_command
 from partyline.desktop_drive_decisions import DecisionAnswer, DecisionError
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_instant import instant
 from partyline.desktop_drive_protocol import Ack, Frame, UserInput, decode_binary
-from partyline.desktop_drive_routes import desktop_router
+from partyline.desktop_drive_routes import Drive, desktop_router
 from partyline.desktop_drive_session import DriveSession
 from partyline.desktop_drive_stt import as_wav
+from partyline.desktop_drive_tools import ToolCall
 
 
 def packet(kind, data, **meta):
@@ -537,7 +538,8 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
             result = await self.session.run(text="keep moving")
         self.assertFalse(result.ok)
-        self.assertEqual(len(result.actions), 6 * 12)
+        self.assertEqual(MAX_TURNS, 40)
+        self.assertEqual(len(result.actions), 6 * MAX_TURNS)
 
     async def test_decision_step_done_skips_second_planner_turn(self):
         self.hub.runtime.db.get_setting.return_value = json.dumps({
@@ -1090,7 +1092,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
 
         async def consume_left(_client, _settings, prompt, _jpeg):
             seen_reply.append(json.loads(prompt)["instruction"])
-            yield 'say "Got it, choosing left."\n'
+            yield 'done "Got it, choosing left."\n'
 
         with patch("partyline.desktop_drive_loop.stream_plan", consume_left):
             res = await self.session.run(text="left")
@@ -1349,3 +1351,180 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res.needs_input)
         overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
         self.assertEqual([(m["text"], m["color"]) for m in overlays], [("Should I continue?", "amber")])
+
+    async def test_timeouts_and_active_prompt_rules(self):
+        import inspect
+        from pydantic import ValidationError
+
+        self.assertEqual(inspect.signature(DriveSession.submit).parameters["timeout"].default, 240)
+        self.assertEqual(Drive(instruction="open menu").timeout_s, 240)
+        self.assertEqual(Drive(instruction="open menu", timeout_s=600).timeout_s, 600)
+        with self.assertRaises(ValidationError):
+            Drive(instruction="open menu", timeout_s=601)
+        self.assertIn("ACT, DO NOT JUST NARRATE", GRAMMAR)
+        self.assertIn("zoom(", GRAMMAR)
+        self.assertIn("note(", GRAMMAR)
+
+    async def test_structured_tools_zoom_roi_and_corrupt_frame_handling(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (640, 480), (20, 40, 60)).save(buf, format="JPEG", quality=90)
+        real_jpeg = buf.getvalue()
+        self.session.latest = None
+        self.session.frame(
+            Frame(session_id=self.session.id, seq=10, width=640, height=480,
+                  monitor_left=0, monitor_top=0, monitor_width=640, monitor_height=480, ts=2.0),
+            real_jpeg,
+        )
+        calls = []
+
+        async def zoom_then_click(client, settings, prompt, jpeg, *, zoom_jpeg=None,
+                                  zoom_region=None, on_usage=None):
+            calls.append((json.loads(prompt), zoom_jpeg, zoom_region))
+            if len(calls) == 1:
+                yield "Let me inspect the small label first.\n"
+                yield ToolCall("zoom", {"x": 320, "y": 240, "width": 200, "height": 160})
+            elif len(calls) == 2:
+                yield ToolCall("click", {"x": 335, "y": 250})
+            else:
+                yield ToolCall("done", {"text": "Clicked target after zooming."})
+
+        with patch("partyline.desktop_drive_loop.stream_plan", zoom_then_click):
+            res = await self.session.run(text="click the tiny checkbox")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.summary, "Clicked target after zooming.")
+        self.assertEqual(res.actions, [{"verb": "click", "args": {"x": 335, "y": 250, "button": "left"}}])
+        self.assertEqual(len(calls), 3)
+        self.assertIsNone(calls[0][1])
+        self.assertNotIn("zoom_region", calls[0][0])
+        self.assertIsNotNone(calls[1][1])
+        self.assertEqual(calls[1][2], {"x": 220, "y": 160, "width": 200, "height": 160,
+                                       "image_width": 640, "image_height": 480})
+        self.assertEqual(calls[1][0]["zoom_region"], calls[1][2])
+        with Image.open(io.BytesIO(calls[1][1])) as cropped:
+            self.assertEqual(cropped.size, (200, 160))
+        # Zoom image is only sent for the immediately following turn.
+        self.assertIsNone(calls[2][1])
+        self.assertNotIn("zoom_region", calls[2][0])
+        self.assertTrue(any(m.get("type") == "drive_hud" and m.get("text") == "Zooming" for m in self.sent))
+
+        # Corrupt JPEG during zoom fails cleanly with a safe message.
+        self.session.frame(
+            Frame(session_id=self.session.id, seq=11, width=640, height=480,
+                  monitor_left=0, monitor_top=0, monitor_width=640, monitor_height=480, ts=3.0),
+            b"corrupt-jpeg",
+        )
+
+        async def bad_zoom(*args, **kwargs):
+            yield ToolCall("zoom", {"x": 100, "y": 100})
+
+        with patch("partyline.desktop_drive_loop.stream_plan", bad_zoom):
+            bad = await self.session.run(text="inspect the small icon")
+        self.assertFalse(bad.ok)
+        self.assertEqual(bad.summary, "Could not zoom into the current screen frame.")
+
+    async def test_notes_scratchpad_bounded_and_never_clobbers_overlay(self):
+        await self.session.set_overlay(text="User overlay", color="amber")
+        self.sent.clear()
+        seen_prompts = []
+
+        async def take_notes(client, settings, prompt, jpeg, **kwargs):
+            seen_prompts.append(json.loads(prompt))
+            if len(seen_prompts) == 1:
+                for idx in range(15):
+                    yield ToolCall("note", {"text": f"item-{idx}"})
+            else:
+                yield ToolCall("click", {"x": 10, "y": 20})
+                yield ToolCall("done", {"text": "Applied noted items"})
+
+        with patch("partyline.desktop_drive_loop.stream_plan", take_notes):
+            res = await self.session.run(text="read notes and fill form")
+        self.assertTrue(res.ok)
+        self.assertEqual(len(seen_prompts), 2)
+        self.assertNotIn("notes", seen_prompts[0])
+        self.assertEqual(seen_prompts[1]["notes"], [f"item-{idx}" for idx in range(3, 15)])
+        # Overlay was NOT replaced during the note-only turn (only at final done).
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([m["text"] for m in overlays], ["Applied noted items"])
+
+        # Endless note-only turns stop after the 3-turn idle meta cap.
+        note_turns = 0
+
+        async def endless_notes(*args, **kwargs):
+            nonlocal note_turns
+            note_turns += 1
+            yield ToolCall("note", {"text": f"loop-{note_turns}"})
+
+        with patch("partyline.desktop_drive_loop.stream_plan", endless_notes):
+            capped = await self.session.run(text="keep noting")
+        self.assertFalse(capped.ok)
+        self.assertEqual(note_turns, 4)
+
+    async def test_say_only_continuation_nudge_acts_or_stops_cleanly(self):
+        prompts = []
+
+        async def narrate_then_act(client, settings, prompt, jpeg, **kwargs):
+            prompts.append(json.loads(prompt))
+            if len(prompts) == 1:
+                yield ToolCall("say", {"text": "I'll bring the document forward now."})
+            else:
+                yield ToolCall("click", {"x": 30, "y": 20})
+                yield ToolCall("done", {"text": "Brought the document forward."})
+
+        with patch("partyline.desktop_drive_loop.stream_plan", narrate_then_act):
+            res = await self.session.run(text="read the document and update settings")
+        self.assertTrue(res.ok)
+        self.assertEqual(len(prompts), 2)
+        self.assertNotIn("continuation_nudge", prompts[0])
+        self.assertIn("Execute the desktop actions now", prompts[1]["continuation_nudge"])
+        self.assertEqual(res.actions, [{"verb": "click", "args": {"x": 30, "y": 20, "button": "left"}}])
+        self.assertEqual(res.summary, "Brought the document forward.")
+
+        # If the model still emits say-only on the nudged turn, finish cleanly after 1 nudge.
+        nudge_turns = []
+
+        async def narrate_twice(client, settings, prompt, jpeg, **kwargs):
+            nudge_turns.append(json.loads(prompt))
+            yield ToolCall("say", {"text": "The button is greyed out."})
+
+        with patch("partyline.desktop_drive_loop.stream_plan", narrate_twice):
+            res2 = await self.session.run(text="why is it disabled?")
+        self.assertTrue(res2.ok)
+        self.assertEqual(len(nudge_turns), 2)
+        self.assertEqual(res2.actions, [])
+        self.assertEqual(res2.summary, "The button is greyed out.")
+
+    async def test_invalid_tool_call_fails_closed_and_record_usage_hook_fires(self):
+        async def bad_tool(*args, **kwargs):
+            yield ToolCall("click", {"x": "oops", "y": 10})
+
+        with patch("partyline.desktop_drive_loop.stream_plan", bad_tool):
+            bad = await self.session.run(text="click bad")
+        self.assertFalse(bad.ok)
+        self.assertEqual(bad.summary, "Planner reply could not be understood as desktop commands.")
+
+        recorded = []
+        self.session.record_usage = lambda **kw: recorded.append(kw)
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "local",
+        })
+        sse = (
+            'event: response.output_item.done\n'
+            'data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call",'
+            '"name":"done","arguments":"{\\"text\\":\\"Checked\\"}"}}\n\n'
+            'event: response.completed\n'
+            'data: {"type":"response.completed","response":{"usage":{"input_tokens":400,'
+            '"input_tokens_details":{"cached_tokens":100},"output_tokens":20}}}\n\n'
+        )
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            client = httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=sse))
+            )
+            with patch("partyline.desktop_drive_loop.httpx.AsyncClient", return_value=client):
+                ok = await self.session.run(text="check status")
+        self.assertTrue(ok.ok)
+        self.assertEqual(ok.summary, "Checked")
+        self.assertEqual(recorded, [{
+            "role": "planner", "vendor": "openai", "model": "gpt-6-luna",
+            "input_tokens": 400, "cached_tokens": 100, "output_tokens": 20, "provider_cost_usd": None,
+        }])

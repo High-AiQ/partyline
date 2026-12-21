@@ -192,7 +192,7 @@ class DriveSession:
             if not kwargs.get("hands_free"):
                 await self.hud(self.status, exc.detail)
 
-    def submit(self, text=None, audio=None, timeout=60, mime="audio/wav", hands_free=False):
+    def submit(self, text=None, audio=None, timeout=240, mime="audio/wav", hands_free=False):
         if self.stopped or self.busy or self.held or self.audio_meta is not None:
             raise HTTPException(409, f"Desktop busy with {self.owner.owner_label}")
         self.queued = None

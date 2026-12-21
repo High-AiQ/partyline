@@ -16,7 +16,7 @@ def tool_list():
             "device_id": {"type": "string"}}, ["reason"]),
         tool("desktop_drive", "Execute one instruction on your approved desktop. A person can interrupt.", {
             "instruction": {"type": "string", "minLength": 1, "maxLength": 4096},
-            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 300}}, ["instruction"]),
+            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600}}, ["instruction"]),
         tool("desktop_release", "Release your exclusive desktop grant.", {}, []),
     ]
 
@@ -24,5 +24,5 @@ def tool_list():
 def call(client, name, args):
     path = f"/api/conversations/{quote(client.home, safe='')}/desktop/{OPERATIONS[name]}"
     if name == "desktop_drive":
-        return client.request("POST", path, args, timeout=args.get("timeout_s", 60) + 10)
+        return client.request("POST", path, args, timeout=args.get("timeout_s", 240) + 10)
     return client.request("POST", path, args)

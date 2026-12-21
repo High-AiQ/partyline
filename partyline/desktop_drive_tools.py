@@ -1,0 +1,293 @@
+"""Structured tool schemas, validation, provider adapters, and ROI cropping."""
+
+from __future__ import annotations
+
+import inspect
+import io
+import math
+from contextlib import suppress
+from dataclasses import dataclass
+
+from PIL import Image
+
+from .desktop_drive_commands import (
+    DEFAULT_ZOOM_H, DEFAULT_ZOOM_W, MAX_NOTE_TEXT, MIN_ZOOM_H, MIN_ZOOM_W,
+    OVERLAY_SIZES, OVERLAY_THEMES, _is_fence, clamp_coord, clamp_zoom_dim,
+    diagnostic_verb, is_plain_text_line, parse_command, validate_key, validate_overlay_payload,
+)
+
+MIN_ROI_IMAGE_SIDE = 16
+MAX_TEXT_LEN = 4096
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    name: str
+    args: dict
+
+
+TOOL_TO_VERB = {
+    "click": "click", "double_click": "double", "move": "move", "drag": "drag", "scroll": "scroll",
+    "type_text": "type", "press_key": "press", "hold_key": "hold", "release_key": "release",
+    "wait": "wait", "zoom": "zoom", "note": "note", "say": "say", "ask": "ask",
+    "overlay": "overlay", "clear_overlay": "clear", "done": "done",
+}
+_PX = {"type": "integer", "description": "Full-screen X pixel coordinate (origin top left)."}
+_PY = {"type": "integer", "description": "Full-screen Y pixel coordinate (origin top left)."}
+_TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
+    ("click", "Click the mouse at full-screen coordinates (x, y).",
+     {"x": _PX, "y": _PY, "button": {"type": "string", "enum": ["left", "right", "middle"]}},
+     ["x", "y"]),
+    ("double_click", "Double-click the left mouse button at full-screen (x, y).",
+     {"x": _PX, "y": _PY}, ["x", "y"]),
+    ("move", "Move the pointer to full-screen (x, y).", {"x": _PX, "y": _PY}, ["x", "y"]),
+    ("drag", "Drag from (x1, y1) to (x2, y2) in full-screen pixels.",
+     {"x1": _PX, "y1": _PY, "x2": _PX, "y2": _PY}, ["x1", "y1", "x2", "y2"]),
+    ("scroll", "Scroll at full-screen (x, y). Positive dy scrolls up; negative dy scrolls down.",
+     {"x": _PX, "y": _PY, "dx": {"type": "integer"}, "dy": {"type": "integer"}},
+     ["x", "y", "dx", "dy"]),
+    ("type_text", "Type literal UTF-8 text into the focused control.",
+     {"text": {"type": "string"}}, ["text"]),
+    ("press_key", "Press a key or chord such as enter, tab, escape, ctrl+l, or alt+tab.",
+     {"key": {"type": "string"}}, ["key"]),
+    ("hold_key", "Hold down a single modifier or key.", {"key": {"type": "string"}}, ["key"]),
+    ("release_key", "Release a previously held key.", {"key": {"type": "string"}}, ["key"]),
+    ("wait", "Pause execution for ms milliseconds (0 to 5000).",
+     {"ms": {"type": "integer", "minimum": 0, "maximum": 5000}}, ["ms"]),
+    ("zoom", "Request a sharp high-res cropped view centered at full-screen (x, y) on the next turn.",
+     {"x": _PX, "y": _PY,
+      "width": {"type": "integer", "description": "Crop width in pixels (default 480)."},
+      "height": {"type": "integer", "description": "Crop height in pixels (default 320)."}},
+     ["x", "y"]),
+    ("note", "Save a concise working-memory note (<=500 chars) for later turns. Not shown on screen.",
+     {"text": {"type": "string", "maxLength": MAX_NOTE_TEXT}}, ["text"]),
+    ("say", "Show a brief status update or reply in the user's desktop overlay while continuing work.",
+     {"text": {"type": "string"}}, ["text"]),
+    ("ask", "Ask the user a question when blocked or before high-impact actions; pauses for reply.",
+     {"text": {"type": "string"}}, ["text"]),
+    ("overlay", "Show or update a styled floating desktop overlay card.",
+     {"text": {"type": "string"}, "x": _PX, "y": _PY, "color": {"type": "string"},
+      "size": {"type": "string", "enum": sorted(OVERLAY_SIZES)},
+      "theme": {"type": "string", "enum": sorted(OVERLAY_THEMES)}}, []),
+    ("clear_overlay", "Dismiss the floating desktop overlay.", {}, []),
+    ("done", "Finish the directive once the requested work is complete or a pure question is answered.",
+     {"text": {"type": "string"}}, ["text"]),
+)
+
+
+def _schema(properties: dict, required: list[str], *, strict_props: bool = True) -> dict:
+    body: dict = {"type": "object", "properties": properties}
+    if required:
+        body["required"] = required
+    if strict_props:
+        body["additionalProperties"] = False
+    return body
+
+
+def openai_tools() -> list[dict]:
+    return [{"type": "function", "name": n, "description": d, "parameters": _schema(p, r)}
+            for n, d, p, r in _TOOL_SPECS]
+
+
+def anthropic_tools() -> list[dict]:
+    return [{"name": n, "description": d, "input_schema": _schema(p, r)}
+            for n, d, p, r in _TOOL_SPECS]
+
+
+def gemini_tools() -> list[dict]:
+    decls = [{"name": n, "description": d, "parameters": _schema(p, r, strict_props=False)}
+             for n, d, p, r in _TOOL_SPECS]
+    return [{"functionDeclarations": decls}]
+
+
+def chat_completions_tools() -> list[dict]:
+    return [{"type": "function", "function": {"name": n, "description": d, "parameters": _schema(p, r)}}
+            for n, d, p, r in _TOOL_SPECS]
+
+
+def tools_for_vendor(vendor: str) -> list[dict]:
+    if vendor == "openai":
+        return openai_tools()
+    if vendor == "anthropic":
+        return anthropic_tools()
+    if vendor == "gemini":
+        return gemini_tools()
+    return chat_completions_tools()
+
+
+def _check_keys(args: dict, required: set[str], optional: set[str] = frozenset()) -> None:
+    keys = set(args)
+    if not required.issubset(keys) or not keys.issubset(required | optional):
+        raise ValueError("invalid tool arguments")
+
+
+def _finite_number(raw) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError("invalid numeric argument")
+    if isinstance(raw, float) and not math.isfinite(raw):
+        raise ValueError("invalid numeric argument")
+    return float(raw)
+
+
+def _valid_text(raw, *, allow_blank: bool = False, max_len: int = MAX_TEXT_LEN) -> str:
+    if not isinstance(raw, str) or len(raw) > max_len or (not allow_blank and not raw.strip()):
+        raise ValueError("invalid text argument")
+    raw.encode()
+    return raw
+
+
+def validate_tool_call(
+    name: str, args: dict | None, width: int, height: int, *, active_overlay: dict | None = None,
+) -> tuple[str, dict]:
+    """Map a tool name and argument dict to a validated (verb, args) pair."""
+    if not isinstance(name, str) or name not in TOOL_TO_VERB:
+        raise ValueError("unknown tool")
+    if args is None and name == "clear_overlay":
+        args = {}
+    if not isinstance(args, dict):
+        raise ValueError("invalid tool arguments")
+    verb = TOOL_TO_VERB[name]
+    if verb == "clear":
+        _check_keys(args, set())
+        return "clear", {}
+    if verb == "overlay":
+        return "overlay", validate_overlay_payload(args, width, height, active_overlay)
+    if verb in ("type", "say", "ask", "done", "note"):
+        _check_keys(args, {"text"})
+        limit = MAX_NOTE_TEXT if verb == "note" else MAX_TEXT_LEN
+        return verb, {"text": _valid_text(args["text"], allow_blank=(verb == "type"), max_len=limit)}
+    if verb in ("press", "hold", "release"):
+        _check_keys(args, {"key"})
+        return verb, {"key": validate_key(verb, args["key"])}
+    if verb == "wait":
+        _check_keys(args, {"ms"})
+        ms = _finite_number(args["ms"])
+        if not 0 <= ms <= 5000:
+            raise ValueError("invalid wait")
+        return "wait", {"ms": round(ms)}
+    if verb == "click":
+        _check_keys(args, {"x", "y"}, {"button"})
+        raw_btn = "left" if args.get("button") is None else args["button"]
+        if not isinstance(raw_btn, str) or raw_btn.strip().lower() not in ("left", "right", "middle"):
+            raise ValueError("invalid button")
+        return "click", {"x": clamp_coord(args["x"], width), "y": clamp_coord(args["y"], height),
+                         "button": raw_btn.strip().lower()}
+    if verb in ("double", "move"):
+        _check_keys(args, {"x", "y"})
+        return verb, {"x": clamp_coord(args["x"], width), "y": clamp_coord(args["y"], height)}
+    if verb == "drag":
+        _check_keys(args, {"x1", "y1", "x2", "y2"})
+        return "drag", {"x1": clamp_coord(args["x1"], width), "y1": clamp_coord(args["y1"], height),
+                        "x2": clamp_coord(args["x2"], width), "y2": clamp_coord(args["y2"], height)}
+    if verb == "scroll":
+        _check_keys(args, {"x", "y", "dx", "dy"})
+        dx, dy = _finite_number(args["dx"]), _finite_number(args["dy"])
+        if abs(dx) > 100 or abs(dy) > 100:
+            raise ValueError("invalid scroll")
+        return "scroll", {"x": clamp_coord(args["x"], width), "y": clamp_coord(args["y"], height),
+                          "dx": round(dx), "dy": round(dy)}
+    if verb == "zoom":
+        _check_keys(args, {"x", "y"}, {"width", "height"})
+        raw_w = DEFAULT_ZOOM_W if args.get("width") is None else args["width"]
+        raw_h = DEFAULT_ZOOM_H if args.get("height") is None else args["height"]
+        return "zoom", {"x": clamp_coord(args["x"], width), "y": clamp_coord(args["y"], height),
+                        "width": clamp_zoom_dim(raw_w, MIN_ZOOM_W, width),
+                        "height": clamp_zoom_dim(raw_h, MIN_ZOOM_H, height)}
+    raise ValueError("unknown tool")
+
+
+def crop_roi_jpeg(
+    jpeg: bytes, x: int, y: int, box_w: int, box_h: int, width: int, height: int,
+) -> tuple[bytes, dict]:
+    """Decode jpeg, crop a clamped ROI centered on (x, y), and encode a sharp JPEG."""
+    if not isinstance(jpeg, (bytes, bytearray)) or not jpeg or width <= 0 or height <= 0:
+        raise ValueError("invalid frame")
+    try:
+        with Image.open(io.BytesIO(jpeg)) as opened:
+            img = opened.convert("RGB")
+    except Exception as exc:
+        raise ValueError("invalid image") from exc
+    img_w, img_h = img.size
+    if img_w < MIN_ROI_IMAGE_SIDE or img_h < MIN_ROI_IMAGE_SIDE:
+        raise ValueError("image too small")
+    sx, sy = img_w / width, img_h / height
+    cx, cy = round(clamp_coord(x, width) * sx), round(clamp_coord(y, height) * sy)
+    cw = clamp_zoom_dim(round(box_w * sx) if img_w != width else box_w, MIN_ZOOM_W, img_w)
+    ch = clamp_zoom_dim(round(box_h * sy) if img_h != height else box_h, MIN_ZOOM_H, img_h)
+    left, top = max(0, min(cx - cw // 2, img_w - cw)), max(0, min(cy - ch // 2, img_h - ch))
+    out = io.BytesIO()
+    img.crop((left, top, left + cw, top + ch)).save(out, format="JPEG", quality=92, subsampling=0)
+    if img_w == width and img_h == height:
+        reg_x, reg_y, reg_w, reg_h = left, top, cw, ch
+    else:
+        reg_x, reg_y = round(left / sx), round(top / sy)
+        reg_w, reg_h = max(1, round(cw / sx)), max(1, round(ch / sy))
+    return out.getvalue(), {"x": reg_x, "y": reg_y, "width": reg_w, "height": reg_h,
+                            "image_width": img_w, "image_height": img_h}
+
+
+def open_plan_stream(fn, client, settings, prompt, jpeg, *, zoom_jpeg, zoom_region, on_usage):
+    params = inspect.signature(fn).parameters
+    varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    extra = {k: v for k, v in (("zoom_jpeg", zoom_jpeg), ("zoom_region", zoom_region),
+                               ("on_usage", on_usage)) if varkw or k in params}
+    return fn(client, settings, prompt, jpeg, **extra)
+
+
+def usage_hook(session, settings):
+    recorder = getattr(session, "record_usage", None)
+    if not callable(recorder):
+        return None
+    vendor, model = settings.planner_model.split(":", 1)
+
+    def record(usage: dict):
+        with suppress(Exception):
+            recorder(role="planner", vendor=vendor, model=model, **usage)
+
+    return record
+
+
+def decode_plan_item(
+    kind, item, width, height, active_overlay, *, used_tools, has_output, plain_lines, logger,
+):
+    if kind == "tool":
+        plain_lines.clear()
+        try:
+            return validate_tool_call(item.name, item.args, width, height, active_overlay=active_overlay)
+        except ValueError:
+            logger.warning("desktop drive invalid tool call name=%r", str(item.name)[:32])
+            raise
+    try:
+        parsed = parse_command(item, width, height, active_overlay=active_overlay)
+    except ValueError:
+        if used_tools and is_plain_text_line(item):
+            return None
+        logger.warning("desktop drive unparsed planner line verb=%r", diagnostic_verb(item))
+        if has_output or not is_plain_text_line(item):
+            raise
+        plain_lines.append(item)
+        return None
+    if plain_lines:
+        raise ValueError("mixed prose and commands")
+    return parsed
+
+
+async def iter_plan_items(stream):
+    """Yield ('tool', ToolCall) or ('line', str) from a mixed text/tool stream."""
+    buf, size = "", 0
+    async for item in stream:
+        if isinstance(item, ToolCall):
+            if (stripped := buf.strip()) and not _is_fence(stripped):
+                yield "line", stripped
+            buf = ""
+            yield "tool", item
+            continue
+        size += len(item)
+        if size > 32768:
+            raise ValueError("planner turn too large")
+        *lines, buf = (buf + item).split("\n")
+        for line in lines:
+            if (stripped := line.strip()) and not _is_fence(stripped):
+                yield "line", stripped
+    if (tail := buf.strip()) and not _is_fence(tail):
+        yield "line", tail

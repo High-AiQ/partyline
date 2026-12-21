@@ -23,7 +23,7 @@ class Ask(BaseModel):
 
 class Drive(BaseModel):
     instruction: str = Field(min_length=1, max_length=4096, pattern=r"\S")
-    timeout_s: float = Field(default=60, gt=0, le=300)
+    timeout_s: float = Field(default=240, gt=0, le=600)
 
 
 def human(request):
