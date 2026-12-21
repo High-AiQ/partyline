@@ -9,8 +9,8 @@ from contextlib import suppress
 import websockets
 
 from .desktop_drive_realtime_vad import (
-    DEFAULT_MAX_IDLE_AUDIO_S, DEFAULT_SILENCE_RMS, DEFAULT_SILENCE_S,
-    DEFAULT_TRANSCRIPT_IDLE_S, AdaptiveEndpoint,
+    DEFAULT_MAX_IDLE_AUDIO_S, DEFAULT_SILENCE_RMS, DEFAULT_SILENCE_S, DEFAULT_TRANSCRIPT_IDLE_S,
+    AdaptiveEndpoint,
 )
 from .desktop_drive_settings import DEFAULT_LOCAL_VOXTRAL_URL, DriveSettings, key_for
 from .desktop_drive_stt import RealtimeSTTError, pcm16_mono, pcm16_rms, realtime_ws_url, resample_pcm16
@@ -23,10 +23,10 @@ DELTA_EVENTS = frozenset({"conversation.item.input_audio_transcription.delta",
 DONE_EVENTS = frozenset({"conversation.item.input_audio_transcription.completed",
                          "transcription.done", "done"})
 __all__ = (
-    "AdaptiveEndpoint", "COMPATIBLE_SAMPLE_RATE", "DEFAULT_MAX_IDLE_AUDIO_S",
-    "DEFAULT_SILENCE_RMS", "DEFAULT_SILENCE_S", "DEFAULT_TRANSCRIPT_IDLE_S",
-    "OPENAI_REALTIME_URL", "OPENAI_SAMPLE_RATE", "RealtimeSTTError",
-    "RealtimeTranscriptionStream", "pcm16_mono", "pcm16_rms", "realtime_ws_url", "resample_pcm16",
+    "AdaptiveEndpoint", "COMPATIBLE_SAMPLE_RATE", "DEFAULT_MAX_IDLE_AUDIO_S", "DEFAULT_SILENCE_RMS",
+    "DEFAULT_SILENCE_S", "DEFAULT_TRANSCRIPT_IDLE_S", "OPENAI_REALTIME_URL", "OPENAI_SAMPLE_RATE",
+    "RealtimeSTTError", "RealtimeTranscriptionStream", "pcm16_mono", "pcm16_rms",
+    "realtime_ws_url", "resample_pcm16",
 )
 
 
@@ -55,11 +55,10 @@ class RealtimeTranscriptionStream:
 
     def _endpoint(self) -> tuple[str, dict[str, str]]:
         if self.provider == "openai":
-            if not (key := key_for("openai")):
-                raise RealtimeSTTError(
-                    "Missing API key for openai on the server. Check Settings → Desktop Drive."
-                )
-            return self.openai_url, {"Authorization": f"Bearer {key}"}
+            if (key := key_for("openai")):
+                return self.openai_url, {"Authorization": f"Bearer {key}"}
+            raise RealtimeSTTError(
+                "Missing API key for openai on the server. Check Settings → Desktop Drive.")
         if self.provider == "openai-compatible":
             return realtime_ws_url(self.settings.realtime_stt_base_url or DEFAULT_LOCAL_VOXTRAL_URL), {}
         raise RealtimeSTTError("Unsupported live transcription provider. Check Settings → Desktop Drive.")
@@ -90,10 +89,8 @@ class RealtimeTranscriptionStream:
     async def _await_session_created(self) -> None:
         async with asyncio.timeout(self.handshake_timeout):
             while True:
-                raw = await self.ws.recv()
-                if isinstance(raw, str):
-                    kind = json.loads(raw).get("type")
-                    if kind == "session.created":
+                if isinstance(raw := await self.ws.recv(), str):
+                    if (kind := json.loads(raw).get("type")) == "session.created":
                         return
                     if kind == "error":
                         raise RealtimeSTTError("Live transcription server rejected the session.")
@@ -108,25 +105,31 @@ class RealtimeTranscriptionStream:
                 timer.cancel()
                 setattr(self, name, None)
 
-    def _arm_timer(self, attr: str, delay: float, callback) -> None:
+    def _arm_timer(self, attr: str, delay: float) -> None:
         self._cancel_timers(attr)
         if not self.closed and self.provider != "openai":
             schedule = self._call_later or asyncio.get_running_loop().call_later
-            setattr(self, attr, schedule(max(0.0, delay), callback))
+            setattr(self, attr, schedule(max(0.0, delay), lambda: self._on_timer(attr)))
 
-    def _on_transcript_idle(self) -> None:
-        self.transcript_idle_timer = None
-        if not self.closed and self._has_audio and self.partial.strip():
-            self._schedule_commit()
+    def _on_timer(self, attr: str) -> None:
+        setattr(self, attr, None)
+        if self.closed or not self._has_audio:
+            return
+        if attr == "transcript_idle_timer":
+            if not self.partial.strip():
+                return
+            self.vad.arm_commit("idle")
+        else:
+            self.vad.arm_commit("silence")
+        self._schedule_commit()
 
     def _schedule_commit(self) -> None:
-        self._cancel_timers()
         if not self.closed and self._has_audio and (self.commit_task is None or self.commit_task.done()):
             self.commit_task = asyncio.create_task(self._commit_safe())
 
     async def _commit_safe(self) -> None:
         try:
-            await self.commit()
+            await self.commit(_from_timer=True)
         except Exception:
             await self._fail("Live transcription connection interrupted.")
 
@@ -134,8 +137,11 @@ class RealtimeTranscriptionStream:
     def has_pending_audio(self) -> bool:
         return self._has_audio
 
-    async def commit(self) -> None:
+    async def commit(self, *, _from_timer: bool = False) -> None:
         async with self._send_lock:
+            ok = self.vad.consume_commit(has_transcript=bool(self.partial.strip()))
+            if _from_timer and not ok:
+                return
             self._cancel_timers()
             if not self._has_audio or self.closed:
                 return
@@ -186,10 +192,10 @@ class RealtimeTranscriptionStream:
         has_text = bool(self.partial.strip())
         action = self.vad.feed(pcm16_rms(pcm), len(pcm) / (2 * self.target_rate), has_transcript=has_text)
         if action == "commit" or (action == "reset" and not has_text and not self._awaiting_done):
+            self.vad.arm_commit("force")
             self._schedule_commit()
         elif self.vad.has_speech:
-            self._arm_timer("silence_timer", max(0.01, self.silence_duration_s - self.vad.silent_s),
-                            self._schedule_commit)
+            self._arm_timer("silence_timer", max(0.01, self.silence_duration_s - self.vad.silent_s))
         else:
             self._cancel_timers("silence_timer")
 
@@ -215,33 +221,26 @@ class RealtimeTranscriptionStream:
                     continue
                 await self._handle_event(event)
                 if self.closed:
-                    break
-            if not self.closed:
-                await self._fail("Live transcription connection closed.")
-        except asyncio.CancelledError:
-            raise
+                    return
+            await self._fail("Live transcription connection closed.")
         except Exception:
-            if not self.closed:
-                await self._fail("Live transcription connection lost.")
+            await self._fail("Live transcription connection lost.")
 
     async def _handle_event(self, event: dict) -> None:
         kind = event.get("type")
         self.meter.event(event, kind in DONE_EVENTS)
         if kind == "input_audio_buffer.speech_started":
             self.partial = ""
-            return
-        if kind in DELTA_EVENTS:
+        elif kind in DELTA_EVENTS:
             delta = event.get("delta") if isinstance(event.get("delta"), str) else event.get("text")
             if isinstance(delta, str) and delta:
                 self.partial += delta
                 if self.provider != "openai" and delta.strip():
                     self.vad.note_transcript()
                     if not self._awaiting_done and self.transcript_idle_s > 0:
-                        self._arm_timer("transcript_idle_timer", self.transcript_idle_s,
-                                        self._on_transcript_idle)
+                        self._arm_timer("transcript_idle_timer", self.transcript_idle_s)
                 await self.on_partial(self.partial.strip())
-            return
-        if kind in DONE_EVENTS:
+        elif kind in DONE_EVENTS:
             self._cancel_timers()
             self.vad.reset_utterance()
             text = event.get("transcript") if isinstance(event.get("transcript"), str) else event.get("text")
@@ -252,8 +251,7 @@ class RealtimeTranscriptionStream:
                 await self.on_final(final_text)
             if self.provider != "openai" and not self.closed:
                 await self._flush_deferred()
-            return
-        if kind == "error":
+        elif kind == "error":
             await self._fail("Live transcription server returned an error.")
 
     async def _flush_deferred(self) -> None:
@@ -289,7 +287,6 @@ class RealtimeTranscriptionStream:
             self.ws = None
             with suppress(Exception):
                 await ws.close()
-        for task in tasks:
-            with suppress(Exception, asyncio.CancelledError):
-                await task
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         self.commit_task = self.recv_task = None
