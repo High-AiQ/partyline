@@ -1,8 +1,9 @@
-"""Regression tests for bounding startup and resume argv sizes below Linux MAX_ARG_STRLEN."""
+"""Regression tests for argv size bounds, payload-verified receipts, and lazy-rollout delivery."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 import stat
@@ -14,15 +15,26 @@ from unittest.mock import AsyncMock, patch
 
 from tests.adapter_event_clock import install as event_clock
 
-from partyline import process_memory
-from partyline.adapters.argv_budget import MAX_ARGV_ELEMENT_BYTES, utf8_len
+from partyline import fence, process_memory
+from partyline.adapter_capabilities import transcript_claimed
+from partyline.adapters.argv_budget import (
+    ArgvTooLargeError,
+    MAX_ARGV_ELEMENT_BYTES,
+    MAX_ARGV_TOTAL_BYTES,
+    argv_total_bytes,
+    utf8_len,
+)
 from partyline.adapters.bundled.antigravity import adapter as antigravity_module
 from partyline.adapters.bundled.antigravity.adapter import PartylineAdapter as AntigravityAdapter
 from partyline.adapters.bundled.claude.adapter import PartylineAdapter as ClaudeAdapter
 from partyline.adapters.bundled.codex.adapter import PartylineAdapter as CodexAdapter
+from partyline.adapters.bundled.muse.adapter import PartylineAdapter as MuseAdapter
+from partyline.adapters.bundled.opencode.v2 import PartylineAdapter as OpenCodeV2Adapter
 from partyline.attachment_resume import resume_adapter
+from partyline.continuation_delivery import track_continuation
 from partyline.db import Db
 from partyline.global_prose_delivery import push_global_prose
+from partyline.global_prose_resume import finish_resume_launch, stage_resume_delivery
 from partyline.presence import Presence
 from partyline.resume_continuation import drain, resume_with_backlog
 from partyline.runtime import ChatRuntime
@@ -42,10 +54,11 @@ def _assert_bounded_scoped_argv(test: unittest.TestCase, cmd: list[str]) -> list
             f"argv[{index}] is {size} UTF-8 bytes (limit {MAX_ARGV_ELEMENT_BYTES})",
         )
         test.assertLess(size, LINUX_MAX_ARG_STRLEN)
+    test.assertLessEqual(argv_total_bytes(scoped), MAX_ARGV_TOTAL_BYTES)
     return scoped
 
 
-class CodexAndAntigravityArgvBudgetTest(unittest.IsolatedAsyncioTestCase):
+class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -59,8 +72,9 @@ class CodexAndAntigravityArgvBudgetTest(unittest.IsolatedAsyncioTestCase):
     def _restore_roots(self):
         antigravity_module.LOG_ROOT, antigravity_module.BRAIN_ROOT = self.old_roots
 
-    def _make_codex(self, *, tmp_dir: str | None = None, att_id: str | None = "codex-1") -> CodexAdapter:
+    def _make_codex(self, *, tmp_dir: str | None = None, att_id: str = "codex-1") -> CodexAdapter:
         att = {
+            "id": att_id,
             "command": ["codex"],
             "cli_session": "session-1",
             "name": "terra",
@@ -68,8 +82,6 @@ class CodexAndAntigravityArgvBudgetTest(unittest.IsolatedAsyncioTestCase):
             "resume": True,
             "adapter_metadata": {"capabilities": {"transcript": True}},
         }
-        if att_id is not None:
-            att["id"] = att_id
         if tmp_dir is not None:
             att["tmp_dir"] = tmp_dir
         return event_clock(CodexAdapter(att, AsyncMock(), AsyncMock()))
@@ -94,255 +106,401 @@ class CodexAndAntigravityArgvBudgetTest(unittest.IsolatedAsyncioTestCase):
             att.update(extra)
         return event_clock(AntigravityAdapter(att, AsyncMock(), AsyncMock()))
 
-    async def test_codex_oversized_ascii_and_multibyte_resume_spill_and_settle_receipt(self):
+    def test_codex_and_antigravity_defer_oversized_ascii_and_multibyte_resume_backlogs(self):
         cases = (
             ("ascii-150k", "A" * 150_000),
             # 40,000 4-byte UTF-8 chars: under 64K chars, but 160,000 UTF-8 bytes (> MAX_ARG_STRLEN).
             ("utf8-160k", "\U0001f680" * 40_000),
         )
-        for label, payload in cases:
-            with self.subTest(case=label):
-                att_tmp = os.path.join(self.tmp.name, f"codex-{label}")
-                os.makedirs(att_tmp, mode=0o700, exist_ok=True)
-                adapter = self._make_codex(tmp_dir=att_tmp)
-                messages = [{"id": 11, "sender": "greg", "body": f"@terra {payload}"}]
-                self.assertGreater(utf8_len(messages[0]["body"]), LINUX_MAX_ARG_STRLEN)
+        for kind in ("codex", "antigravity"):
+            for label, payload in cases:
+                with self.subTest(kind=kind, case=label):
+                    fired = 0
+                    pending = True
 
-                self.assertTrue(adapter.stage_startup_delivery(messages))
-                cmd = adapter.build_command()
-                _assert_bounded_scoped_argv(self, cmd)
+                    def rider():
+                        nonlocal fired, pending
+                        if pending:
+                            pending = False
+                            fired += 1
+                            return "ONE-SHOT-RESUME-RIDER"
+                        return ""
 
-                prompt_file = Path(adapter._startup_prompt_file)
-                self.assertTrue(prompt_file.is_file())
-                self.assertEqual(prompt_file.parent, Path(att_tmp))
-                self.assertEqual(stat.S_IMODE(prompt_file.stat().st_mode), 0o600)
-                contents = prompt_file.read_text(encoding="utf-8")
-                self.assertIn(payload, contents)
-                self.assertIn(adapter._claim_token, contents)
+                    def reset():
+                        nonlocal pending
+                        pending = True
 
-                argv_prompt = cmd[-1]
-                self.assertIn(str(prompt_file), argv_prompt)
-                self.assertIn(adapter._claim_token, argv_prompt)
+                    rider.reset_one_shot = reset  # type: ignore[attr-defined]
+                    adapter = (
+                        self._make_codex(tmp_dir=self.tmp.name)
+                        if kind == "codex"
+                        else self._make_antigravity(resume=True, cli_session=CONV_ID, tmp_dir=self.tmp.name)
+                    )
+                    adapter.att["digest_rider"] = rider
+                    messages = [{"id": 11, "sender": "greg", "body": f"@{adapter.att['name']} {payload}"}]
+                    self.assertGreater(utf8_len(messages[0]["body"]), LINUX_MAX_ARG_STRLEN)
 
-                # Feed the compact prompt back through Codex's rollout tail:
-                # both claim proof and startup delivery receipt settle cleanly.
-                adapter.alive = lambda: True
-                adapter._fresh = lambda _ts: True
-                adapter._find_rollout = lambda: "rollout.jsonl"
-                record = {
-                    "type": "event_msg",
-                    "timestamp": "2026-08-05T00:00:00Z",
-                    "payload": {"type": "user_message", "message": argv_prompt},
-                }
+                    # Never stages a pointer-only prompt that could credit without payload evidence.
+                    self.assertFalse(adapter.stage_startup_delivery(messages))
+                    self.assertEqual(getattr(adapter, "_startup_prompt", ""), "")
+                    self.assertTrue(adapter._silent_until_wake)
+                    self.assertEqual(fired, 1)
 
-                async def tail(_path, handle, a=adapter, p=argv_prompt, r=record):
-                    a.observe_claim(p)
-                    await handle(r)
+                    cmd = adapter.build_command()
+                    _assert_bounded_scoped_argv(self, cmd)
+                    if kind == "antigravity":
+                        self.assertNotIn("--prompt-interactive", cmd)
+                    else:
+                        self.assertEqual(cmd, ["codex", "resume", "session-1"])
 
-                adapter._tail_jsonl = tail
-                with (
-                    patch("partyline.adapters.bundled.codex.adapter.asyncio.sleep", AsyncMock()),
-                    patch("builtins.open", side_effect=OSError),
-                ):
-                    await adapter._run()
+                    # One-shot riders were restored for deferred PTY delivery.
+                    deferred_digest = adapter.format_digest(messages)
+                    self.assertIn("ONE-SHOT-RESUME-RIDER", deferred_digest)
+                    self.assertIn(payload, deferred_digest)
+                    self.assertEqual(fired, 2)
 
-                self.assertTrue(adapter._claim_proven)
-                self.assertTrue(await asyncio.wait_for(adapter.wait_startup_delivery_received(), 1))
-                adapter.abort_startup_prompt()
-                self.assertFalse(prompt_file.exists())
-
-    def test_codex_falls_back_to_unstaged_and_resets_one_shot_riders_when_tmpdir_unavailable(self):
-        fired = 0
-        pending = True
-
-        def rider() -> str:
-            nonlocal fired, pending
-            if pending:
-                pending = False
-                fired += 1
-                return "ONE-SHOT-CONNECTION-HINT"
-            return ""
-
-        def reset() -> None:
-            nonlocal pending
-            pending = True
-
-        rider.reset_one_shot = reset  # type: ignore[attr-defined]
-        adapter = self._make_codex(tmp_dir=None, att_id="codex-no-tmp")
-        adapter.att["digest_rider"] = rider
-        messages = [{"id": 12, "sender": "greg", "body": "@terra " + ("B" * 150_000)}]
-
-        with patch("partyline.adapters.argv_budget.ensure_tmp_dir", side_effect=OSError("no tmp")):
-            self.assertFalse(adapter.stage_startup_delivery(messages))
-
-        self.assertEqual(fired, 1)
-        self.assertEqual(getattr(adapter, "_startup_prompt", ""), "")
-        cmd = adapter.build_command()
-        self.assertEqual(cmd, ["codex", "resume", "session-1"])
-        _assert_bounded_scoped_argv(self, cmd)
-        # Fallback PTY delivery still gets the one-shot rider intact.
-        fallback_digest = adapter.format_digest(messages)
-        self.assertIn("ONE-SHOT-CONNECTION-HINT", fallback_digest)
-        self.assertEqual(fired, 2)
-
-    async def test_antigravity_oversized_ascii_and_multibyte_resume_spill_and_settle_receipt(self):
-        cases = (
-            ("ascii-150k", "C" * 150_000),
-            ("utf8-160k", "\u4e2d" * 50_000),  # 50,000 3-byte chars = 150,000 UTF-8 bytes
-        )
-        for label, payload in cases:
-            with self.subTest(case=label):
-                att_tmp = os.path.join(self.tmp.name, f"agy-{label}")
-                os.makedirs(att_tmp, mode=0o700, exist_ok=True)
-                adapter = self._make_antigravity(resume=True, cli_session=CONV_ID, tmp_dir=att_tmp)
-                messages = [{"id": 21, "sender": "greg", "body": f"@sol {payload}"}]
-                self.assertGreater(utf8_len(messages[0]["body"]), LINUX_MAX_ARG_STRLEN)
-
-                self.assertTrue(adapter.stage_startup_delivery(messages))
-                cmd = adapter.build_command()
-                _assert_bounded_scoped_argv(self, cmd)
-
-                self.assertIn("--prompt-interactive", cmd)
-                argv_prompt = cmd[cmd.index("--prompt-interactive") + 1]
-                prompt_file = Path(adapter._startup_prompt_file)
-                self.assertTrue(prompt_file.is_file())
-                self.assertIn(str(prompt_file), argv_prompt)
-                self.assertIn(adapter._claim_token, argv_prompt)
-                self.assertIn(payload, prompt_file.read_text(encoding="utf-8"))
-
-                # Transcript USER_INPUT record with the compact prompt settles the receipt.
-                content = f"<USER_REQUEST>\n{argv_prompt}\n</USER_REQUEST>"
-                adapter.observe_claim(content)
-                await adapter._settle_user_input_record(
-                    {"created_at": "2026-08-21T23:57:14Z", "truncated_fields": []},
-                    content,
-                )
-                self.assertTrue(adapter._claim_proven)
-                self.assertTrue(await asyncio.wait_for(adapter.wait_startup_delivery_received(), 1))
-                adapter.abort_startup_prompt()
-                self.assertFalse(prompt_file.exists())
-
-    def test_antigravity_fresh_oversized_briefing_spills_or_truncates_safely(self):
-        att_tmp = os.path.join(self.tmp.name, "agy-fresh")
-        os.makedirs(att_tmp, mode=0o700, exist_ok=True)
-        huge_prose = "\U0001f680" * 40_000  # 160,000 UTF-8 bytes
-        adapter = self._make_antigravity(
-            resume=False, cli_session=None, tmp_dir=att_tmp,
-            extra={"global_prose": huge_prose, "conv_name": "Line"},
-        )
-        cmd = adapter.build_command()
-        _assert_bounded_scoped_argv(self, cmd)
-        argv_prompt = cmd[cmd.index("--prompt-interactive") + 1]
-        briefing_file = Path(adapter._briefing_prompt_file)
-        self.assertTrue(briefing_file.is_file())
-        self.assertIn(str(briefing_file), argv_prompt)
-        self.assertIn(adapter._claim_token, argv_prompt)
-        self.assertIn(huge_prose, briefing_file.read_text(encoding="utf-8"))
-
-        # Even if temp-dir creation fails, fallback truncation keeps UTF-8 valid and preserves claim.
-        fallback = self._make_antigravity(
-            resume=False, cli_session=None, tmp_dir=None,
-            extra={"global_prose": huge_prose, "conv_name": "Line"},
-        )
-        with patch("partyline.adapters.argv_budget.ensure_tmp_dir", side_effect=OSError("ro")):
-            fallback_cmd = fallback.build_command()
-        _assert_bounded_scoped_argv(self, fallback_cmd)
-        fallback_prompt = fallback_cmd[fallback_cmd.index("--prompt-interactive") + 1]
-        self.assertIn(fallback._claim_token, fallback_prompt)
-
-    def test_claude_fresh_oversized_system_prompt_is_bounded(self):
-        att_tmp = os.path.join(self.tmp.name, "claude-fresh")
-        os.makedirs(att_tmp, mode=0o700, exist_ok=True)
-        huge_prose = "G" * 150_000
-        for existing_cmd in (["claude"], ["claude", "--append-system-prompt", "operator rule"]):
-            with self.subTest(cmd=existing_cmd):
-                adapter = ClaudeAdapter.__new__(ClaudeAdapter)
-                adapter.att = {
-                    "command": list(existing_cmd),
-                    "id": "claude-1",
-                    "name": "claude",
-                    "conv_name": "Line",
-                    "cwd": self.tmp.name,
-                    "conv_id": "conv-1",
-                    "tmp_dir": att_tmp,
-                    "global_prose": huge_prose,
-                    "adapter_metadata": {"capabilities": {"transcript": True}},
-                }
-                adapter.resume = False
-                event_clock(adapter)
-
-                cmd = adapter.build_command()
-                _assert_bounded_scoped_argv(self, cmd)
-                system_prompt = cmd[cmd.index("--append-system-prompt") + 1]
-                prompt_file = Path(adapter._briefing_prompt_file)
-                self.assertTrue(prompt_file.is_file())
-                self.assertIn(str(prompt_file), system_prompt)
-                full_text = prompt_file.read_text(encoding="utf-8")
-                self.assertIn(huge_prose, full_text)
-                if len(existing_cmd) > 1:
-                    self.assertIn("operator rule", full_text)
-
-    def test_direct_oversized_startup_prompt_is_bounded_by_build_command(self):
-        att_tmp = os.path.join(self.tmp.name, "direct-codex")
-        os.makedirs(att_tmp, mode=0o700, exist_ok=True)
-        adapter = self._make_codex(tmp_dir=att_tmp)
+    def test_direct_oversized_startup_prompt_is_cleared_by_build_command(self):
+        adapter = self._make_codex(tmp_dir=self.tmp.name)
         adapter._startup_prompt = "D" * 150_000
 
         cmd = adapter.build_command()
+        self.assertEqual(cmd, ["codex", "resume", "session-1"])
+        self.assertEqual(adapter._startup_prompt, "")
         _assert_bounded_scoped_argv(self, cmd)
-        prompt_file = Path(adapter._startup_prompt_file)
-        self.assertTrue(prompt_file.is_file())
-        self.assertEqual(prompt_file.read_text(encoding="utf-8"), "D" * 150_000)
-        self.assertEqual(cmd[-1], adapter._startup_prompt)
-        self.assertTrue(adapter.startup_prompt_matches(cmd[-1]))
 
-    async def test_codex_thread_history_settles_spilled_resume_prompt_and_claim(self):
-        import contextlib
-        import json
-        import sqlite3
-        from partyline.adapters.bundled.codex.thread_history import STORE_NAME, tail_thread_history
-
-        att_tmp = os.path.join(self.tmp.name, "codex-th-tmp")
-        codex_home = os.path.join(self.tmp.name, "codex-th-home")
-        os.makedirs(att_tmp, mode=0o700, exist_ok=True)
-        os.makedirs(codex_home, mode=0o700, exist_ok=True)
-
-        adapter = self._make_codex(tmp_dir=att_tmp)
-        adapter.spawned_at = 1_700_000_000.0
+    async def test_codex_deferred_delivery_without_preexisting_rollout_creates_rollout_and_credits(self):
+        """Deferred continuation must not deadlock when Codex creates its rollout lazily on first input."""
+        db = Db(f"{self.tmp.name}/partyline.db")
+        self.addCleanup(db.close)
+        runtime = ChatRuntime(db)
+        db.create_conversation("line", "Line")
+        db.add_attachment("codex-lazy", "line", "terra", "codex", ["codex"], self.tmp.name, "owner-1")
+        db.set_cli_session("codex-lazy", "session-lazy", "owner-1")
+        db.set_attachment_status("codex-lazy", "running", "owner-1")
         payload = "\U0001f680" * 40_000  # 160,000 UTF-8 bytes
-        self.assertTrue(adapter.stage_startup_delivery([{"id": 31, "sender": "greg", "body": payload}]))
-        cmd = adapter.build_command()
-        _assert_bounded_scoped_argv(self, cmd)
-        argv_prompt = cmd[-1]
+        msg = db.add_message("line", "greg", "human", f"@terra {payload}")
 
-        db_path = Path(codex_home) / STORE_NAME
-        with contextlib.closing(sqlite3.connect(db_path)) as conn:
-            conn.execute(
-                "CREATE TABLE thread_items "
-                "(item_id TEXT, thread_id TEXT, item_type TEXT, created_at_ms INTEGER, item_json TEXT)"
-            )
-            conn.execute(
-                "CREATE TABLE thread_turns "
-                "(turn_id TEXT, thread_id TEXT, status TEXT, started_at INTEGER)"
-            )
-            item_json = json.dumps({"content": [{"type": "text", "text": argv_prompt}]})
-            conn.execute(
-                "INSERT INTO thread_items VALUES (?, ?, ?, ?, ?)",
-                ("item-1", "session-1", "userMessage", int(adapter.spawned_at * 1000), item_json),
-            )
-            conn.commit()
+        codex_home = Path(self.tmp.name) / "codex-lazy-home"
+        sessions_dir = codex_home / "sessions" / "2026" / "12" / "21"
+        sessions_dir.mkdir(parents=True)
 
-        alive_calls = 0
+        att = {
+            "id": "codex-lazy",
+            "conv_id": "line",
+            "name": "terra",
+            "cwd": self.tmp.name,
+            "command": ["codex"],
+            "cli_session": "session-lazy",
+            "resume": True,
+            "runtime_owner": "owner-1",
+            "adapter_metadata": {"capabilities": {"transcript": True}},
+            "confirm_delivery_ids": lambda ids: runtime.confirm_delivery_ids("codex-lazy", ids, "owner-1"),
+        }
+        adapter = event_clock(CodexAdapter(att, AsyncMock(), AsyncMock()))
+        adapter._home = str(codex_home)
+        adapter.spawned_at = 1_700_000_000.0
+        alive = True
+        adapter.alive = lambda: alive
+        runtime.live["codex-lazy"] = adapter
+        runtime._record_unproved(db.get_attachment("codex-lazy"), adapter, [msg])
 
-        def alive():
-            nonlocal alive_calls
-            alive_calls += 1
-            return alive_calls <= 1
+        self.assertFalse(adapter.stage_startup_delivery([msg]))
+        _assert_bounded_scoped_argv(self, adapter.build_command())
+        self.assertFalse(transcript_claimed(adapter))
 
-        adapter.alive = alive
-        self.assertTrue(await tail_thread_history(adapter, codex_home, "session-1", timeout=1.0))
-        self.assertTrue(adapter._claim_proven)
-        self.assertTrue(await asyncio.wait_for(adapter.wait_startup_delivery_received(), 1))
+        pasted_texts: list[str] = []
+        rollout_path = sessions_dir / "rollout-2026-12-21-session-lazy.jsonl"
+
+        async def simulate_codex_lazy_rollout(text: str):
+            pasted_texts.append(text)
+            # Credit must NOT have happened merely because we wrote to the PTY.
+            self.assertEqual(db.get_attachment("codex-lazy")["last_seen"], 0)
+            self.assertFalse(transcript_claimed(adapter))
+            meta = {
+                "type": "session_meta",
+                "payload": {"id": "session-lazy", "cwd": self.tmp.name, "source": {}},
+            }
+            user_event = {
+                "type": "event_msg",
+                "timestamp": "2026-12-21T01:00:00Z",
+                "payload": {"type": "user_message", "message": text},
+            }
+            rollout_path.write_text(json.dumps(meta) + "\n" + json.dumps(user_event) + "\n", encoding="utf-8")
+            adapter.changed()
+
+        adapter.send_keys = simulate_codex_lazy_rollout
+        adapter._fresh = lambda _ts: True
+
+        with (
+            patch("partyline.adapters.bundled.codex.adapter.asyncio.sleep", AsyncMock()),
+            patch(
+                "partyline.adapters.bundled.codex.adapter.tail_history_with_usage",
+                AsyncMock(return_value=False),
+            ),
+        ):
+            run_task = asyncio.create_task(adapter._run())
+            delivery = track_continuation(runtime, adapter, "codex-lazy", [msg], timeout=5.0)
+            try:
+                self.assertTrue(await asyncio.wait_for(delivery, 5.0))
+                self.assertEqual(len(pasted_texts), 1)
+                self.assertIn(payload, pasted_texts[0])
+                self.assertIn(adapter._claim_token, pasted_texts[0])
+                self.assertTrue(adapter._claim_proven)
+                self.assertTrue(transcript_claimed(adapter))
+                self.assertEqual(db.get_attachment("codex-lazy")["last_seen"], msg["id"])
+            finally:
+                alive = False
+                adapter.changed()
+                await asyncio.wait_for(run_task, 2.0)
+
+    async def test_codex_exit_before_rollout_never_credits_deferred_paste(self):
+        """If Codex exits after the PTY write before recording the payload, last_seen stays uncredited."""
+        db = Db(f"{self.tmp.name}/partyline-exit.db")
+        self.addCleanup(db.close)
+        runtime = ChatRuntime(db)
+        db.create_conversation("line", "Line")
+        db.add_attachment("codex-die", "line", "terra", "codex", ["codex"], self.tmp.name, "owner-1")
+        db.set_cli_session("codex-die", "session-die", "owner-1")
+        db.set_attachment_status("codex-die", "running", "owner-1")
+        msg = db.add_message("line", "greg", "human", "@terra " + ("E" * 150_000))
+
+        att = {
+            "id": "codex-die",
+            "conv_id": "line",
+            "name": "terra",
+            "cwd": self.tmp.name,
+            "command": ["codex"],
+            "cli_session": "session-die",
+            "resume": True,
+            "runtime_owner": "owner-1",
+            "adapter_metadata": {"capabilities": {"transcript": True}},
+            "confirm_delivery_ids": lambda ids: runtime.confirm_delivery_ids("codex-die", ids, "owner-1"),
+        }
+        adapter = event_clock(CodexAdapter(att, AsyncMock(), AsyncMock()))
+        alive = True
+        adapter.alive = lambda: alive
+        runtime.live["codex-die"] = adapter
+        runtime._record_unproved(db.get_attachment("codex-die"), adapter, [msg])
+
+        async def paste_then_crash(_text: str):
+            nonlocal alive
+            alive = False
+            adapter.abort_startup_prompt()
+            adapter._mark_not_ready()
+
+        adapter.send_keys = paste_then_crash
+        adapter.__dict__.setdefault("_resume_tui_booted", asyncio.Event()).set()
+
+        delivery = track_continuation(runtime, adapter, "codex-die", [msg], timeout=5.0)
+        with self.assertRaises(RuntimeError):
+            await asyncio.wait_for(delivery, 2.0)
+        self.assertEqual(db.get_attachment("codex-die")["last_seen"], 0)
+
+    async def test_antigravity_deferred_oversized_resume_credits_only_on_transcript_payload(self):
+        db = Db(f"{self.tmp.name}/agy.db")
+        self.addCleanup(db.close)
+        runtime = ChatRuntime(db)
+        db.create_conversation("line", "Line")
+        db.add_attachment("agy-1", "line", "sol", "antigravity", ["agy"], self.tmp.name, "owner-1")
+        db.set_cli_session("agy-1", CONV_ID, "owner-1")
+        db.set_attachment_status("agy-1", "running", "owner-1")
+        payload = "\u4e2d" * 50_000  # 150,000 UTF-8 bytes
+        msg = db.add_message("line", "greg", "human", f"@sol {payload}")
+
+        adapter = self._make_antigravity(
+            resume=True, cli_session=CONV_ID, tmp_dir=self.tmp.name,
+            extra={
+                "conv_id": "line",
+                "runtime_owner": "owner-1",
+                "confirm_delivery_ids": lambda ids: runtime.confirm_delivery_ids("agy-1", ids, "owner-1"),
+            },
+        )
+        adapter.alive = lambda: True
+        runtime.live["agy-1"] = adapter
+        runtime._record_unproved(db.get_attachment("agy-1"), adapter, [msg])
+
+        self.assertFalse(adapter.stage_startup_delivery([msg]))
+        _assert_bounded_scoped_argv(self, adapter.build_command())
+
+        pasted: list[str] = []
+
+        async def capture_paste(text: str):
+            pasted.append(text)
+            self.assertEqual(db.get_attachment("agy-1")["last_seen"], 0)
+
+        adapter.send_keys = capture_paste
+        adapter.mark_ready()
+        delivery = track_continuation(runtime, adapter, "agy-1", [msg], timeout=5.0)
+        while not pasted:
+            await asyncio.sleep(0)
+        self.assertEqual(db.get_attachment("agy-1")["last_seen"], 0)
+
+        # Simulate Antigravity recording a declared-truncated USER_INPUT containing the paste head.
+        head = pasted[0][:1000]
+        record = {
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "created_at": "2026-12-21T01:00:00Z",
+            "truncated_fields": ["content"],
+            "content": f"<USER_REQUEST>\n{head}\n<truncated 149000 bytes>\n</USER_REQUEST>",
+        }
+        await adapter._observe_jsonl_paste(record)
+        await adapter._settle_user_input_record(record, record["content"])
+        self.assertTrue(await asyncio.wait_for(delivery, 2.0))
+        self.assertEqual(db.get_attachment("agy-1")["last_seen"], msg["id"])
+
+
+class FreshBriefingAndAggregateFenceBoundTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_fresh_briefings_are_bounded_for_antigravity_claude_muse_and_opencode_v2(self):
+        huge_prose = "\U0001f680" * 40_000  # 160,000 UTF-8 bytes
+
+        # Antigravity fresh start (spill + no-tmpdir truncation fallback).
+        agy_tmp = os.path.join(self.tmp.name, "agy-fresh")
+        os.makedirs(agy_tmp, mode=0o700)
+        agy = event_clock(AntigravityAdapter({
+            "id": "agy-fresh", "name": "sol", "cwd": self.tmp.name, "command": ["agy"],
+            "conv_name": "Line", "tmp_dir": agy_tmp, "global_prose": huge_prose,
+            "adapter_metadata": {"command": ["agy"], "capabilities": {"transcript": True}},
+        }, AsyncMock(), AsyncMock()))
+        agy_cmd = agy.build_command()
+        _assert_bounded_scoped_argv(self, agy_cmd)
+        agy_prompt = agy_cmd[agy_cmd.index("--prompt-interactive") + 1]
+        agy_file = Path(agy._briefing_prompt_file)
+        self.assertEqual(stat.S_IMODE(agy_file.stat().st_mode), 0o600)
+        self.assertIn(str(agy_file), agy_prompt)
+        self.assertIn(agy._claim_token, agy_prompt)
+        self.assertIn(huge_prose, agy_file.read_text(encoding="utf-8"))
+        agy.abort_startup_prompt()
+        self.assertFalse(agy_file.exists())
+
+        agy_fallback = event_clock(AntigravityAdapter({
+            "id": "agy-fb", "name": "sol", "cwd": self.tmp.name, "command": ["agy"],
+            "conv_name": "Line", "global_prose": huge_prose,
+            "adapter_metadata": {"command": ["agy"], "capabilities": {"transcript": True}},
+        }, AsyncMock(), AsyncMock()))
+        with patch("partyline.adapters.argv_budget.ensure_tmp_dir", side_effect=OSError("ro")):
+            fb_cmd = agy_fallback.build_command()
+        _assert_bounded_scoped_argv(self, fb_cmd)
+        self.assertIn(agy_fallback._claim_token, fb_cmd[fb_cmd.index("--prompt-interactive") + 1])
+
+        # Claude fresh start (both fresh and merged --append-system-prompt).
+        claude_tmp = os.path.join(self.tmp.name, "claude-fresh")
+        os.makedirs(claude_tmp, mode=0o700)
+        for existing_cmd in (["claude"], ["claude", "--append-system-prompt", "operator rule"]):
+            claude = ClaudeAdapter.__new__(ClaudeAdapter)
+            claude.att = {
+                "command": list(existing_cmd), "id": "claude-1", "name": "claude",
+                "conv_name": "Line", "cwd": self.tmp.name, "conv_id": "conv-1",
+                "tmp_dir": claude_tmp, "global_prose": huge_prose,
+                "adapter_metadata": {"capabilities": {"transcript": True}},
+            }
+            claude.resume = False
+            event_clock(claude)
+            cmd = claude.build_command()
+            _assert_bounded_scoped_argv(self, cmd)
+            prompt_file = Path(claude._briefing_prompt_file)
+            full_text = prompt_file.read_text(encoding="utf-8")
+            self.assertIn(huge_prose, full_text)
+            if len(existing_cmd) > 1:
+                self.assertIn("operator rule", full_text)
+
+        # Muse fresh start: bounded argv AND _matches_fresh_session matches bounded briefing.
+        muse_tmp = os.path.join(self.tmp.name, "muse-fresh")
+        os.makedirs(muse_tmp, mode=0o700)
+        muse = event_clock(MuseAdapter({
+            "id": "muse-1", "name": "muse", "cwd": self.tmp.name, "command": ["muse", "--yolo"],
+            "conv_name": "Line", "tmp_dir": muse_tmp, "global_prose": huge_prose,
+            "adapter_metadata": {"capabilities": {"transcript": True}},
+        }, AsyncMock(), AsyncMock()))
+        muse_cmd = muse.build_command()
+        _assert_bounded_scoped_argv(self, muse_cmd)
+        muse_log = Path(self.tmp.name) / "muse-session.jsonl"
+        muse_meta = {
+            "payload_type": "runtime.session.metadata",
+            "payload": {"record": {"workspace_root": self.tmp.name}},
+        }
+        muse_intake = {
+            "payload_type": "runtime.command_intake.received",
+            "payload": {"record": {"command": {"kind": "turn_submit", "prompt": muse_cmd[-1]}}},
+        }
+        muse_log.write_text(json.dumps(muse_meta) + "\n" + json.dumps(muse_intake) + "\n", encoding="utf-8")
+        self.assertTrue(muse._matches_fresh_session(muse_log))
+        self.assertIn(huge_prose, Path(muse._briefing_prompt_file).read_text(encoding="utf-8"))
+
+        # OpenCode v2 fresh start: bounded --prompt carrying activation claim token.
+        oc_tmp = os.path.join(self.tmp.name, "oc-fresh")
+        os.makedirs(oc_tmp, mode=0o700)
+        oc = event_clock(OpenCodeV2Adapter({
+            "id": "oc-1", "name": "oc", "cwd": self.tmp.name, "command": ["opencode2"],
+            "conv_name": "Line", "tmp_dir": oc_tmp, "global_prose": huge_prose,
+            "adapter_metadata": {"capabilities": {"transcript": True}},
+        }, AsyncMock(), AsyncMock()))
+        oc_cmd = oc.build_command()
+        _assert_bounded_scoped_argv(self, oc_cmd)
+        oc_prompt = oc_cmd[oc_cmd.index("--prompt") + 1]
+        self.assertIn(oc._claim_token, oc_prompt)
+        self.assertIn(huge_prose, Path(oc._briefing_prompt_file).read_text(encoding="utf-8"))
+
+    def test_saved_argv_and_aggregate_overflow_are_rejected_by_bwrap_and_scope_argv(self):
+        att = {
+            "cwd": self.tmp.name, "conv_id": "conv-1", "adapter_metadata": {},
+            "protected_roots": [], "db_paths": [], "write_grants": [],
+        }
+        oversized_elem = ["codex", "--flag", "X" * (MAX_ARGV_ELEMENT_BYTES + 1)]
+        aggregate_overflow = ["codex", *(["Y" * 40_000] * 4)]  # 4 * 40 KB = 160 KB > 128 KB aggregate
+
+        for bad_cmd in (oversized_elem, aggregate_overflow):
+            with self.subTest(count=len(bad_cmd)):
+                with self.assertRaises(ArgvTooLargeError):
+                    fence._bwrap_argv(att, bad_cmd)
+                with patch.object(process_memory.shutil, "which", return_value="/usr/bin/systemd-run"):
+                    with self.assertRaises(ArgvTooLargeError):
+                        process_memory.scope_argv(bad_cmd, "4G", platform="linux")
+                with self.assertRaises(ArgvTooLargeError):
+                    process_memory.scope_argv(bad_cmd, "4G", platform="darwin")
+
+    def test_launch_argv_demotes_staged_prompt_when_bind_mounts_push_aggregate_over_budget(self):
+        att = {
+            "id": "codex-agg",
+            "conv_id": "line",
+            "name": "terra",
+            "cwd": self.tmp.name,
+            "command": ["codex"],
+            "cli_session": "session-agg",
+            "resume": True,
+            "adapter_metadata": {"capabilities": {"transcript": True}},
+            "protected_roots": [],
+            "db_paths": [],
+            "write_grants": [],
+        }
+        adapter = event_clock(CodexAdapter(att, AsyncMock(), AsyncMock()))
+        # 55 KiB inline prompt fits per-element (<= 64 KiB), but fails aggregate with large binds.
+        msg = {"id": 1, "sender": "greg", "body": "@terra " + ("M" * 55_000)}
+        self.assertTrue(adapter.stage_startup_delivery([msg]))
+
+        demoted = []
+        adapter._on_startup_prompt_demoted = lambda: demoted.append(True)
+        fake_binds = ["--ro-bind", "/" + ("p" * 40_000), "/" + ("p" * 40_000)]
+
+        with (
+            patch("partyline.fence.features.enabled", return_value=True),
+            patch("partyline.fence.backend", return_value="bubblewrap"),
+            patch("partyline.fence.backend_available", return_value=(True, "")),
+            patch(
+                "partyline.fence._build_bwrap_argv",
+                side_effect=lambda _a, cmd: ["/usr/bin/bwrap", *fake_binds, "--", *cmd],
+            ),
+        ):
+            argv = fence.launch_argv(adapter)
+
+        self.assertEqual(demoted, [True])
+        self.assertEqual(adapter._startup_prompt, "")
+        self.assertEqual(argv[-3:], ["codex", "resume", "session-agg"])
+        _assert_bounded_scoped_argv(self, argv)
 
 
 class GlobalProseResumeRevalidationArgvTest(unittest.IsolatedAsyncioTestCase):
@@ -375,178 +533,9 @@ class GlobalProseResumeRevalidationArgvTest(unittest.IsolatedAsyncioTestCase):
             "hook_url": lambda ident, owner: f"http://127.0.0.1:8642/api/hooks/{ident}/{owner}",
         }
 
-    async def test_revalidate_at_launch_bounds_argv_when_global_prose_grows_past_128k(self):
+    async def test_revalidate_at_launch_demotes_to_deferred_pty_when_global_prose_grows_past_128k(self):
         self.db.set_setting("global_prose", "Small initial guidance.")
         human = self.db.add_message("line", "greg", "human", "@luna keep working")
-
-        prep_entered = threading.Event()
-        prep_release = threading.Event()
-        spawned_argvs: list[list[str]] = []
-        receipt = asyncio.Event()
-
-        class FakeProc:
-            pid = 99999
-
-            def poll(self):
-                return None
-
-        def make(_kind, att, post, _on_status, on_cli_session=None):
-            status_cb = self.runtime.status_callback(
-                att["id"], att["conv_id"], att["runtime_owner"]
-            )
-            adapter = AntigravityAdapter(att, post, status_cb, on_cli_session)
-
-            def paused_log_mark():
-                prep_entered.set()
-                prep_release.wait(timeout=2)
-                adapter._log_mark = (0, 0)
-
-            adapter._remember_log_mark = paused_log_mark
-            adapter._drain = AsyncMock()
-            adapter._watch_exit = AsyncMock()
-            adapter._run = AsyncMock()
-            adapter.wait_startup_delivery_received = receipt.wait
-            return adapter
-
-        async def resume(ident, pending):
-            return await resume_adapter(ident, pending, **self._resume_arguments(make))
-
-        real_popen = subprocess.Popen
-
-        def fake_popen(argv, **kwargs):
-            if argv and argv[0] == "git":
-                return real_popen(argv, **kwargs)
-            spawned_argvs.append(list(argv))
-            return FakeProc()
-
-        huge_prose = "\U0001f680" * 40_000  # 160,000 UTF-8 bytes
-        with (
-            patch("partyline.fence.features.enabled", return_value=False),
-            patch("partyline.process_exit.new_scope", return_value=None),
-            patch.object(process_memory.shutil, "which", return_value="/usr/bin/systemd-run"),
-            patch("partyline.adapters.base.subprocess.Popen", side_effect=fake_popen),
-        ):
-            task = asyncio.create_task(resume_with_backlog(self.runtime, "one", resume))
-            await asyncio.to_thread(prep_entered.wait, 2)
-            prev = self.db.get_setting("global_prose")
-            upd = self.db.set_setting("global_prose", huge_prose)
-            await push_global_prose(self.runtime, prev, upd)
-            prep_release.set()
-            resumed = await asyncio.wait_for(task, 2)
-
-        if resumed.adapter.master is not None:
-            os.close(resumed.adapter.master)
-            resumed.adapter.master = None
-
-        self.assertEqual(len(spawned_argvs), 1)
-        scoped = spawned_argvs[0]
-        self.assertEqual(scoped[0], "/usr/bin/systemd-run")
-        for index, arg in enumerate(scoped):
-            self.assertLessEqual(utf8_len(arg), MAX_ARGV_ELEMENT_BYTES, f"argv[{index}] oversized")
-
-        self.assertTrue(resumed.startup_delivery_staged)
-        self.assertIn("--prompt-interactive", scoped)
-        argv_prompt = scoped[scoped.index("--prompt-interactive") + 1]
-        prompt_file = Path(resumed.adapter._startup_prompt_file)
-        self.assertTrue(prompt_file.is_file())
-        self.assertIn(str(prompt_file), argv_prompt)
-        spilled = prompt_file.read_text(encoding="utf-8")
-        self.assertIn(human["body"], spilled)
-        self.assertIn(huge_prose, spilled)
-        self.assertIn(resumed.adapter.att["agent_command"], spilled)
-        self.assertNotIn("Small initial guidance.", spilled)
-
-        resumed.adapter.deliver = AsyncMock(return_value=None)
-        receipt.set()
-        await asyncio.wait_for(drain(), 1)
-        self.assertGreaterEqual(self.db.get_attachment("one")["last_seen"], human["id"])
-        resumed.adapter.abort_startup_prompt()
-        self.assertFalse(prompt_file.exists())
-        for bg in resumed.adapter._tasks:
-            bg.cancel()
-
-    async def test_revalidate_at_launch_cleans_spilled_file_when_huge_prose_is_cleared(self):
-        huge_prose = "X" * 150_000
-        self.db.set_setting("global_prose", huge_prose)
-        human = self.db.add_message("line", "greg", "human", "@luna ship it")
-
-        prep_entered = threading.Event()
-        prep_release = threading.Event()
-        spawned_argvs: list[list[str]] = []
-        first_spilled_file: list[Path] = []
-        receipt = asyncio.Event()
-
-        class FakeProc:
-            pid = 99999
-
-            def poll(self):
-                return None
-
-        def make(_kind, att, post, _on_status, on_cli_session=None):
-            status_cb = self.runtime.status_callback(
-                att["id"], att["conv_id"], att["runtime_owner"]
-            )
-            adapter = AntigravityAdapter(att, post, status_cb, on_cli_session)
-
-            def paused_log_mark():
-                first_spilled_file.append(Path(adapter._startup_prompt_file))
-                prep_entered.set()
-                prep_release.wait(timeout=2)
-                adapter._log_mark = (0, 0)
-
-            adapter._remember_log_mark = paused_log_mark
-            adapter._drain = AsyncMock()
-            adapter._watch_exit = AsyncMock()
-            adapter._run = AsyncMock()
-            adapter.wait_startup_delivery_received = receipt.wait
-            return adapter
-
-        async def resume(ident, pending):
-            return await resume_adapter(ident, pending, **self._resume_arguments(make))
-
-        real_popen = subprocess.Popen
-
-        def fake_popen(argv, **kwargs):
-            if argv and argv[0] == "git":
-                return real_popen(argv, **kwargs)
-            spawned_argvs.append(list(argv))
-            return FakeProc()
-
-        with (
-            patch("partyline.fence.features.enabled", return_value=False),
-            patch("partyline.process_exit.new_scope", return_value=None),
-            patch.object(process_memory.shutil, "which", return_value="/usr/bin/systemd-run"),
-            patch("partyline.adapters.base.subprocess.Popen", side_effect=fake_popen),
-        ):
-            task = asyncio.create_task(resume_with_backlog(self.runtime, "one", resume))
-            await asyncio.to_thread(prep_entered.wait, 2)
-            self.assertTrue(first_spilled_file[0].is_file())
-            prev = self.db.get_setting("global_prose")
-            upd = self.db.set_setting("global_prose", None)
-            await push_global_prose(self.runtime, prev, upd)
-            prep_release.set()
-            resumed = await asyncio.wait_for(task, 2)
-
-        if resumed.adapter.master is not None:
-            os.close(resumed.adapter.master)
-            resumed.adapter.master = None
-
-        self.assertFalse(first_spilled_file[0].exists())
-        self.assertIsNone(getattr(resumed.adapter, "_startup_prompt_file", None))
-        scoped = spawned_argvs[0]
-        argv_prompt = scoped[scoped.index("--prompt-interactive") + 1]
-        self.assertIn(human["body"], argv_prompt)
-        self.assertNotIn(huge_prose, argv_prompt)
-
-        resumed.adapter.deliver = AsyncMock(return_value=None)
-        receipt.set()
-        await asyncio.wait_for(drain(), 1)
-        for bg in resumed.adapter._tasks:
-            bg.cancel()
-
-    async def test_revalidate_at_launch_falls_back_to_pty_continuation_when_spill_fails(self):
-        self.db.set_setting("global_prose", "Small initial guidance.")
-        human = self.db.add_message("line", "greg", "human", "@luna carry on")
 
         prep_entered = threading.Event()
         prep_release = threading.Event()
@@ -599,13 +588,12 @@ class GlobalProseResumeRevalidationArgvTest(unittest.IsolatedAsyncioTestCase):
             spawned_argvs.append(list(argv))
             return FakeProc()
 
-        huge_prose = "Z" * 150_000
+        huge_prose = "\U0001f680" * 40_000  # 160,000 UTF-8 bytes
         with (
             patch("partyline.fence.features.enabled", return_value=False),
             patch("partyline.process_exit.new_scope", return_value=None),
             patch.object(process_memory.shutil, "which", return_value="/usr/bin/systemd-run"),
             patch("partyline.adapters.base.subprocess.Popen", side_effect=fake_popen),
-            patch("partyline.adapters.argv_budget._write_prompt_file", side_effect=OSError("disk full")),
         ):
             task = asyncio.create_task(resume_with_backlog(self.runtime, "one", resume))
             await asyncio.to_thread(prep_entered.wait, 2)
@@ -621,10 +609,14 @@ class GlobalProseResumeRevalidationArgvTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(resumed.startup_delivery_staged)
         scoped = spawned_argvs[0]
+        self.assertEqual(scoped[0], "/usr/bin/systemd-run")
         self.assertNotIn("--prompt-interactive", scoped)
         for index, arg in enumerate(scoped):
             self.assertLessEqual(utf8_len(arg), MAX_ARGV_ELEMENT_BYTES, f"argv[{index}] oversized")
+        self.assertLessEqual(argv_total_bytes(scoped), MAX_ARGV_TOTAL_BYTES)
 
+        # Uncredited until deferred PTY continuation delivers the real payload.
+        self.assertEqual(self.db.get_attachment("one")["last_seen"], 0)
         ready_gate.set()
         await asyncio.wait_for(drain(), 1)
         self.assertGreaterEqual(len(delivered), 1)
@@ -633,6 +625,22 @@ class GlobalProseResumeRevalidationArgvTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(human["body"], first_digest)
         self.assertIn(huge_prose, first_digest)
         self.assertIn(resumed.adapter.att["agent_command"], first_digest)
+        self.assertNotIn("Small initial guidance.", first_digest)
         self.assertGreaterEqual(self.db.get_attachment("one")["last_seen"], human["id"])
         for bg in resumed.adapter._tasks:
             bg.cancel()
+
+    async def test_stage_resume_delivery_records_demotion_callback_for_aggregate_overflow(self):
+        human = self.db.add_message("line", "greg", "human", "@luna work")
+        att = dict(self.db.get_attachment("one"))
+        att["runtime_owner"] = "owner-demo"
+        att["cwd"] = self.directory.name
+        adapter = event_clock(AntigravityAdapter(att, AsyncMock(), AsyncMock()))
+        adapter.resume = True
+
+        _msgs, staged, state = await stage_resume_delivery(self.runtime, att, adapter, [human])
+        self.assertTrue(staged)
+        adapter._on_startup_prompt_demoted()
+        _final_msgs, final_staged = finish_resume_launch(adapter, state)
+        self.assertFalse(final_staged)
+        self.assertIsNone(adapter._on_startup_prompt_demoted)

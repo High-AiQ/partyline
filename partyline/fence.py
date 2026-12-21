@@ -51,6 +51,12 @@ import sys
 
 from . import docker_bridge_client, docker_relay, features, fence_darwin, fence_protect, git_fence
 from . import fence_workspaces
+from .argv_limits import (
+    MAX_ARGV_TOTAL_BYTES,
+    SCOPE_ARGV_HEADROOM_BYTES,
+    argv_within_budget,
+    validate_argv,
+)
 from .fence_paths import darwin_write_set, write_set
 
 logger = logging.getLogger(__name__)
@@ -160,7 +166,7 @@ def _fence_args(att: dict) -> list[str]:
     return (att.get("adapter_metadata") or {}).get("fence_args") or []
 
 
-def _bwrap_argv(att: dict, command: list[str]) -> list[str]:
+def _build_bwrap_argv(att: dict, command: list[str]) -> list[str]:
     argv = [BWRAP, "--bind", "/", "/", "--dev-bind", DEV_ROOT, DEV_ROOT,
             "--proc", "/proc", "--unshare-user"]
     # Docker relays (docker_relay): hide every line's directory, then bind
@@ -186,6 +192,10 @@ def _bwrap_argv(att: dict, command: list[str]) -> list[str]:
         argv += ["--bind", path, path]
     tail = list(command) + [flag for flag in _fence_args(att) if flag not in command]
     return argv + ["--die-with-parent", "--"] + tail
+
+
+def _bwrap_argv(att: dict, command: list[str]) -> list[str]:
+    return validate_argv(_build_bwrap_argv(att, command))
 
 
 def _darwin_scope(att: dict) -> tuple[list[str], list[str], list[str], list[str]]:
@@ -235,27 +245,40 @@ def command_argv(att: dict, command: list[str]) -> list[str]:
     return _bwrap_argv(att, command)
 
 
+def _wrap_launch(att: dict, command: list[str], fenced: bool) -> list[str]:
+    if not fenced:
+        return list(command)
+    if backend() == "restricted-token":
+        # WindowsRuntime establishes verified permissions before resuming ConPTY.
+        return list(command) + _fence_args(att)
+    if backend() == "sandbox-exec":
+        deny, allow, deny_git, allow_git = _darwin_scope(att)
+        return fence_darwin.argv(deny, allow, deny_git, allow_git,
+                                 command, _fence_args(att))
+    return _build_bwrap_argv(att, command)
+
+
 def launch_argv(adapter) -> list[str]:
     """Build a fenced spawn argv; adapters may replace incompatible CLI sandboxes."""
     if callable(revalidate := getattr(adapter, "_revalidate_before_launch", None)):
         revalidate()
-    command = adapter.build_command()
     from . import fence_probe
 
     result = fence_probe.cached_result()
     if result is not None and not result[0]:
         raise FenceUnavailable(_refusal(result[1], result[2]))
-    if not features.enabled("write_fence"):
-        return command
-    available, reason = backend_available()
-    if not available:
-        raise FenceUnavailable(_refusal(reason))
-    att = adapter.att
-    if backend() == "restricted-token":
-        # WindowsRuntime establishes verified permissions before resuming ConPTY.
-        return command + _fence_args(att)
-    if backend() == "sandbox-exec":
-        deny, allow, deny_git, allow_git = _darwin_scope(att)
-        return fence_darwin.argv(deny, allow, deny_git, allow_git,
-                                 command, _fence_args(att))
-    return _bwrap_argv(att, command)
+    fenced = features.enabled("write_fence")
+    if fenced:
+        available, reason = backend_available()
+        if not available:
+            raise FenceUnavailable(_refusal(reason))
+    total_limit = MAX_ARGV_TOTAL_BYTES - (
+        SCOPE_ARGV_HEADROOM_BYTES if sys.platform.startswith("linux") else 0
+    )
+    argv = _wrap_launch(adapter.att, adapter.build_command(), fenced)
+    if not argv_within_budget(argv, total_limit=total_limit):
+        from .adapters.argv_budget import demote_staged_startup_prompt
+
+        if demote_staged_startup_prompt(adapter):
+            argv = _wrap_launch(adapter.att, adapter.build_command(), fenced)
+    return validate_argv(argv, total_limit=total_limit)

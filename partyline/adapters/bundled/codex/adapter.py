@@ -25,7 +25,7 @@ import json
 import os
 from partyline.adapters.events import watch_files
 
-from partyline.adapters.argv_budget import bounded_startup_prompt, stage_resume_prompt
+from partyline.adapters.argv_budget import bounded_startup_prompt, stage_resume_prompt, wait_ready_or_event
 from partyline.adapters.base import Adapter as BaseAdapter
 from partyline.adapters.session_seed import seed, seed_private_file
 from partyline.adapters.bundled.codex.resume_usage import tail_history_with_usage
@@ -108,15 +108,8 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
         return cmd
 
     def stage_startup_delivery(self, messages: list[dict]) -> bool:
-        """Make a continuation part of Codex's interactive resume command.
-
-        Codex creates its resumed rollout lazily, so transcript readiness can
-        take minutes. Pasting before then loses input. The CLI's positional
-        PROMPT is accepted at process creation and avoids that TUI race.
-        """
-        if not self.resume or not messages:
-            return False
-        return stage_resume_prompt(self, messages)
+        """Stage a small continuation on Codex's resume command; defer oversized ones."""
+        return stage_resume_prompt(self, messages) if self.resume and messages else False
 
     def _find_rollout(self) -> str | None:
         """The rollout that records this activation's claim token.
@@ -173,6 +166,13 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
             return path
         return None
 
+    async def wait_continuation_ready(self) -> bool:
+        """Unblock deferred resume delivery once Codex's TUI boots or claims a rollout."""
+        if not self.resume:
+            return await self.wait_ready()
+        booted = self.__dict__.setdefault("_resume_tui_booted", asyncio.Event())
+        return await wait_ready_or_event(self, booted)
+
     @watch_files(lambda self: [
         os.path.join(getattr(self, "_home", "") or HOME_ROOT + "/" + self.att.get("id", ""),
                      "sessions", "*", "*", "*", "rollout-*.jsonl"),
@@ -182,6 +182,8 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
         await asyncio.sleep(6.0)
         if not self.alive():
             return
+        if self.resume and not getattr(self, "_startup_prompt", ""):
+            self.__dict__.setdefault("_resume_tui_booted", asyncio.Event()).set()
 
         # Prefer thread history on resume; rollouts remain the fallback.
         if self.resume and (thread_id := self.att.get("cli_session")):

@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import sys
 
+from .argv_limits import validate_argv
+
 DEFAULT_PROCESS_MEMORY_LIMIT = "4G"
 
 
@@ -31,7 +33,7 @@ def scope_argv(command: list[str], limit: str, platform: str | None = None,
     """Place Linux CLI argv in a private systemd scope with swap disabled."""
     platform = sys.platform if platform is None else platform
     if not platform.startswith("linux"):
-        return list(command)
+        return validate_argv(list(command))
     systemd_run = shutil.which("systemd-run")
     if not systemd_run:
         raise MemoryScopeUnavailable(
@@ -42,8 +44,9 @@ def scope_argv(command: list[str], limit: str, platform: str | None = None,
     # Named attachment scopes retain failed results until the host records them, so
     # no --collect (it would drop the oom-kill result); process_exit.stop_scope ends them.
     lifetime = [f"--unit={unit}", "-p", "OOMPolicy=stop"] if unit else ["--collect"]
-    return [systemd_run, "--user", "--scope", "-q", *lifetime, "-p",
-            f"MemoryMax={limit}", "-p", "MemorySwapMax=0", "--expand-environment=no", "--", *verifier]
+    return validate_argv([systemd_run, "--user", "--scope", "-q", *lifetime, "-p",
+                          f"MemoryMax={limit}", "-p", "MemorySwapMax=0",
+                          "--expand-environment=no", "--", *verifier])
 
 
 def read_memory_max() -> str | None:

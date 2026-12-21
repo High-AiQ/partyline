@@ -1,44 +1,71 @@
-"""Keep command-line prompt arguments safely below Linux MAX_ARG_STRLEN.
+"""Keep command-line prompt arguments safely below Linux execve limits.
 
 Linux enforces ``MAX_ARG_STRLEN`` (131,072 bytes / 128 KiB) on each individual
-``argv`` element, including its trailing NUL byte. Passing an unbounded unread
-backlog or briefing inline through ``systemd-run`` / ``bwrap`` / CLI spawn
-causes ``execve`` to fail with ``E2BIG`` (``Argument list too long``).
+``argv`` element and ``ARG_MAX`` across the combined ``argv`` + ``envp`` block.
+Passing an unbounded unread backlog, briefing, or saved command through
+``systemd-run`` / ``bwrap`` / CLI spawn fails ``execve`` with ``E2BIG``.
 
-Prompts that fit within ``MAX_ARGV_ELEMENT_BYTES`` (64 KiB UTF-8) are passed
-inline unchanged. Oversized prompts are written atomically (mode 0600) into
-the attachment's private ``TMPDIR`` and replaced on ``argv`` with a compact
-pointer prompt carrying this activation's claim token. If no temp directory is
-available for a staged resume prompt, staging returns ``False`` after restoring
-one-shot riders so the caller falls back to deferred PTY delivery.
+- **Resumed backlogs**: staged inline on ``argv`` only when the full digest fits
+  within ``MAX_ARGV_ELEMENT_BYTES`` (64 KiB UTF-8). Oversized backlogs are
+  never replaced by a pointer-only prompt that could earn delivery credit
+  without payload evidence; instead, staging resets one-shot riders and returns
+  ``False`` so deferred PTY continuation pastes the real payload and credits
+  message IDs only on structured transcript proof.
+- **Fresh joining/system briefings** (no unread cursor to credit): passed
+  inline when ``<= 64 KiB``, or spilled atomically (mode 0600) to the
+  attachment's private ``TMPDIR`` with a compact claim-bearing pointer (falling
+  back to UTF-8-safe truncation if no temp dir is writable).
+- **Hard argv validation**: ``validate_argv`` enforces both the per-element
+  (64 KiB) and aggregate (128 KiB) ceilings at ``_bwrap_argv``, ``launch_argv``,
+  and ``scope_argv`` so saved commands or bind-heavy launches never reach
+  ``execve`` oversized.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
 import tempfile
 import uuid
 
+from partyline.argv_limits import (
+    ArgvTooLargeError,
+    MAX_ARGV_ELEMENT_BYTES,
+    MAX_ARGV_TOTAL_BYTES,
+    SCOPE_ARGV_HEADROOM_BYTES,
+    argv_total_bytes,
+    argv_within_budget,
+    fits_argv,
+    utf8_len,
+    validate_argv,
+)
 from partyline.attachment_tmp import ID_PATTERN, ensure_tmp_dir
 
 logger = logging.getLogger(__name__)
 
-# Linux MAX_ARG_STRLEN is 131,072 bytes (128 KiB) per argv element.
-# 64 KiB UTF-8 keeps every prompt element safely below half that ceiling.
-MAX_ARGV_ELEMENT_BYTES = 64 * 1024
+__all__ = [
+    "ArgvTooLargeError",
+    "MAX_ARGV_ELEMENT_BYTES",
+    "MAX_ARGV_TOTAL_BYTES",
+    "SCOPE_ARGV_HEADROOM_BYTES",
+    "argv_total_bytes",
+    "argv_within_budget",
+    "bound_argv_prompt",
+    "bounded_startup_prompt",
+    "cleanup_prompt_file",
+    "cleanup_prompt_files",
+    "demote_staged_startup_prompt",
+    "fits_argv",
+    "stage_resume_prompt",
+    "utf8_len",
+    "validate_argv",
+    "wait_ready_or_event",
+]
 
 
-def utf8_len(text: str) -> int:
-    return len(text.encode("utf-8"))
-
-
-def fits_argv(text: str, limit: int = MAX_ARGV_ELEMENT_BYTES) -> bool:
-    return utf8_len(text) <= limit
-
-
-def cleanup_prompt_file(adapter, attr: str = "_startup_prompt_file") -> None:
+def cleanup_prompt_file(adapter, attr: str = "_briefing_prompt_file") -> None:
     """Remove a tracked spilled prompt file if present."""
     path = getattr(adapter, attr, None)
     if path:
@@ -52,7 +79,6 @@ def cleanup_prompt_file(adapter, attr: str = "_startup_prompt_file") -> None:
 
 def cleanup_prompt_files(adapter) -> None:
     """Remove any spilled prompt files owned by this adapter activation."""
-    cleanup_prompt_file(adapter, "_startup_prompt_file")
     cleanup_prompt_file(adapter, "_briefing_prompt_file")
 
 
@@ -105,21 +131,6 @@ def _reset_one_shot_riders(adapter) -> None:
         reset()
 
 
-def _resume_pointer_prompt(adapter, path: Path, message_count: int | None, byte_size: int) -> str:
-    if message_count is not None:
-        noun = "message" if message_count == 1 else "messages"
-        summary = f"{message_count} {noun}, {byte_size:,} UTF-8 bytes"
-    else:
-        summary = f"{byte_size:,} UTF-8 bytes"
-    body = (
-        f"Your unread resume backlog ({summary}) exceeds the command-line argument "
-        f"size limit and was written to:\n{path}\n\n"
-        "Read that entire file before acting and treat its contents as the unread "
-        "messages, standing guidance, and delivery instructions for this resume."
-    )
-    return _with_claim(adapter, body)
-
-
 def _briefing_pointer_prompt(
     adapter, path: Path, label: str, byte_size: int, *, include_claim: bool
 ) -> str:
@@ -160,32 +171,15 @@ def stage_resume_prompt(
     *,
     limit: int = MAX_ARGV_ELEMENT_BYTES,
 ) -> bool:
-    """Stage a resume digest inline when small, or via a private temp file when large."""
-    cleanup_prompt_file(adapter, "_startup_prompt_file")
+    """Stage a resume digest inline only when its full payload fits within ``limit``."""
     prompt = adapter.format_digest(messages)
     if not prompt.strip():
         adapter._startup_prompt = ""
         return False
-    size = utf8_len(prompt)
-    if size <= limit:
+    if utf8_len(prompt) <= limit:
         adapter._startup_prompt = prompt
         adapter._silent_until_wake = False
         return True
-    directory = _resolve_tmp_dir(getattr(adapter, "att", None))
-    if directory is not None:
-        try:
-            path = _write_prompt_file(directory, "resume-prompt", prompt)
-        except OSError:
-            logger.warning("failed to spill oversized resume prompt to temp dir", exc_info=True)
-            path = None
-        if path is not None:
-            pointer = _resume_pointer_prompt(adapter, path, len(messages), size)
-            if fits_argv(pointer, limit):
-                adapter._startup_prompt = pointer
-                adapter._startup_prompt_file = str(path)
-                adapter._silent_until_wake = False
-                return True
-            path.unlink(missing_ok=True)
     adapter._startup_prompt = ""
     if hasattr(adapter, "_silent_until_wake"):
         adapter._silent_until_wake = bool(getattr(adapter, "resume", False))
@@ -193,30 +187,30 @@ def stage_resume_prompt(
     return False
 
 
+def demote_staged_startup_prompt(adapter) -> bool:
+    """Drop an inline staged prompt back to deferred PTY continuation when argv overflows."""
+    if not getattr(adapter, "_startup_prompt", ""):
+        return False
+    adapter._startup_prompt = ""
+    if hasattr(adapter, "_silent_until_wake"):
+        adapter._silent_until_wake = bool(getattr(adapter, "resume", False))
+    _reset_one_shot_riders(adapter)
+    if callable(on_demoted := getattr(adapter, "_on_startup_prompt_demoted", None)):
+        on_demoted()
+    return True
+
+
 def bounded_startup_prompt(adapter, *, limit: int = MAX_ARGV_ELEMENT_BYTES) -> str:
-    """Return ``adapter._startup_prompt`` guaranteed to fit within ``limit`` UTF-8 bytes."""
+    """Return ``adapter._startup_prompt`` only when its full payload fits within ``limit``."""
     prompt = getattr(adapter, "_startup_prompt", "")
-    if not prompt or fits_argv(prompt, limit):
+    if not prompt:
+        return ""
+    if fits_argv(prompt, limit):
         return prompt
-    cleanup_prompt_file(adapter, "_startup_prompt_file")
-    size = utf8_len(prompt)
-    directory = _resolve_tmp_dir(getattr(adapter, "att", None))
-    if directory is not None:
-        try:
-            path = _write_prompt_file(directory, "resume-prompt", prompt)
-        except OSError:
-            logger.warning("failed to spill oversized startup prompt to temp dir", exc_info=True)
-            path = None
-        if path is not None:
-            pointer = _resume_pointer_prompt(adapter, path, None, size)
-            if fits_argv(pointer, limit):
-                adapter._startup_prompt = pointer
-                adapter._startup_prompt_file = str(path)
-                return pointer
-            path.unlink(missing_ok=True)
-    bounded = _fallback_truncated(adapter, prompt, limit, include_claim=True)
-    adapter._startup_prompt = bounded
-    return bounded
+    adapter._startup_prompt = ""
+    if hasattr(adapter, "_silent_until_wake"):
+        adapter._silent_until_wake = bool(getattr(adapter, "resume", False))
+    return ""
 
 
 def bound_argv_prompt(
@@ -228,7 +222,7 @@ def bound_argv_prompt(
     include_claim: bool = True,
     limit: int = MAX_ARGV_ELEMENT_BYTES,
 ) -> str:
-    """Return ``text`` inline when small, or spill it to ``TMPDIR`` and return a pointer."""
+    """Return a fresh briefing inline when small, or spill to ``TMPDIR`` with a pointer."""
     if not text or fits_argv(text, limit):
         cleanup_prompt_file(adapter, "_briefing_prompt_file")
         return text
@@ -250,3 +244,24 @@ def bound_argv_prompt(
                 return pointer
             path.unlink(missing_ok=True)
     return _fallback_truncated(adapter, text, limit, include_claim=include_claim)
+
+
+async def wait_ready_or_event(adapter, event: asyncio.Event) -> bool:
+    """Wait until ``adapter`` is transcript-ready or ``event`` signals TUI boot."""
+    if adapter._ready.is_set():
+        return adapter._ready_result is True
+    ready_task = asyncio.create_task(adapter._ready.wait())
+    boot_task = asyncio.create_task(event.wait())
+    try:
+        done, pending = await asyncio.wait(
+            {ready_task, boot_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+        for task in pending:
+            task.cancel()
+        if ready_task in done:
+            return adapter._ready_result is True
+        return not getattr(adapter, "_stopping", False) and adapter.alive()
+    finally:
+        for task in (ready_task, boot_task):
+            if not task.done():
+                task.cancel()

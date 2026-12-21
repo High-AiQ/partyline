@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 
+from partyline.adapters.argv_budget import bound_argv_prompt
 from partyline.mcp_attach import opencode_config_content, server_for
 
 
@@ -26,7 +27,9 @@ class Command:
             cmd += ["--session", str(self.att["cli_session"])]
         prompt = self._with_claim(
             "Partyline resume check. Reply READY, then wait for the next instruction."
-        ) if self.resume else self.briefing()
+        ) if self.resume else bound_argv_prompt(
+            self, self.briefing(), prefix="startup-briefing", label="joining briefing"
+        )
         return cmd + ["--prompt", prompt]
 
     def spawn_env(self) -> dict[str, str]:

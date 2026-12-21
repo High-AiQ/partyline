@@ -50,7 +50,7 @@ async def _settle(runtime, resumed, att_id: str, pending: list[dict], timeout: f
     try:
         if resumed.startup_delivery_staged:
             await staged_receipt(runtime, adapter, att_id, pending)
-        elif await adapter.wait_ready():
+        elif await getattr(adapter, "wait_continuation_ready", adapter.wait_ready)():
             await deliver_continuation(runtime, adapter, att_id, pending, timeout)
     except (TimeoutError, RuntimeError) as exc:
         # A failed continuation stays unread for a future activation.
