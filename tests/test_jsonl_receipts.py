@@ -332,8 +332,9 @@ class ClaudeJsonlReceiptTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adapter.send_keys.await_count, 1)
         self.assertEqual(self.db.get_attachment("att")["last_seen"], message_id)
 
-    async def test_marker_only_or_incomplete_user_record_does_not_credit_paste(self):
+    async def test_marker_only_or_incomplete_user_record_does_not_credit_strict_paste(self):
         adapter = self.make_adapter()
+        adapter.jsonl_paste_require_payload = True
         message_id = self.add_wake()
         await adapter.deliver([{"id": message_id}])
         receipt = adapter._jsonl_receipts[0]

@@ -72,6 +72,7 @@ def _user_text(record: dict) -> str | None:
 
 class JsonlPasteReceipts:
     """Track opted-in adapters' paste ids until a current user record proves them."""
+    jsonl_paste_require_payload = False
 
     def _jsonl_receipts_init(self) -> None:
         self._jsonl_receipts: list[dict] = []
@@ -126,12 +127,14 @@ class JsonlPasteReceipts:
             await self.observe_paste_text(text, truncated="content" in (record.get("truncated_fields") or ()))
 
     async def observe_paste_text(self, text: str, *, truncated: bool = False) -> None:
-        """Settle a paste from structured user text when payload evidence is present."""
+        """Settle a paste from structured user text; require payload when opted in."""
         observed = _normal(text)
+        strict = getattr(self, "jsonl_paste_require_payload", False)
         match = next((receipt for receipt in self._jsonl_receipts
                       if not receipt["proven"] and any(
                           paste_payload_matches(observed, marker, receipt["digest"],
                                                 truncated=truncated, raw_text=text)
+                          if strict else (marker in observed)
                           for marker in (receipt["marker"], *receipt.get("retry_markers", ()))
                       )), None)
         if match is not None:

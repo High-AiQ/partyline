@@ -49,6 +49,7 @@ class PartylineAdapter(TurnUsage, BaseAdapter):
     kind = "codex"
     turn_parser = CodexTurns
     jsonl_paste_receipts = True
+    jsonl_paste_require_payload = True
 
     def codex_home(self) -> str:
         home = os.path.join(HOME_ROOT, self.att["id"])

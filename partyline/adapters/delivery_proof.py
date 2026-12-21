@@ -4,13 +4,26 @@ from __future__ import annotations
 
 import re
 
-_CODEX_BLOCKERS = (
-    "interrupted",
-    "press enter",
-    "trust this",
-    "sign in",
-    "log in",
-    "update available",
+_COMPOSER_LINE = re.compile(r"^›(?:\s+(?P<body>.*))?$")
+_MENU_OPTION_BODY = re.compile(
+    r"^(?:\d+[.)]\s+|(?:yes|no|cancel|exit|skip|approve|deny|allow|reject|continue|retry)\b)",
+    re.IGNORECASE,
+)
+_MODAL_FOOTER = re.compile(
+    r"\b(?:press\s+enter|enter\s+to\s+(?:confirm|continue|select)|"
+    r"esc\s+to\s+(?:cancel|interrupt)|use\s+(?:arrow|↑|↓)|"
+    r"trust\s+this\s+(?:directory|folder)|sign\s+in|log\s+in|update\s+available)\b",
+    re.IGNORECASE,
+)
+_ABOVE_CHROME_BLOCKER = re.compile(
+    r"^(?:[■▪•⚠!]\s*)?(?:"
+    r"(?:conversation|session|turn)\s+interrupted\b|"
+    r"working\b.*\besc\s+to\s+interrupt\b|"
+    r"press\s+enter\b|"
+    r"(?:do\s+you\s+)?trust\s+this\s+(?:directory|folder)\b|"
+    r"update\s+available\b"
+    r")",
+    re.IGNORECASE,
 )
 _TRUNCATION_MARKER = re.compile(r"<truncated \d+ bytes>")
 _USER_REQUEST_OPEN = "<USER_REQUEST>"
@@ -18,15 +31,27 @@ MIN_TRUNCATED_PREFIX = 512
 
 
 def codex_composer_ready(screen: str) -> bool:
-    """Whether Codex's interactive composer is drawn and not gated by a banner or dialog."""
+    """Whether Codex's ``›`` input composer widget is visible and unblocked."""
     lines = [line.strip() for line in screen.splitlines() if line.strip()]
     if not lines:
         return False
-    tail = lines[-8:]
-    lower_tail = " ".join(tail).casefold()
-    if any(phrase in lower_tail for phrase in _CODEX_BLOCKERS):
+    tail = lines[-4:]
+    composer_idx = None
+    for idx in range(len(tail) - 1, -1, -1):
+        match = _COMPOSER_LINE.match(tail[idx])
+        if match is None:
+            continue
+        body = (match.group("body") or "").strip()
+        if body and _MENU_OPTION_BODY.match(body):
+            return False
+        composer_idx = idx
+        break
+    if composer_idx is None:
         return False
-    return any(line.startswith(("›", ">")) for line in tail)
+    footer = " ".join(tail[composer_idx:])
+    if _MODAL_FOOTER.search(footer):
+        return False
+    return not any(_ABOVE_CHROME_BLOCKER.match(line) for line in tail[:composer_idx])
 
 
 async def wait_codex_composer_ready(adapter) -> bool:

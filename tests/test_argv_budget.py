@@ -251,15 +251,19 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(pasted_texts, [])
 
                 # 2. Interrupted banner on screen: paste must remain held.
-                screen = "Previous session interrupted — press Enter to continue\n› "
+                screen = "■ Conversation interrupted — press Enter to continue\n› "
                 adapter.changed()
                 for _ in range(5):
                     await asyncio.sleep(0)
                 self.assertEqual(pasted_texts, [])
                 self.assertEqual(db.get_attachment("codex-lazy")["last_seen"], 0)
 
-                # 3. Composer unblocked and drawn: paste fires, lazy rollout appears, credit lands.
-                screen = "OpenAI Codex\n› "
+                # 3. Composer unblocked (even with ordinary reply prose mentioning "interrupted").
+                screen = (
+                    "The build was interrupted yesterday, so I retried it and tests pass.\n"
+                    "› \n"
+                    "  gpt-5.4 · 95% left · ? for shortcuts"
+                )
                 adapter.changed()
                 self.assertTrue(await asyncio.wait_for(delivery, 5.0))
                 self.assertEqual(len(pasted_texts), 1)
@@ -293,8 +297,22 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         alive = True
         adapter.alive = lambda: alive
         adapter.send_keys = AsyncMock()
-        adapter.screen_text = lambda: "Do you trust this directory?\n1. Yes\n2. No"
+        adapter.screen_text = lambda: "Do you trust this directory?\n> 1. Yes\n  2. No"
         self.assertFalse(codex_composer_ready(adapter.screen_text()))
+        # Selection menus with `>` or numbered/yes-no `›` options are never the composer widget.
+        for non_composer in (
+            "> 1. Yes, allow\n  2. No, exit",
+            "Choose an action:\n> Continue\n  Cancel",
+            "Approve?\n› 1. Allow once\n  2. Deny",
+            "Proceed?\n› Yes, allow\n  No, exit",
+            "• Working (3s · esc to interrupt)\n› ",
+            "› \n  Press Enter to confirm · Esc to cancel",
+        ):
+            self.assertFalse(codex_composer_ready(non_composer), non_composer)
+        # Ordinary reply prose mentioning "interrupted" above the real `›` composer is ready.
+        self.assertTrue(codex_composer_ready(
+            "The build was interrupted yesterday, I fixed it.\n› \n  gpt-5.4 · 92% left"
+        ))
 
         delivery = track_continuation(runtime, adapter, "codex-blk", [msg], timeout=5.0)
         for _ in range(5):
@@ -644,6 +662,7 @@ class SpawnEnvValidationTest(unittest.IsolatedAsyncioTestCase):
         # Combined inherited + adapter envp > 192 KiB.
         combined = EnvAdapter({f"BIG_{i}": "B" * 50_000 for i in range(5)})
         with (
+            patch.dict(os.environ, {"PATH": "/usr/bin"}, clear=True),
             patch("partyline.fence.features.enabled", return_value=False),
             patch("partyline.process_exit.new_scope", return_value=None),
             patch.object(process_memory.shutil, "which", return_value="/usr/bin/systemd-run"),
@@ -652,6 +671,21 @@ class SpawnEnvValidationTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ArgvTooLargeError):
                 await combined.start()
         popen.assert_not_called()
+
+        # PATH that fits before docker_shim_env.prepare() but exceeds 64 KiB after shim prepend.
+        borderline_path = "/a" * ((MAX_ARGV_ELEMENT_BYTES - len("PATH=") - 10) // 2)
+        mutated = EnvAdapter({"PATH": borderline_path})
+        with (
+            patch.dict(os.environ, {"PATH": "/usr/bin"}, clear=True),
+            patch("partyline.fence.features.enabled", return_value=False),
+            patch("partyline.process_exit.new_scope", return_value=None),
+            patch.object(process_memory.shutil, "which", return_value="/usr/bin/systemd-run"),
+            patch("partyline.adapters.base.subprocess.Popen") as popen,
+        ):
+            with self.assertRaises(ArgvTooLargeError) as caught:
+                await mutated.start()
+        popen.assert_not_called()
+        self.assertIn("'PATH'", str(caught.exception))
 
 
 class GlobalProseResumeRevalidationArgvTest(unittest.IsolatedAsyncioTestCase):

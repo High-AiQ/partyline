@@ -46,6 +46,7 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
     kind = "antigravity"
     turn_parser = AntigravityTurns
     jsonl_paste_receipts = True
+    jsonl_paste_require_payload = True
 
     MAX_NOTICES = 2
 

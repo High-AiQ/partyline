@@ -128,12 +128,12 @@ class Adapter(TimedCallbacks, AdapterEvents, JsonlPasteReceipts, activation.Acti
                     env.pop(existing, None)
             else:
                 env.pop(key, None)
+        use_windows = docker_shim_env.prepare(env, self.memory_limit)
         self.spawn_argv = process_memory.scope_argv(
             fence.launch_argv(self, env=env), hard, unit=self.memory_scope,
         )
         process_memory.validate_spawn(self.spawn_argv, env)
-
-        if docker_shim_env.prepare(env, self.memory_limit):
+        if use_windows:
             from .windows_runtime import start
             return await start(self, env)
 
