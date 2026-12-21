@@ -26,6 +26,8 @@ class SpeechMeter:
         self.commits = deque()
         self.items = {}
         self.counters = {}
+        self._discarded: float | None = None
+        self._discarded_counters: dict[str, dict] = {}
 
     def _take(self, duration):
         seconds = min(self.seconds, max(0., duration))
@@ -34,10 +36,21 @@ class SpeechMeter:
         return seconds
 
     def commit(self):
+        self._discarded = None
+        self._discarded_counters.clear()
         if self.seconds:
             start = self.allocated
             self._take(self.seconds)
             self.commits.append((start, self.allocated))
+
+    def discard(self) -> None:
+        self._discarded = self._take(self.seconds)
+        self.counters.pop("", None)
+        self._discarded_counters.clear()
+
+    def clear_discard(self) -> None:
+        self._discarded = None
+        self._discarded_counters.clear()
 
     def _next_commit(self):
         start, end = self.commits.popleft()
@@ -55,10 +68,25 @@ class SpeechMeter:
                 return round(min(stop, end) - start, 9)
         return self._take(stop - self.allocated)
 
-    def event(self, event, final):
+    def event(self, event, final, *, has_text: bool = True):
         item = event.get("item_id")
         if not isinstance(item, str):
             item = ""
+        usage = extract_provider_usage(self.key.partition(":")[0], event)
+        if self._discarded is not None:
+            if usage:
+                self._discarded_counters.setdefault(item, {}).update(usage)
+            if not final:
+                return
+            dropped, self._discarded = self._discarded, None
+            reset_counters, self._discarded_counters = self._discarded_counters, {}
+            if not has_text:
+                return
+            counters = {}
+            for vals in reset_counters.values():
+                counters.update(vals)
+            self._report(dropped, counters)
+            return
         kind = event.get("type")
         if kind == "input_audio_buffer.speech_stopped" and item:
             end = event.get("audio_end_ms")
@@ -66,7 +94,6 @@ class SpeechMeter:
                 self.items[item] = self._through_vad_stop(end / 1000)
         elif kind == "input_audio_buffer.committed" and item and item not in self.items:
             self.items[item] = self._next_commit() if self.commits else self._take(self.seconds)
-        usage = extract_provider_usage(self.key.partition(":")[0], event)
         if usage:
             self.counters.setdefault(item, {}).update(usage)
         if final:
@@ -87,6 +114,8 @@ class SpeechMeter:
             report_usage(self.callback, "stt", self.key, counters)
 
     def flush(self):
+        self._discarded = None
+        self._discarded_counters.clear()
         for item, duration in self.items.items():
             self._report(duration, self.counters.pop(item, {}))
         self.items.clear()

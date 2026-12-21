@@ -31,6 +31,8 @@ from partyline.desktop_drive_local_realtime import (
 )
 from partyline.desktop_drive_protocol import Ack, decode_binary
 from partyline.desktop_drive_realtime_stt import (
+    DEFAULT_SILENCE_S,
+    DEFAULT_TRANSCRIPT_IDLE_S,
     AdaptiveEndpoint,
     RealtimeSTTError,
     RealtimeTranscriptionStream,
@@ -141,7 +143,9 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audio_in["format"], {"type": "audio/pcm", "rate": 24000})
         self.assertEqual(audio_in["transcription"], {"model": "gpt-4o-transcribe"})
         self.assertEqual(audio_in["turn_detection"],
-                         {"type": "server_vad", "silence_duration_ms": 450})
+                         {"type": "semantic_vad", "eagerness": "auto"})
+        self.assertEqual(DEFAULT_SILENCE_S, 0.95)
+        self.assertEqual(DEFAULT_TRANSCRIPT_IDLE_S, 1.4)
         appended = base64.b64decode(received[1]["audio"])
         self.assertEqual(len(appended), 240 * 2)  # 16 kHz -> 24 kHz
         self.assertEqual(received[2]["type"], "input_audio_buffer.clear")
@@ -578,6 +582,7 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
             finals.append(text)
             speech_done.set()
 
+        usage_events = []
         clock = _FakeTimerClock()
         async with websockets.serve(handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
@@ -587,6 +592,7 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
             )
             stream = RealtimeTranscriptionStream(
                 settings, on_partial=on_partial, on_final=on_final,
+                on_usage=lambda **kw: usage_events.append(kw),
                 silence_duration_s=0.55, max_idle_audio_s=0.80, call_later=clock.call_later,
             )
             await stream.start()
@@ -595,7 +601,8 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
                 await stream.send_audio(ambient, 16000, 1)
             await asyncio.wait_for(reset_handled.wait(), 2.0)
             self.assertEqual(finals, [])
-            # Subsequent real speech still commits and emits cleanly.
+            self.assertEqual(usage_events, [])
+            # Subsequent real speech still commits and emits cleanly with only its own audio_seconds.
             await stream.send_audio(_tone_pcm16(1280, 3000), 16000, 1)
             for _ in range(7):
                 await stream.send_audio(ambient, 16000, 1)
@@ -604,6 +611,8 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(commits), 2)
         self.assertEqual(finals, ["next command"])
+        self.assertEqual(len(usage_events), 1)
+        self.assertAlmostEqual(usage_events[0]["audio_seconds"], 0.64, places=6)
 
     async def test_transcript_idle_commit_waits_for_inflight_append_accounting(self):
         wire = []
@@ -788,19 +797,17 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
         stream.ws = PausingWS()
         stream._generation_open = True
 
-        # 11.84 s silence + 160 ms speech hits the 12.0 s dead-air threshold and queues reset,
+        # 12.0 s of silence hits the dead-air threshold and queues reset,
         # while the next back-to-back append acquires _send_lock and pauses at drain.
         silent = _silence_pcm16(1280)      # 80 ms at 0 RMS
-        speech = _tone_pcm16(1280, 2500)   # 80 ms at 2500 RMS
-        for _ in range(148):
+        for _ in range(149):
             await stream.send_audio(silent, 16000, 1)
-        await stream.send_audio(speech, 16000, 1)
 
         async def send_threshold_then_pause():
             nonlocal pause_next_append
-            await stream.send_audio(speech, 16000, 1)  # 12.0 s -> queues stale reset task
+            await stream.send_audio(silent, 16000, 1)  # 12.0 s -> queues stale reset task
             pause_next_append = True
-            await stream.send_audio(speech, 16000, 1)  # acquires _send_lock before reset runs
+            await stream.send_audio(silent, 16000, 1)  # acquires _send_lock before reset runs
 
         append_task = asyncio.create_task(send_threshold_then_pause())
         await asyncio.wait_for(append_paused.wait(), 2.0)
@@ -826,6 +833,296 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
         await stream._handle_event({"type": "transcription.done", "text": "open"})
         await stream.close()
         self.assertEqual(finals, ["open"])
+
+    async def test_active_speech_crossing_dead_air_boundary_never_resets(self):
+        # 1. AdaptiveEndpoint never returns "reset" while has_speech is True, and discards armed reset.
+        vad = AdaptiveEndpoint(silence_duration_s=0.95, base_rms=300.0, max_idle_audio_s=12.0)
+        for _ in range(148):  # 11.84 s silence
+            self.assertIsNone(vad.feed(0.0, 0.08))
+        for _ in range(15):  # 1.20 s active speech crossing the 12.0 s boundary with no partials yet
+            self.assertIsNone(vad.feed(2500.0, 0.08))
+        self.assertTrue(vad.has_speech)
+        # Even if "reset" were armed earlier, active speech discards it and consume_commit rejects it.
+        vad.arm_commit("reset")
+        self.assertIsNone(vad.consume_commit(has_transcript=False))
+
+        # 2. Stream integration: active speech crossing 12.0 s never sends a dead-air reset commit,
+        # and then commits cleanly after post-speech silence.
+        wire = []
+        finals = []
+        usage_events = []
+
+        class RecordingWS:
+            async def send(self, raw: str) -> None:
+                wire.append(json.loads(raw))
+
+            async def close(self) -> None:
+                return None
+
+        clock = _FakeTimerClock()
+        settings = DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL)
+        stream = RealtimeTranscriptionStream(
+            settings, on_partial=lambda _t: asyncio.sleep(0),
+            on_final=lambda t: asyncio.sleep(0, result=finals.append(t)),
+            on_usage=lambda **kw: usage_events.append(kw),
+            max_idle_audio_s=12.0, call_later=clock.call_later,
+        )
+        stream.ws = RecordingWS()
+        stream._generation_open = True
+
+        silent = _silence_pcm16(1280)
+        speech = _tone_pcm16(1280, 2500)
+        for _ in range(148):
+            await stream.send_audio(silent, 16000, 1)
+        for _ in range(10):  # 0.80 s speech crossing 12.0 s without partials
+            await stream.send_audio(speech, 16000, 1)
+        self.assertIsNone(stream.commit_task)
+        self.assertFalse(any(m["type"] == "input_audio_buffer.commit" for m in wire))
+        # Post-speech silence >= DEFAULT_SILENCE_S (0.95 s -> 12 * 0.08 = 0.96 s) commits cleanly.
+        for _ in range(12):
+            await stream.send_audio(silent, 16000, 1)
+        await asyncio.wait_for(stream.commit_task, 2.0)
+        self.assertEqual(wire[-1], {"type": "input_audio_buffer.commit", "final": True})
+        await stream._handle_event({"type": "transcription.done", "text": "open terminal"})
+        await stream.close()
+        self.assertEqual(finals, ["open terminal"])
+        self.assertEqual(len(usage_events), 1)
+
+    async def test_openai_compatible_server_turn_detection_negotiation(self):
+        wire = []
+        finals = []
+        usage_events = []
+        updated_seen = asyncio.Event()
+        turn_1_done = asyncio.Event()
+        turn_2_done = asyncio.Event()
+        fallback_committed = asyncio.Event()
+        server_ws = None
+
+        async def handler(ws):
+            nonlocal server_ws
+            server_ws = ws
+            await ws.send(json.dumps({"type": "session.created", "id": "sess-sem"}))
+            async for raw in ws:
+                msg = json.loads(raw)
+                wire.append(msg)
+                if msg["type"] == "session.update":
+                    await ws.send(json.dumps({
+                        "type": "session.updated",
+                        "session": {"turn_detection": {"type": "semantic_vad"}},
+                    }))
+                    updated_seen.set()
+                elif msg == {"type": "input_audio_buffer.commit", "final": True}:
+                    fallback_committed.set()
+
+        async def on_final(text):
+            finals.append(text)
+            if len(finals) == 1:
+                turn_1_done.set()
+            elif len(finals) == 2:
+                turn_2_done.set()
+
+        clock = _FakeTimerClock()
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            settings = DriveSettings(
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                realtime_stt_base_url=f"http://127.0.0.1:{port}",
+            )
+            stream = RealtimeTranscriptionStream(
+                settings, on_partial=lambda _t: asyncio.sleep(0), on_final=on_final,
+                on_usage=lambda **kw: usage_events.append(kw),
+                call_later=clock.call_later,
+            )
+            await stream.start()
+            await asyncio.wait_for(updated_seen.wait(), 2.0)
+            for _ in range(20):
+                if stream._server_turn_detection:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertTrue(stream._server_turn_detection)
+
+            # 1. Speak, receive partial, then pause 2.0 s (>0.95s silence & >1.4s idle):
+            # client must NOT prematurely send a final:true commit!
+            speech = _tone_pcm16(1280, 3000)   # 80 ms
+            silent = _silence_pcm16(1280)      # 80 ms
+            for _ in range(5):                 # 0.40 s speech
+                await stream.send_audio(speech, 16000, 1)
+            await server_ws.send(json.dumps({"type": "transcription.delta", "delta": "open the "}))
+            for _ in range(15):                # 1.20 s silence (> 0.95 s DEFAULT_SILENCE_S)
+                await stream.send_audio(silent, 16000, 1)
+            clock.advance(2.0)                 # > 1.4 s DEFAULT_TRANSCRIPT_IDLE_S, < 3.5 s fallback
+            await asyncio.sleep(0.03)
+            self.assertFalse(any(m.get("final") is True for m in wire))
+            self.assertIsNone(stream.silence_timer)
+
+            # 2. Server proactively finalizes turn 1 without client commit (_awaiting_done=False).
+            await server_ws.send(json.dumps({
+                "type": "transcription.done", "text": "open the project folder",
+            }))
+            await asyncio.wait_for(turn_1_done.wait(), 2.0)
+            self.assertFalse(stream.has_pending_audio)
+            self.assertFalse(stream._generation_open)
+            self.assertEqual(len(usage_events), 1)
+            self.assertAlmostEqual(usage_events[0]["audio_seconds"], 1.60, places=6)
+
+            # 3. Turn 2 audio re-opens generation cleanly with a non-final commit, then server finishes it.
+            commits_before = sum(1 for m in wire if m == {"type": "input_audio_buffer.commit"})
+            for _ in range(4):                 # 0.32 s speech
+                await stream.send_audio(speech, 16000, 1)
+            await asyncio.sleep(0.02)
+            commits_after = sum(1 for m in wire if m == {"type": "input_audio_buffer.commit"})
+            self.assertEqual(commits_after, commits_before + 1)
+            await server_ws.send(json.dumps({"type": "transcription.done", "text": "scroll down"}))
+            await asyncio.wait_for(turn_2_done.wait(), 2.0)
+
+            # 4. Generous safety fallback timer (3.5 s) still fires if server stays silent after a delta.
+            await stream.send_audio(speech, 16000, 1)
+            await server_ws.send(json.dumps({"type": "transcription.delta", "delta": "hello"}))
+            for _ in range(20):
+                if stream.transcript_idle_timer is not None:
+                    break
+                await asyncio.sleep(0.01)
+            self.assertIsNotNone(stream.transcript_idle_timer)
+            clock.advance(3.4)
+            await asyncio.sleep(0.02)
+            self.assertFalse(any(m.get("final") is True for m in wire))
+            clock.advance(0.2)
+            await asyncio.wait_for(stream.commit_task, 2.0)
+            await asyncio.wait_for(fallback_committed.wait(), 2.0)
+            self.assertTrue(any(m == {"type": "input_audio_buffer.commit", "final": True} for m in wire))
+            await stream.close()
+
+        self.assertEqual(finals, ["open the project folder", "scroll down"])
+        self.assertGreaterEqual(len(usage_events), 2)
+        self.assertAlmostEqual(usage_events[1]["audio_seconds"], 0.32, places=6)
+
+    async def test_session_updated_after_partial_rearms_fallback_and_cancels_queued_commits(self):
+        wire = []
+        append_paused = asyncio.Event()
+        release_drain = asyncio.Event()
+        pause_next = False
+
+        class PausingWS:
+            async def send(self, raw: str) -> None:
+                nonlocal pause_next
+                msg = json.loads(raw)
+                wire.append(msg)
+                if msg["type"] == "input_audio_buffer.append" and pause_next:
+                    pause_next = False
+                    append_paused.set()
+                    await release_drain.wait()
+
+            async def close(self) -> None:
+                return None
+
+        clock = _FakeTimerClock()
+        settings = DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL)
+        stream = RealtimeTranscriptionStream(
+            settings, on_partial=lambda _t: asyncio.sleep(0), on_final=lambda _t: asyncio.sleep(0),
+            call_later=clock.call_later,
+        )
+        stream.ws = PausingWS()
+        stream._generation_open = True
+        chunk = _tone_pcm16(1280, 1200)  # 80 ms
+
+        # 1. Partial arrives BEFORE session.updated -> 1.4 s timer armed, then session.updated re-arms 3.5 s.
+        await stream.send_audio(chunk, 16000, 1)
+        await stream._handle_event({"type": "transcription.delta", "delta": "open "})
+        self.assertIsNotNone(stream.transcript_idle_timer)
+        await stream._handle_event({
+            "type": "session.updated", "session": {"turn_detection": {"type": "semantic_vad"}},
+        })
+        clock.advance(2.0)  # Past original 1.4 s timer, still below 3.5 s fallback.
+        await asyncio.sleep(0)
+        self.assertIsNone(stream.commit_task)
+        self.assertFalse(any(m.get("final") is True for m in wire))
+
+        # 2. Queued client commit (waiting behind _send_lock) is invalidated when session.updated enables VAD.
+        stream._server_turn_detection = False
+        pause_next = True
+        append_task = asyncio.create_task(stream.send_audio(chunk, 16000, 1))
+        await asyncio.wait_for(append_paused.wait(), 2.0)
+        clock.advance(2.0)  # Fires fallback idle commit -> queues commit_task behind _send_lock.
+        await asyncio.sleep(0)
+        queued_commit = stream.commit_task
+        self.assertIsNotNone(queued_commit)
+        await stream._handle_event({
+            "type": "session.updated", "session": {"turn_detection": {"type": "semantic_vad"}},
+        })
+        release_drain.set()
+        await asyncio.wait_for(append_task, 2.0)
+        await asyncio.wait_for(queued_commit, 2.0)
+        self.assertFalse(any(m.get("final") is True for m in wire))
+
+        # 3. Re-armed 3.5 s fallback timer still commits if server stays quiet.
+        clock.advance(3.5)
+        await asyncio.wait_for(stream.commit_task, 2.0)
+        self.assertEqual(wire[-1], {"type": "input_audio_buffer.commit", "final": True})
+        await stream.close()
+
+    async def test_proactive_done_waits_for_inflight_append_accounting_and_defers_next_turn(self):
+        wire = []
+        usage_events = []
+        finals = []
+        append1_paused = asyncio.Event()
+        release_drain = asyncio.Event()
+        appends = 0
+
+        class PausingWS:
+            async def send(self, raw: str) -> None:
+                nonlocal appends
+                msg = json.loads(raw)
+                wire.append(msg)
+                if msg["type"] == "input_audio_buffer.append":
+                    appends += 1
+                    if appends == 1:
+                        append1_paused.set()
+                        await release_drain.wait()
+
+            async def close(self) -> None:
+                return None
+
+        settings = DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL)
+        stream = RealtimeTranscriptionStream(
+            settings, on_partial=lambda _t: asyncio.sleep(0),
+            on_final=lambda t: asyncio.sleep(0, result=finals.append(t)),
+            on_usage=lambda **kw: usage_events.append(kw),
+        )
+        stream.ws = PausingWS()
+        stream._generation_open = True
+        stream._server_turn_detection = True
+
+        chunk1 = _tone_pcm16(1280, 2000)  # 80 ms -> Turn 1
+        chunk2 = _tone_pcm16(2560, 2000)  # 160 ms -> Turn 2
+        append1_task = asyncio.create_task(stream.send_audio(chunk1, 16000, 1))
+        await asyncio.wait_for(append1_paused.wait(), 2.0)
+        # Queue Turn 2 chunk while Turn 1 append is draining, then deliver proactive DONE for Turn 1.
+        append2_task = asyncio.create_task(stream.send_audio(chunk2, 16000, 1))
+        await asyncio.sleep(0)
+        done1_task = asyncio.create_task(
+            stream._handle_event({"type": "transcription.done", "text": "first turn"})
+        )
+        await asyncio.sleep(0)
+        self.assertFalse(done1_task.done())
+
+        release_drain.set()
+        await asyncio.wait_for(asyncio.gather(append1_task, append2_task, done1_task), 2.0)
+        # Turn 1 must meter ONLY chunk1 (0.08 s), and Turn 2 opens a fresh generation before chunk2!
+        self.assertEqual(finals, ["first turn"])
+        self.assertEqual(len(usage_events), 1)
+        self.assertAlmostEqual(usage_events[0]["audio_seconds"], 0.08, places=6)
+        self.assertEqual([m["type"] for m in wire], [
+            "input_audio_buffer.append",
+            "input_audio_buffer.commit",
+            "input_audio_buffer.append",
+        ])
+        self.assertNotIn("final", wire[1])
+
+        await stream._handle_event({"type": "transcription.done", "text": "second turn"})
+        await stream.close()
+        self.assertEqual(finals, ["first turn", "second turn"])
+        self.assertEqual(len(usage_events), 2)
+        self.assertAlmostEqual(usage_events[1]["audio_seconds"], 0.16, places=6)
 
     def test_adaptive_endpoint_preserves_speech_and_floor_adaptation(self):
         # 1. Immediate speech at 1200 RMS (240 ms) followed by 560 ms at 0 RMS must commit at 0.55 s.
@@ -1392,34 +1689,48 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.05)
         self.assertEqual([m for m in self.sent if m["type"] == "drive_cmd"], [])
 
-    async def test_busy_hands_free_preserves_utterance_order_under_out_of_order_decisions(self):
+    async def test_hands_free_latest_wins_collapses_rapid_utterances_while_busy(self):
         in_plan = asyncio.Event()
+        a_started = asyncio.Event()
+        a_cancelled = False
+        completed_decisions = []
 
         async def slow_plan(*args):
             in_plan.set()
             await asyncio.Event().wait()
             yield 'done "never"\n'
 
-        seen_order = []
-
-        async def slow_first_decision(_client, _settings, *, transcript, **kwargs):
-            seen_order.append(transcript)
-            if transcript == "right":
-                await asyncio.sleep(0.05)
+        async def decision(_client, _settings, *, transcript, **kwargs):
+            nonlocal a_cancelled
+            if transcript == "left":
+                a_started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    a_cancelled = True
+                    raise
+            completed_decisions.append(transcript)
             return True
 
         with patch("partyline.desktop_drive_loop.stream_plan", slow_plan), \
-                patch("partyline.desktop_drive_audio_stream.evaluate_addressed", slow_first_decision):
+                patch("partyline.desktop_drive_audio_stream.evaluate_addressed", decision):
             active_task = asyncio.create_task(self.session.run(text="slow work"))
             await asyncio.wait_for(in_plan.wait(), 1.0)
+            await self.session.audio_stream._on_final("left")
+            await asyncio.wait_for(a_started.wait(), 1.0)
+            # Rapid B ("right") and C ("enter") supersede in-flight A ("left") and B.
             await self.session.audio_stream._on_final("right")
             await self.session.audio_stream._on_final("enter")
             await asyncio.wait_for(self.session.audio_stream.wait_hands_free(), 2.0)
-            await asyncio.wait_for(active_task, 1.0)
+            self.assertIsNotNone(self.session.task)
+            await asyncio.wait_for(self.session.task, 2.0)
+            old_res = await asyncio.wait_for(active_task, 1.0)
 
-        self.assertEqual(seen_order, ["right", "enter"])
+        self.assertTrue(a_cancelled)
+        self.assertTrue(old_res.paused_by_user)
+        self.assertEqual(completed_decisions, ["enter"])
         keys = [m["args"]["key"] for m in self.sent if m["type"] == "drive_cmd"]
-        self.assertEqual(keys, ["right", "enter"])
+        self.assertEqual(keys, ["enter"])
 
     async def test_orderly_provider_close_before_done_cleans_up_stream_lease_and_notifies_hud(self):
         got_final = asyncio.Event()
@@ -1509,47 +1820,97 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
                 await self.session.audio_chunk(*decode_binary(raw))
             release_gate.set()
             await asyncio.wait_for(self.session.audio_stream.wait_hands_free(), 2.0)
+            self.assertIsNotNone(self.session.task)
+            await asyncio.wait_for(self.session.task, 2.0)
 
         keys = [m["args"]["key"] for m in self.sent if m["type"] == "drive_cmd"]
         self.assertEqual(keys, ["enter"])
 
-    async def test_queued_hands_free_utterance_waits_for_prior_accepted_planner(self):
-        plan_started = asyncio.Event()
-        release_first = asyncio.Event()
+    async def test_hands_free_barge_in_evaluates_and_cancels_running_directive_immediately(self):
+        first_started = asyncio.Event()
+        second_gate_entered = asyncio.Event()
+        first_cancelled = False
         plan_order = []
-        plan_cancelled = False
 
         async def fake_plan(_client, _settings, prompt, _jpeg):
-            nonlocal plan_cancelled
+            nonlocal first_cancelled
             instr = json.loads(prompt)["instruction"]
             plan_order.append(("start", instr))
             if instr == "first plan":
-                plan_started.set()
+                first_started.set()
                 try:
-                    await release_first.wait()
+                    await asyncio.Event().wait()
                 except asyncio.CancelledError:
-                    plan_cancelled = True
+                    first_cancelled = True
                     raise
             plan_order.append(("end", instr))
             yield f'done "{instr} ok"\n'
 
-        with patch("partyline.desktop_drive_loop.stream_plan", fake_plan), \
-                patch("partyline.desktop_drive_audio_stream.evaluate_addressed", return_value=True):
-            await self.session.audio_stream._on_final("first plan")
-            await self.session.audio_stream._on_final("second plan")
-            await asyncio.wait_for(plan_started.wait(), 1.0)
-            await asyncio.sleep(0.05)
-            # Second queued utterance must NOT cancel the first accepted planner directive!
-            self.assertFalse(plan_cancelled)
-            self.assertEqual(plan_order, [("start", "first plan")])
-            release_first.set()
-            await asyncio.wait_for(self.session.audio_stream.wait_hands_free(), 2.0)
+        async def decision(_client, _settings, *, transcript, **kwargs):
+            if transcript == "second plan":
+                second_gate_entered.set()
+            return True
 
-        self.assertFalse(plan_cancelled)
+        with patch("partyline.desktop_drive_loop.stream_plan", fake_plan), \
+                patch("partyline.desktop_drive_audio_stream.evaluate_addressed", decision):
+            await self.session.audio_stream._on_final("first plan")
+            await asyncio.wait_for(first_started.wait(), 1.0)
+            self.assertTrue(self.session.busy)
+            # While directive #1 is actively running, new Hands-Free speech runs is_for_me immediately,
+            # cancels directive #1, and launches directive #2 without waiting for #1 to finish.
+            await self.session.audio_stream._on_final("second plan")
+            await asyncio.wait_for(second_gate_entered.wait(), 1.0)
+            await asyncio.wait_for(self.session.audio_stream.wait_hands_free(), 2.0)
+            self.assertIsNotNone(self.session.task)
+            await asyncio.wait_for(self.session.task, 2.0)
+
+        self.assertTrue(first_cancelled)
         self.assertEqual(plan_order, [
-            ("start", "first plan"), ("end", "first plan"),
-            ("start", "second plan"), ("end", "second plan"),
+            ("start", "first plan"), ("start", "second plan"), ("end", "second plan"),
         ])
+        self.assertTrue(self.session.result.ok)
+        self.assertEqual(self.session.result.summary, "second plan ok")
+
+    async def test_hands_free_side_talk_while_busy_leaves_running_directive_uninterrupted(self):
+        first_started = asyncio.Event()
+        release_first = asyncio.Event()
+        side_talk_checked = asyncio.Event()
+        first_cancelled = False
+
+        async def fake_plan(_client, _settings, prompt, _jpeg):
+            nonlocal first_cancelled
+            first_started.set()
+            try:
+                await release_first.wait()
+            except asyncio.CancelledError:
+                first_cancelled = True
+                raise
+            yield 'done "First finished"\n'
+
+        async def decision(_client, _settings, *, transcript, **kwargs):
+            if transcript == "oh nice weather today":
+                side_talk_checked.set()
+                return False
+            return True
+
+        with patch("partyline.desktop_drive_loop.stream_plan", fake_plan), \
+                patch("partyline.desktop_drive_audio_stream.evaluate_addressed", decision):
+            await self.session.audio_stream._on_final("first plan")
+            await asyncio.wait_for(first_started.wait(), 1.0)
+            first_task = self.session.task
+            # Side-talk is evaluated immediately while busy, but must NOT interrupt directive #1.
+            await self.session.audio_stream._on_final("oh nice weather today")
+            await asyncio.wait_for(side_talk_checked.wait(), 1.0)
+            await asyncio.wait_for(self.session.audio_stream.wait_hands_free(), 2.0)
+            self.assertTrue(self.session.busy)
+            self.assertIs(self.session.task, first_task)
+            self.assertFalse(first_cancelled)
+            release_first.set()
+            await asyncio.wait_for(first_task, 2.0)
+
+        self.assertFalse(first_cancelled)
+        self.assertTrue(self.session.result.ok)
+        self.assertEqual(self.session.result.summary, "First finished")
 
     async def test_late_realtime_final_during_toggle_off_decision_cleanup_does_not_inject(self):
         send_second = asyncio.Event()

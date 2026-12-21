@@ -7,6 +7,8 @@ from contextlib import aclosing
 import httpx
 from pydantic import BaseModel, Field
 
+from . import desktop_drive_stt as _stt
+from . import desktop_drive_tools as _tools
 from .desktop_drive_commands import (
     CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_OVERLAY_TEXT, MAX_TURNS, build_turn_prompt,
 )
@@ -14,12 +16,7 @@ from .desktop_drive_decisions import evaluate_addressed, evaluate_step
 from .desktop_drive_instant import instant
 from .desktop_drive_providers import MissingProviderKeyError, stream_plan
 from .desktop_drive_settings import DriveSettings
-from .desktop_drive_stt import (
-    SAFE_VOICE_REASONS, VOICE_REASON_UNAVAILABLE, VoicePresetUnavailableError, transcribe,
-)
-from .desktop_drive_tools import (
-    crop_roi_jpeg, decode_plan_item, iter_plan_items, open_plan_stream, usage_hook,
-)
+from .desktop_drive_stt import transcribe
 
 logger = logging.getLogger(__name__)
 _UNPARSED = "Planner reply could not be understood as desktop commands."
@@ -29,14 +26,17 @@ _MAX_IDLE_META_TURNS = 3
 
 
 def _clip_overlay(text: str) -> str:
-    cleaned = text.strip()
-    return cleaned if len(cleaned) <= MAX_OVERLAY_TEXT else cleaned[:MAX_OVERLAY_TEXT - 1].rstrip() + "…"
+    s = text.strip()
+    return s if len(s) <= MAX_OVERLAY_TEXT else s[:MAX_OVERLAY_TEXT - 1].rstrip() + "…"
 
 
 def _keep_said(summary: str, last_said: str | None) -> bool:
     return last_said is not None and (
-        summary.strip().lower() in _GENERIC_DONE or _clip_overlay(summary) == _clip_overlay(last_said)
-    )
+        summary.strip().lower() in _GENERIC_DONE or _clip_overlay(summary) == _clip_overlay(last_said))
+
+
+def _same_reply(said: list[str], text: str, nudged: bool) -> bool:
+    return bool(said and (said[-1] == text or (nudged and said[-1].strip() == text.strip())))
 
 
 async def _finish_step(session, summary: str, *, overlay_used=False, last_said=None, record=True):
@@ -49,7 +49,7 @@ async def _finish_step(session, summary: str, *, overlay_used=False, last_said=N
 
 
 class _SafeFailure(RuntimeError):
-    """Error carrying a credential-safe user-facing explanation."""
+    pass
 
 
 class Result(BaseModel):
@@ -72,15 +72,14 @@ async def _act(session, result, verb, args):
 
 
 async def _idle_said(session, result):
-    summary = result.said[-1]
-    await session.hud("idle", summary)
-    return summary, False
+    await session.hud("idle", result.said[-1])
+    return result.said[-1], False
 
 
 async def _plan(client, session, settings, instruction, result):
     checked_seq, prev_jpeg, notes, pending_zoom = -1, None, [], None
     idle_turns, say_nudged, wait_frame, nudge = 0, False, False, None
-    on_usage = usage_hook(session, settings)
+    on_usage = _tools.usage_hook(session, settings)
     for turn in range(MAX_TURNS):
         if turn == 0:
             await session.hud("thinking", "Thinking")
@@ -92,10 +91,8 @@ async def _plan(client, session, settings, instruction, result):
         if turn > 0 and active_zoom is None and frame.seq > max(checked_seq, session.ack_seq):
             checked_seq = frame.seq
             verdict = await evaluate_step(
-                client, settings, instruction=instruction, actions=result.actions[-12:],
-                remaining=[], jpeg=jpeg, prev_jpeg=prev_jpeg, include_replan=False,
-                on_usage=session.record_usage,
-            )
+                client, settings, instruction=instruction, actions=result.actions[-12:], remaining=[],
+                jpeg=jpeg, prev_jpeg=prev_jpeg, include_replan=False, on_usage=session.record_usage)
             if verdict.step_done:
                 return await _finish_step(session, verdict.summary)
         if turn > 0:
@@ -105,82 +102,84 @@ async def _plan(client, session, settings, instruction, result):
         nudge, actions, meta_steps = None, 0, 0
         done_summary = ask_prompt = last_overlay_text = last_said = None
         overlay_used = overlay_cmd = used_tools = False
-        said_before, plain_lines = len(result.said), []
-        stream_ctx = open_plan_stream(
-            stream_plan, client, settings, prompt, jpeg, on_usage=on_usage,
-            zoom_jpeg=active_zoom[0] if active_zoom else None,
-            zoom_region=active_zoom[1] if active_zoom else None,
-        )
-        async with aclosing(stream_ctx) as stream:
-            async for kind, item in iter_plan_items(stream):
-                if done_summary is not None or ask_prompt is not None:
-                    continue
-                used_tools = used_tools or kind == "tool"
-                has_out = bool(actions or overlay_used or last_said is not None)
-                try:
-                    parsed = decode_plan_item(
-                        kind, item, frame.width, frame.height, session.active_overlay,
-                        used_tools=used_tools, has_output=has_out, plain_lines=plain_lines, logger=logger,
-                    )
-                except ValueError as exc:
-                    raise _SafeFailure(_UNPARSED) from exc
-                if parsed is None:
-                    continue
-                verb, args = parsed
-                if verb == "done":
-                    done_summary = args["text"]
-                elif verb == "ask":
-                    ask_prompt = args["text"]
-                elif verb == "overlay":
-                    overlay_used = overlay_cmd = True
-                    last_overlay_text = args["text"]
-                    await session.set_overlay(**args)
-                elif verb == "clear":
-                    overlay_used = overlay_cmd = True
-                    last_overlay_text = None
-                    await session.clear_overlay()
-                elif verb == "note":
-                    notes.append(args["text"].strip())
-                    del notes[:-MAX_NOTES]
-                    meta_steps += 1
-                elif verb == "zoom":
-                    src = session.latest[1] if session.latest is not None else jpeg
+        said_before, plain_lines, turn_verbs = len(result.said), [], []
+        try:
+            async with aclosing(_tools.open_plan_stream(
+                stream_plan, client, settings, prompt, jpeg, on_usage=on_usage,
+                zoom_jpeg=active_zoom[0] if active_zoom else None,
+                zoom_region=active_zoom[1] if active_zoom else None,
+            )) as stream:
+                async for kind, item in _tools.iter_plan_items(stream):
+                    if done_summary is not None or ask_prompt is not None:
+                        continue
+                    used_tools = used_tools or kind == "tool"
+                    has_out = bool(actions or overlay_used or last_said is not None)
                     try:
-                        pending_zoom = crop_roi_jpeg(src, args["x"], args["y"], args["width"],
-                                                     args["height"], frame.width, frame.height)
+                        parsed = _tools.decode_plan_item(
+                            kind, item, frame.width, frame.height, session.active_overlay,
+                            used_tools=used_tools, has_output=has_out, plain_lines=plain_lines, logger=logger)
                     except ValueError as exc:
-                        raise _SafeFailure("Could not zoom into the current screen frame.") from exc
-                    meta_steps += 1
-                    await session.hud("thinking", "Zooming")
-                elif verb == "say":
-                    if len(result.said) >= 24:
-                        raise _SafeFailure("Planner sent too many replies in one turn.")
-                    last_said, overlay_used = args["text"], False
-                    if not (result.said and result.said[-1] == last_said):
-                        session.record_chat("assistant", last_said, "reply")
-                    result.said.append(last_said)
-                    await session.set_overlay(text=_clip_overlay(last_said))
-                    await session.hud("driving", last_said)
-                else:
-                    if actions >= MAX_ACTIONS:
-                        break
-                    if actions and session.changed.is_set() and session.latest is not None:
-                        latest_frame, latest_jpeg = session.latest
-                        if latest_frame.seq > max(checked_seq, session.ack_seq):
-                            checked_seq = latest_frame.seq
-                            verdict = await evaluate_step(
-                                client, settings, instruction=instruction, actions=result.actions[-12:],
-                                remaining=[{"verb": verb, "args": args}],
-                                jpeg=latest_jpeg, prev_jpeg=jpeg, include_replan=True,
-                                on_usage=session.record_usage,
-                            )
-                            if verdict.step_done:
-                                return await _finish_step(session, verdict.summary,
-                                                          overlay_used=overlay_used, last_said=last_said)
-                            if verdict.replan:
-                                break
-                    await _act(session, result, verb, args)
-                    actions += 1
+                        raise _SafeFailure(_UNPARSED) from exc
+                    if parsed is None:
+                        continue
+                    verb, args = parsed
+                    if verb in ("done", "ask", "overlay", "clear", "note", "zoom"):
+                        turn_verbs.append(verb)
+                    if verb == "done":
+                        done_summary = args["text"]
+                    elif verb == "ask":
+                        ask_prompt = args["text"]
+                    elif verb == "overlay":
+                        overlay_used, overlay_cmd, last_overlay_text = True, True, args["text"]
+                        await session.set_overlay(**args)
+                    elif verb == "clear":
+                        overlay_used, overlay_cmd, last_overlay_text = True, True, None
+                        await session.clear_overlay()
+                    elif verb == "note":
+                        notes.append(args["text"].strip())
+                        del notes[:-MAX_NOTES]
+                        meta_steps += 1
+                    elif verb == "zoom":
+                        src = session.latest[1] if session.latest is not None else jpeg
+                        try:
+                            pending_zoom = _tools.crop_roi_jpeg(src, args["x"], args["y"], args["width"],
+                                                                args["height"], frame.width, frame.height)
+                        except ValueError as exc:
+                            raise _SafeFailure("Could not zoom into the current screen frame.") from exc
+                        meta_steps += 1
+                        await session.hud("thinking", "Zooming")
+                    elif verb == "say":
+                        if len(result.said) >= 24:
+                            raise _SafeFailure("Planner sent too many replies in one turn.")
+                        turn_verbs.append(verb)
+                        last_said, overlay_used = args["text"], False
+                        if not _same_reply(result.said, last_said, say_nudged):
+                            session.record_chat("assistant", last_said, "reply")
+                        result.said.append(last_said)
+                        await session.set_overlay(text=_clip_overlay(last_said))
+                        await session.hud("driving", last_said)
+                    else:
+                        if actions >= MAX_ACTIONS:
+                            break
+                        if actions and session.changed.is_set() and session.latest is not None:
+                            latest_frame, latest_jpeg = session.latest
+                            if latest_frame.seq > max(checked_seq, session.ack_seq):
+                                checked_seq = latest_frame.seq
+                                verdict = await evaluate_step(
+                                    client, settings, instruction=instruction, actions=result.actions[-12:],
+                                    remaining=[{"verb": verb, "args": args}], jpeg=latest_jpeg,
+                                    prev_jpeg=jpeg, include_replan=True, on_usage=session.record_usage,
+                                )
+                                if verdict.step_done:
+                                    return await _finish_step(session, verdict.summary,
+                                                              overlay_used=overlay_used, last_said=last_said)
+                                if verdict.replan:
+                                    break
+                        turn_verbs.append(verb)
+                        await _act(session, result, verb, args)
+                        actions += 1
+        finally:
+            logger.info("desktop drive turn=%d tools=%s actions=%d", turn, turn_verbs, actions)
         if ask_prompt is not None:
             clipped = _clip_overlay(ask_prompt)
             if not (overlay_used and last_overlay_text and _clip_overlay(last_overlay_text) == clipped):
@@ -191,12 +190,11 @@ async def _plan(client, session, settings, instruction, result):
             return ask_prompt, True
         if done_summary is not None:
             return await _finish_step(session, done_summary, overlay_used=overlay_used, last_said=last_said,
-                                      record=not (result.said and result.said[-1] == done_summary))
+                                      record=not _same_reply(result.said, done_summary, say_nudged))
         if actions:
             idle_turns, say_nudged, wait_frame = 0, False, True
             continue
-        wait_frame = False
-        idle_turns += 1
+        wait_frame, idle_turns = False, idle_turns + 1
         if not say_nudged and not overlay_cmd and meta_steps:
             if idle_turns < _MAX_IDLE_META_TURNS:
                 continue
@@ -213,8 +211,9 @@ async def _plan(client, session, settings, instruction, result):
         if overlay_cmd and len(result.said) > said_before:
             return await _idle_said(session, result)
         if plain_lines and (summary := "\n".join(plain_lines).strip()) and len(summary) <= 4096:
+            dup = _same_reply(result.said, summary, True)
             result.said.append(summary)
-            return await _finish_step(session, summary)
+            return await _finish_step(session, summary, record=not dup)
         if say_nudged and result.said:
             return await _idle_said(session, result)
         raise _SafeFailure(_UNPARSED)
@@ -240,12 +239,12 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False)
                 await session.hud("listening", "Transcribing")
                 try:
                     text = await transcribe(session.db, audio, mime=mime, on_usage=session.record_usage)
-                except VoicePresetUnavailableError as exc:
-                    reason = exc.reason if exc.reason in SAFE_VOICE_REASONS else VOICE_REASON_UNAVAILABLE
-                    raise _SafeFailure(f"Voice transcription failed: {reason}") from exc
+                except _stt.VoicePresetUnavailableError as exc:
+                    r = exc.reason if exc.reason in _stt.SAFE_VOICE_REASONS else _stt.VOICE_REASON_UNAVAILABLE
+                    raise _SafeFailure(f"Voice transcription failed: {r}") from exc
                 except httpx.HTTPStatusError as exc:
-                    code = exc.response.status_code
-                    raise _SafeFailure(f"Voice transcription failed: service returned HTTP {code}.") from exc
+                    msg = f"Voice transcription failed: service returned HTTP {exc.response.status_code}."
+                    raise _SafeFailure(msg) from exc
                 if not text.strip():
                     if hands_free:
                         return await _ignore_hands_free(session, result, prev_text, answering)

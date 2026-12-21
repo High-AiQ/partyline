@@ -51,7 +51,7 @@ def _request(settings, vendor, model, prompt, image, zoom_b64=None, zoom_region=
         user = [{"type": "input_text", "text": prompt}, _img_part(vendor, image), *zoom_items]
         return ("https://api.openai.com/v1/responses", {"Authorization": f"Bearer {key}"},
                 {"model": model, "stream": True, "store": False, "max_output_tokens": 1024,
-                 "tools": tools, "tool_choice": "auto", "input": [
+                 "tools": tools, "tool_choice": "required", "input": [
                      {"role": "system", "content": [{"type": "input_text", "text": GRAMMAR}]},
                      {"role": "user", "content": user}]})
     if vendor == "anthropic":
@@ -59,18 +59,20 @@ def _request(settings, vendor, model, prompt, image, zoom_b64=None, zoom_region=
         return ("https://api.anthropic.com/v1/messages",
                 {"x-api-key": key, "anthropic-version": "2023-06-01"},
                 {"model": model, "stream": True, "system": GRAMMAR, "max_tokens": 1024,
-                 "tools": tools, "tool_choice": {"type": "auto"},
+                 "tools": tools, "tool_choice": {"type": "any"},
                  "messages": [{"role": "user", "content": content}]})
     if vendor == "gemini":
         parts = [_img_part(vendor, image), *zoom_items, {"text": prompt}]
         return ("https://generativelanguage.googleapis.com/v1beta/models/"
                 + quote(model, safe="") + ":streamGenerateContent?alt=sse", {"x-goog-api-key": key},
                 {"systemInstruction": {"parts": [{"text": GRAMMAR}]}, "tools": tools,
+                 "toolConfig": {"functionCallingConfig": {"mode": "ANY"}},
                  "contents": [{"role": "user", "parts": parts}]})
     base = "https://openrouter.ai/api/v1" if vendor == "openrouter" else settings.planner_base_url
     content = [{"type": "text", "text": prompt}, _img_part(vendor, image), *zoom_items]
+    tool_choice = "required" if vendor == "openrouter" else "auto"
     return (base.rstrip("/") + "/chat/completions", {"Authorization": f"Bearer {key}"} if key else {},
-            {"model": model, "stream": True, "tools": tools, "tool_choice": "auto",
+            {"model": model, "stream": True, "tools": tools, "tool_choice": tool_choice,
              "stream_options": {"include_usage": True},
              "messages": [{"role": "system", "content": GRAMMAR}, {"role": "user", "content": content}]})
 

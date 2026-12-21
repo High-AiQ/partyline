@@ -357,3 +357,68 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
             await stream._handle_event({"type": "transcription.done", "item_id": item})
         await stream.close()
         self.assertEqual([c.kwargs["audio_seconds"] for c in callback.call_args_list], [2., 1., 3., 4., 4.])
+
+    async def test_local_dead_air_reset_skips_phantom_stt_usage_row(self):
+        callback = Mock()
+        settings = DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL)
+        stream = RealtimeTranscriptionStream(
+            settings, on_partial=AsyncMock(), on_final=AsyncMock(), on_usage=callback,
+            max_idle_audio_s=0.40,
+        )
+        stream.ws = AsyncMock()
+        stream._generation_open = True
+        # 5 * 80 ms silent chunks (0.40 s) trigger a local dead-air reset.
+        silent = bytes(1280 * 2)
+        for _ in range(5):
+            await stream.send_audio(silent, 16000, 1)
+        if stream.commit_task is not None:
+            await asyncio.wait_for(stream.commit_task, 2.0)
+        # Empty transcription.done (even with usage counters) must NOT emit a phantom stt row.
+        await stream._handle_event({"type": "transcription.done", "text": "",
+                                    "usage": {"input_tokens": 10, "output_tokens": 0}})
+        self.assertEqual(callback.call_count, 0)
+        # Closing after a silent dead-air reset also emits nothing.
+        await stream.close()
+        self.assertEqual(callback.call_count, 0)
+
+        # Pre-DONE usage counters followed by disconnect before DONE must NOT emit a phantom stt row.
+        callback_dc = Mock()
+        stream_dc = RealtimeTranscriptionStream(
+            settings, on_partial=AsyncMock(), on_final=AsyncMock(), on_usage=callback_dc,
+            max_idle_audio_s=0.40,
+        )
+        stream_dc.ws = AsyncMock()
+        stream_dc._generation_open = True
+        for _ in range(5):
+            await stream_dc.send_audio(silent, 16000, 1)
+        if stream_dc.commit_task is not None:
+            await asyncio.wait_for(stream_dc.commit_task, 2.0)
+        await stream_dc._handle_event({"type": "transcription.usage", "item_id": "reset-1",
+                                       "usage": {"input_tokens": 12}})
+        await stream_dc._handle_event({"type": "transcription.usage",
+                                       "usage": {"output_tokens": 2}})
+        await stream_dc.close()
+        self.assertEqual(callback_dc.call_count, 0)
+
+        # If a dead-air flush unexpectedly yields non-empty final speech (even with an item commit ACK
+        # and pre-DONE usage counters), it emits ONE combined row and close() emits nothing extra.
+        callback2 = Mock()
+        stream2 = RealtimeTranscriptionStream(
+            settings, on_partial=AsyncMock(), on_final=AsyncMock(), on_usage=callback2,
+            max_idle_audio_s=0.40,
+        )
+        stream2.ws = AsyncMock()
+        stream2._generation_open = True
+        for _ in range(5):
+            await stream2.send_audio(silent, 16000, 1)
+        if stream2.commit_task is not None:
+            await asyncio.wait_for(stream2.commit_task, 2.0)
+        await stream2._handle_event({"type": "input_audio_buffer.committed", "item_id": "item-rec"})
+        await stream2._handle_event({"type": "transcription.usage", "item_id": "item-rec",
+                                     "usage": {"input_tokens": 7}})
+        await stream2._handle_event({"type": "transcription.done", "item_id": "item-rec",
+                                     "text": "quiet speech"})
+        await stream2.close()
+        self.assertEqual(callback2.call_count, 1)
+        self.assertAlmostEqual(callback2.call_args.kwargs["audio_seconds"], 0.40, places=6)
+        self.assertEqual(callback2.call_args.kwargs["input_tokens"], 7)

@@ -116,9 +116,13 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(usages, [expected_usage], model)
 
         self.assertEqual(len(seen_bodies["openai"]["tools"]), 17)
+        self.assertEqual(seen_bodies["openai"]["tool_choice"], "required")
         self.assertEqual(len(seen_bodies["anthropic"]["tools"]), 17)
+        self.assertEqual(seen_bodies["anthropic"]["tool_choice"], {"type": "any"})
         self.assertEqual(len(seen_bodies["gemini"]["tools"][0]["functionDeclarations"]), 17)
+        self.assertEqual(seen_bodies["gemini"]["toolConfig"], {"functionCallingConfig": {"mode": "ANY"}})
         self.assertEqual(len(seen_bodies["openrouter"]["tools"]), 17)
+        self.assertEqual(seen_bodies["openrouter"]["tool_choice"], "required")
         self.assertEqual(seen_bodies["openrouter"]["stream_options"], {"include_usage": True})
 
     @patch.dict(os.environ, {"OPENAI_API_KEY": "oa-k"})
@@ -159,6 +163,7 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("".join(tokens), 'click 10 20\ndone "OK"\n')
         self.assertEqual(len(seen_bodies), 2)
         self.assertIn("tools", seen_bodies[0])
+        self.assertEqual(seen_bodies[0]["tool_choice"], "auto")
         self.assertNotIn("tools", seen_bodies[1])
         self.assertNotIn("tool_choice", seen_bodies[1])
         self.assertNotIn("stream_options", seen_bodies[1])
