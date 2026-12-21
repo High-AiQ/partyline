@@ -95,8 +95,11 @@ def anthropic_tools() -> list[dict]:
 
 
 def gemini_tools() -> list[dict]:
-    decls = [{"name": n, "description": d, "parameters": _schema(p, r, strict_props=False)}
-             for n, d, p, r in _TOOL_SPECS]
+    decls = [
+        {"name": n, "description": d,
+         **({"parameters": _schema(p, r, strict_props=False)} if p else {})}
+        for n, d, p, r in _TOOL_SPECS
+    ]
     return [{"functionDeclarations": decls}]
 
 

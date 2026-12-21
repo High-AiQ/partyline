@@ -192,9 +192,9 @@ async def _plan(client, session, settings, instruction, result):
             idle_turns, say_nudged, wait_frame = 0, False, True
             continue
         wait_frame = False
-        if meta_steps and not overlay_used:
+        if not say_nudged and meta_steps and not overlay_used:
             idle_turns += 1
-            if idle_turns <= _MAX_IDLE_META_TURNS:
+            if idle_turns < _MAX_IDLE_META_TURNS:
                 continue
             if len(result.said) > said_before:
                 return await _idle_said(session, result)

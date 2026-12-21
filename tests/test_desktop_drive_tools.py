@@ -50,6 +50,11 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
         decls = gm[0]["functionDeclarations"]
         self.assertEqual({t["name"] for t in decls}, expected)
         self.assertNotIn("additionalProperties", json.dumps(gm))
+        by_name = {t["name"]: t for t in decls}
+        self.assertNotIn("parameters", by_name["clear_overlay"])
+        for name, decl in by_name.items():
+            if name != "clear_overlay":
+                self.assertTrue(decl["parameters"]["properties"], name)
 
         cc = chat_completions_tools()
         self.assertEqual({t["function"]["name"] for t in cc}, expected)
@@ -288,3 +293,93 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
                 on_usage=lambda _u: (_ for _ in ()).throw(RuntimeError("boom")),
             )]
         self.assertEqual(items, [ToolCall("done", {"text": "Finished"})])
+
+    async def test_openai_compatible_falls_back_to_line_grammar_when_tools_rejected(self):
+        seen_bodies = []
+
+        def respond(request):
+            body = json.loads(request.content)
+            seen_bodies.append(body)
+            if "tools" in body or "tool_choice" in body or "stream_options" in body:
+                return httpx.Response(400, json={"error": "tools not supported"})
+            ev = {"choices": [{"delta": {"content": 'click 10 20\ndone "OK"\n'}}]}
+            return httpx.Response(200, text=f"data: {json.dumps(ev)}\n\ndata: [DONE]\n\n")
+
+        settings = DriveSettings(
+            planner_model="openai-compatible:local",
+            planner_base_url="https://local.example.test/v1",
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            tokens = [item async for item in stream_plan(client, settings, "prompt", b"jpeg")]
+        self.assertEqual("".join(tokens), 'click 10 20\ndone "OK"\n')
+        self.assertEqual(len(seen_bodies), 2)
+        self.assertIn("tools", seen_bodies[0])
+        self.assertNotIn("tools", seen_bodies[1])
+        self.assertNotIn("tool_choice", seen_bodies[1])
+        self.assertNotIn("stream_options", seen_bodies[1])
+
+        # Persistent 400 still fails cleanly.
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(400, text="bad"))
+        ) as client:
+            with self.assertRaises(httpx.HTTPStatusError):
+                _ = [item async for item in stream_plan(client, settings, "prompt", b"jpeg")]
+
+    @patch.dict(os.environ, {"OPENROUTER_API_KEY": "or-k", "ANTHROPIC_API_KEY": "an-k",
+                             "GEMINI_API_KEY": "gm-k"})
+    async def test_incomplete_or_filtered_tool_calls_are_never_dispatched(self):
+        tc_chunk = {"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "click", "arguments": '{"x": 10, "y": 20}'}},
+        ]}}]}
+        bad_chat_streams = (
+            f"data: {json.dumps(tc_chunk)}\n\n",
+            f"data: {json.dumps(tc_chunk)}\n\ndata: [DONE]\n\n",
+            (f"data: {json.dumps(tc_chunk)}\n\n"
+             'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\ndata: [DONE]\n\n'),
+            (f"data: {json.dumps(tc_chunk)}\n\n"
+             'data: {"choices":[{"delta":{},"finish_reason":"content_filter"}]}\n\ndata: [DONE]\n\n'),
+        )
+        or_settings = DriveSettings(planner_model="openrouter:openai/gpt-6-luna")
+        for sse in bad_chat_streams:
+            emitted = []
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _r, text=sse: httpx.Response(200, text=text))
+            ) as client:
+                with self.assertRaises(ValueError):
+                    async for item in stream_plan(client, or_settings, "prompt", b"jpeg"):
+                        emitted.append(item)
+            self.assertEqual(emitted, [])
+
+        # Anthropic open tool block at EOF and max_tokens stop_reason both fail closed.
+        an_truncated = (
+            'event: content_block_start\n'
+            'data: {"type":"content_block_start","index":0,"content_block":'
+            '{"type":"tool_use","id":"tu_1","name":"click","input":{}}}\n\n'
+            'event: content_block_delta\n'
+            'data: {"type":"content_block_delta","index":0,"delta":'
+            '{"type":"input_json_delta","partial_json":"{\\"x\\": 10"}}\n\n'
+        )
+        an_max = (
+            'event: message_delta\n'
+            'data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},'
+            '"usage":{"output_tokens":10}}\n\n'
+        )
+        an_settings = DriveSettings(planner_model="anthropic:claude-haiku-5-5")
+        for sse in (an_truncated, an_max):
+            emitted = []
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _r, text=sse: httpx.Response(200, text=text))
+            ) as client:
+                with self.assertRaises(ValueError):
+                    async for item in stream_plan(client, an_settings, "prompt", b"jpeg"):
+                        emitted.append(item)
+            self.assertEqual(emitted, [])
+
+        # Gemini MAX_TOKENS candidate fails closed.
+        gm_max = 'data: {"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[]}}]}\n\n'
+        gm_settings = DriveSettings(planner_model="gemini:gemini-helium")
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=gm_max))
+        ) as client:
+            with self.assertRaises(ValueError):
+                _ = [item async for item in stream_plan(client, gm_settings, "prompt", b"jpeg")]

@@ -1457,7 +1457,7 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         with patch("partyline.desktop_drive_loop.stream_plan", endless_notes):
             capped = await self.session.run(text="keep noting")
         self.assertFalse(capped.ok)
-        self.assertEqual(note_turns, 4)
+        self.assertEqual(note_turns, 3)
 
     async def test_say_only_continuation_nudge_acts_or_stops_cleanly(self):
         prompts = []
@@ -1492,6 +1492,23 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(nudge_turns), 2)
         self.assertEqual(res2.actions, [])
         self.assertEqual(res2.summary, "The button is greyed out.")
+
+        # say-only followed by a nudged note-only turn returns spoken summary without a 3rd turn.
+        note_after_say = []
+
+        async def say_then_note(client, settings, prompt, jpeg, **kwargs):
+            note_after_say.append(json.loads(prompt))
+            if len(note_after_say) == 1:
+                yield ToolCall("say", {"text": "Checking the panel."})
+            else:
+                yield ToolCall("note", {"text": "noted detail"})
+
+        with patch("partyline.desktop_drive_loop.stream_plan", say_then_note):
+            res3 = await self.session.run(text="check panel status")
+        self.assertTrue(res3.ok)
+        self.assertEqual(len(note_after_say), 2)
+        self.assertEqual(res3.actions, [])
+        self.assertEqual(res3.summary, "Checking the panel.")
 
     async def test_invalid_tool_call_fails_closed_and_record_usage_hook_fires(self):
         async def bad_tool(*args, **kwargs):
