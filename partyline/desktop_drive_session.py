@@ -37,6 +37,7 @@ class DriveSession:
         self.queued = None
         self.pending = {}
         self.latest = None
+        self.ack_seq = -1
         self.changed = asyncio.Event()
         self.clicks = deque(maxlen=16)
         self.audio = bytearray()
@@ -82,6 +83,7 @@ class DriveSession:
             # A stationary desktop may produce no new frame.
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.changed.wait(), 0.25)
+        self.changed.clear()
         return self.latest
 
     async def audio_chunk(self, meta, data):
@@ -191,6 +193,7 @@ class DriveSession:
             # after the ACK, before the command coroutine gets scheduled again.
             if message.ok:
                 self.changed.clear()
+                self.ack_seq = self.latest[0].seq if self.latest is not None else -1
             future.set_result(message.ok)
 
     async def command(self, verb, args):

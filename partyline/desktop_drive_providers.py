@@ -7,11 +7,34 @@ from urllib.parse import quote
 from .desktop_drive_commands import GRAMMAR
 from .desktop_drive_settings import key_for
 
+OPENAI_RESPONSE_ERRORS = {"error", "response.failed", "response.incomplete", "response.refusal.done"}
+
 
 def _request(settings, vendor, model, prompt, image):
     key = key_for(vendor)
     if not key and vendor != "openai-compatible":
         raise ValueError("missing provider key")
+    if vendor == "openai":
+        return (
+            "https://api.openai.com/v1/responses",
+            {"Authorization": f"Bearer {key}"},
+            {
+                "model": model,
+                "stream": True,
+                "store": False,
+                "max_output_tokens": 1024,
+                "input": [
+                    {"role": "system", "content": [{"type": "input_text", "text": GRAMMAR}]},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "input_text", "text": prompt},
+                            {"type": "input_image", "image_url": "data:image/jpeg;base64," + image},
+                        ],
+                    },
+                ],
+            },
+        )
     if vendor == "anthropic":
         content = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                   "data": image}}, {"type": "text", "text": prompt}]
@@ -25,7 +48,7 @@ def _request(settings, vendor, model, prompt, image):
                 + quote(model, safe="") + ":streamGenerateContent?alt=sse",
                 {"x-goog-api-key": key}, {"systemInstruction": {"parts": [{"text": GRAMMAR}]},
                                            "contents": [{"role": "user", "parts": parts}]})
-    base = {"openai": "https://api.openai.com/v1", "openrouter": "https://openrouter.ai/api/v1",
+    base = {"openrouter": "https://openrouter.ai/api/v1",
             "openai-compatible": settings.planner_base_url}[vendor]
     content = [{"type": "text", "text": prompt},
                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}}]
@@ -34,18 +57,31 @@ def _request(settings, vendor, model, prompt, image):
                                                          {"role": "user", "content": content}]})
 
 
-def _delta(vendor, event):
+def _delta(vendor, event, event_name=None):
     if "error" in event:
         raise ValueError("planner stream failed")
+    if vendor == "openai":
+        kind = event.get("type") or event_name
+        if kind in OPENAI_RESPONSE_ERRORS:
+            raise ValueError("planner stream failed")
+        if kind == "response.completed":
+            return None, True
+        if kind == "response.output_text.delta":
+            delta = event.get("delta")
+            return (delta if isinstance(delta, str) and delta else None), False
+        return None, False
     if vendor == "anthropic":
-        return event.get("delta", {}).get("text")
+        return event.get("delta", {}).get("text"), False
     if vendor == "gemini":
         candidates = event.get("candidates")
         if candidates:
-            return "".join(p.get("text", "") for p in candidates[0].get("content", {}).get("parts", [])
+            text = "".join(p.get("text", "") for p in candidates[0].get("content", {}).get("parts", [])
                            if not p.get("thought"))
-    elif event.get("choices"):
-        return event["choices"][0]["delta"].get("content")
+            return text or None, False
+        return None, False
+    if event.get("choices"):
+        return event["choices"][0]["delta"].get("content"), False
+    return None, False
 
 
 async def stream_plan(client, settings, prompt, jpeg):
@@ -56,12 +92,27 @@ async def stream_plan(client, settings, prompt, jpeg):
         return
     image = base64.b64encode(jpeg).decode("ascii")
     url, headers, body = _request(settings, vendor, model, prompt, image)
+    event_name = None
+    completed = False
     async with client.stream("POST", url, headers=headers, json=body) as response:
         response.raise_for_status()
         async for line in response.aiter_lines():
-            if line.startswith("data:"):
+            if not line:
+                event_name = None
+            elif line.startswith("event:"):
+                event_name = line[6:].strip()
+            elif line.startswith("data:"):
                 data = line[5:].strip()
                 if data == "[DONE]":
+                    completed = True
                     return
-                if data and (delta := _delta(vendor, json.loads(data))):
+                if not data:
+                    continue
+                delta, done = _delta(vendor, json.loads(data), event_name)
+                if delta:
                     yield delta
+                if done:
+                    completed = True
+                    return
+    if vendor == "openai" and not completed:
+        raise ValueError("planner stream truncated")

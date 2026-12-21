@@ -8,9 +8,10 @@ import {
   DesktopUtteranceResultSchema,
 } from "./desktop-drive-contracts";
 import {
+  buildDecisionGroups,
   buildPlannerGroups,
+  formatDecisionLabel,
   formatStatusLabel,
-  formatSttLabel,
   sortPendingApprovals,
   validateDriveSettings,
 } from "./desktop-drive-helpers";
@@ -54,12 +55,14 @@ describe("desktop-drive contracts", () => {
         },
       ],
       settings: {
-        planner_model: "openai:gpt-5.4-mini",
+        planner_model: "openai:gpt-6-luna",
         planner_base_url: null,
-        stt_model: "local:small",
+        decision_model: "openai:gpt-6-luna",
+        decision_base_url: null,
       },
     });
     expect(status.active?.status).toBe("driving");
+    expect(status.settings.decision_model).toBe("openai:gpt-6-luna");
     expect(status.pending[0]?.req_id).toBe("req-1");
 
     const wsStatus = WireEventSchema.parse({
@@ -81,19 +84,34 @@ describe("desktop-drive contracts", () => {
 
   it("validates settings listing and utterance result payloads", () => {
     const listing = DesktopDriveSettingsListingSchema.parse({
-      planner_model: "anthropic:claude-haiku-4-5",
+      planner_model: "anthropic:claude-haiku-5-5",
       planner_base_url: null,
-      stt_model: "local:large-v3-turbo",
-      providers: ["anthropic", "openai"],
-      available_planners: ["openai:gpt-5.4-mini", "anthropic:claude-haiku-4-5", "openai-compatible:local"],
-      local_available: true,
-      gpu_available: true,
-      stt_options: [
-        { model: "local:large-v3-turbo", available: true },
-        { model: "openai:gpt-4o-mini-transcribe", available: true },
+      decision_model: "gemini:gemini-decision-2",
+      decision_base_url: null,
+      providers: ["anthropic", "openai", "gemini"],
+      available_planners: [
+        "openai:gpt-6-luna",
+        "anthropic:claude-haiku-5-5",
+        "gemini:gemini-helium",
+        "openai-compatible:local",
       ],
+      decision_options: [
+        { model: "openai:gpt-6-luna", available: true },
+        { model: "gemini:gemini-decision-2", available: true },
+        { model: "gemini:gemini-decision-1", available: true },
+        { model: "openai-compatible:local", available: true },
+        { model: "local", available: true },
+      ],
+      voice_preset: {
+        name: "openai",
+        kind: "openai-compatible",
+        model: "gpt-transcribe",
+        available: true,
+        reason: null,
+      },
     });
-    expect(listing.gpu_available).toBe(true);
+    expect(listing.voice_preset.model).toBe("gpt-transcribe");
+    expect(listing.decision_options).toHaveLength(5);
 
     const result = DesktopUtteranceResultSchema.parse({
       ok: true,
@@ -119,9 +137,10 @@ describe("desktopDriveApi serialization", () => {
           active: null,
           pending: [],
           settings: {
-            planner_model: "openai:gpt-5.4-mini",
+            planner_model: "openai:gpt-6-luna",
             planner_base_url: null,
-            stt_model: "local:small",
+            decision_model: "openai:gpt-6-luna",
+            decision_base_url: null,
           },
         }),
       )
@@ -205,16 +224,26 @@ describe("desktopDriveApi serialization", () => {
     expect((body as Blob).type).toBe("audio/wav");
   });
 
-  it("serializes only the three DriveSettings fields on PUT /api/settings/desktop-drive", async () => {
+  it("serializes only the four DriveSettings fields on PUT /api/settings/desktop-drive", async () => {
     const listing = {
       planner_model: "openai-compatible:vision",
       planner_base_url: "https://planner.example.com/v1",
-      stt_model: "local:large-v3-turbo",
-      providers: ["openai"],
-      available_planners: ["openai:gpt-5.4-mini", "openai-compatible:local"],
-      local_available: true,
-      gpu_available: false,
-      stt_options: [{ model: "local:large-v3-turbo", available: true }],
+      decision_model: "openai-compatible:fast-judge",
+      decision_base_url: "https://decisions.example.com/v1",
+      providers: ["openai", "gemini"],
+      available_planners: ["openai:gpt-6-luna", "openai-compatible:local"],
+      decision_options: [
+        { model: "openai:gpt-6-luna", available: true },
+        { model: "openai-compatible:local", available: true },
+        { model: "local", available: true },
+      ],
+      voice_preset: {
+        name: "openai",
+        kind: "openai-compatible",
+        model: "gpt-transcribe",
+        available: true,
+        reason: null,
+      },
     };
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(listing));
     vi.stubGlobal("fetch", fetchMock);
@@ -228,60 +257,111 @@ describe("desktopDriveApi serialization", () => {
     expect(JSON.parse(rawBody as string)).toEqual({
       planner_model: "openai-compatible:vision",
       planner_base_url: "https://planner.example.com/v1",
-      stt_model: "local:large-v3-turbo",
+      decision_model: "openai-compatible:fast-judge",
+      decision_base_url: "https://decisions.example.com/v1",
     });
   });
 });
 
 describe("desktop-drive helpers", () => {
-  it("groups configured providers ahead of custom and unconfigured providers", () => {
-    const groups = buildPlannerGroups({
-      planner_model: "gemini:gemini-2.5-flash",
+  it("groups configured providers ahead of custom and unconfigured providers with latest presets", () => {
+    const listing = {
+      planner_model: "gemini:gemini-helium",
       planner_base_url: null,
-      stt_model: "local:small",
+      decision_model: "gemini:gemini-decision-2",
+      decision_base_url: null,
       providers: ["gemini"],
-      available_planners: ["gemini:gemini-2.5-flash", "openai-compatible:local"],
-      local_available: true,
-      gpu_available: false,
-      stt_options: [],
-    });
+      available_planners: ["gemini:gemini-helium", "openai-compatible:local"],
+      decision_options: [
+        { model: "openai:gpt-6-luna", available: false },
+        { model: "gemini:gemini-decision-2", available: true },
+        { model: "gemini:gemini-decision-1", available: true },
+        { model: "openai-compatible:local", available: true },
+        { model: "local", available: true },
+      ],
+      voice_preset: {
+        name: "faster-whisper",
+        kind: "faster-whisper",
+        model: "small",
+        available: true,
+        reason: null,
+      },
+    };
+    const groups = buildPlannerGroups(listing);
     expect(groups[0]?.provider).toBe("gemini");
     expect(groups[0]?.configured).toBe(true);
+    expect(groups[0]?.models).toEqual([
+      "gemini:gemini-helium",
+      "gemini:gemini-4-hydrogen",
+      "gemini:gemini-4-neon",
+    ]);
     expect(groups[1]?.provider).toBe("openai-compatible");
     expect(groups[2]?.configured).toBe(false);
+    expect(groups.find((g) => g.provider === "openai")?.models).toContain("openai:gpt-6.3-astra");
+    expect(groups.find((g) => g.provider === "anthropic")?.models).toContain("anthropic:claude-opus-5-5");
+    expect(groups.find((g) => g.provider === "openrouter")?.models).toContain(
+      "openrouter:google/gemini-helium",
+    );
+
+    const decisionGroups = buildDecisionGroups(listing);
+    expect(decisionGroups.map((g) => g.label)).toEqual([
+      "OpenAI Decisions",
+      "Gemini Decisions",
+      "Anthropic",
+      "OpenRouter",
+      "OpenAI-compatible",
+      "Local (offline heuristics)",
+    ]);
+    expect(decisionGroups[0]?.configured).toBe(false);
+    expect(decisionGroups[1]?.configured).toBe(true);
   });
 
-  it("validates planner model format and compatible base URL constraints", () => {
+  it("validates planner and decision model formats and compatible base URL constraints", () => {
     expect(
       validateDriveSettings({
         planner_model: "openai-compatible:local",
         planner_base_url: null,
-        stt_model: "local:small",
+        decision_model: "local",
+        decision_base_url: null,
       }).planner_base_url,
     ).toBeTruthy();
 
     expect(
       validateDriveSettings({
-        planner_model: "openai-compatible:local",
-        planner_base_url: "https://user:pass@planner.example.com/v1",
-        stt_model: "local:small",
-      }).planner_base_url,
+        planner_model: "openai:gpt-6-luna",
+        planner_base_url: null,
+        decision_model: "openai-compatible:local",
+        decision_base_url: null,
+      }).decision_base_url,
+    ).toBeTruthy();
+
+    expect(
+      validateDriveSettings({
+        planner_model: "openai:gpt-6-luna",
+        planner_base_url: null,
+        decision_model: "openai-compatible:local",
+        decision_base_url: "https://user:pass@decisions.example.com/v1",
+      }).decision_base_url,
     ).toBeTruthy();
 
     expect(
       validateDriveSettings({
         planner_model: "openai-compatible:local",
         planner_base_url: "https://planner.example.com/v1",
-        stt_model: "local:large-v3-turbo",
+        decision_model: "anthropic:claude-haiku-5-5",
+        decision_base_url: null,
       }),
     ).toEqual({});
   });
 
-  it("formats status/STT labels and sorts current-line approvals first", () => {
+  it("formats status/decision labels and sorts current-line approvals first", () => {
     expect(formatStatusLabel("idle")).toBe("Ready");
     expect(formatStatusLabel("driving")).toBe("Driving");
-    expect(formatSttLabel({ model: "local:large-v3-turbo", available: true }, true)).toContain("GPU");
-    expect(formatSttLabel({ model: "openai:whisper-1", available: false }, false)).toContain(
+    expect(formatDecisionLabel({ model: "local", available: true })).toContain("offline heuristics");
+    expect(formatDecisionLabel({ model: "openai-compatible:local", available: true })).toContain(
+      "custom URL",
+    );
+    expect(formatDecisionLabel({ model: "openai:gpt-6-luna", available: false })).toContain(
       "OpenAI key not configured",
     );
 

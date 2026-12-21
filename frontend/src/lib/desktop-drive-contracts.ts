@@ -43,22 +43,31 @@ export type DesktopApproval = z.infer<typeof DesktopApprovalSchema>;
 export const DesktopDriveSettingsSchema = z.object({
   planner_model: z.string(),
   planner_base_url: z.string().nullable().default(null),
-  stt_model: z.string(),
+  decision_model: z.string().default("local"),
+  decision_base_url: z.string().nullable().default(null),
 });
 export type DesktopDriveSettings = z.infer<typeof DesktopDriveSettingsSchema>;
 
-export const DesktopSttOptionSchema = z.object({
+export const DesktopDecisionOptionSchema = z.object({
   model: z.string(),
   available: z.boolean(),
 });
-export type DesktopSttOption = z.infer<typeof DesktopSttOptionSchema>;
+export type DesktopDecisionOption = z.infer<typeof DesktopDecisionOptionSchema>;
+
+export const DesktopVoicePresetSchema = z.object({
+  name: z.string(),
+  kind: z.string(),
+  model: z.string().nullable().default(null),
+  available: z.boolean(),
+  reason: z.string().nullable().default(null),
+});
+export type DesktopVoicePreset = z.infer<typeof DesktopVoicePresetSchema>;
 
 export const DesktopDriveSettingsListingSchema = DesktopDriveSettingsSchema.extend({
   providers: z.array(z.string()),
   available_planners: z.array(z.string()),
-  local_available: z.boolean(),
-  gpu_available: z.boolean(),
-  stt_options: z.array(DesktopSttOptionSchema),
+  decision_options: z.array(DesktopDecisionOptionSchema).default([]),
+  voice_preset: DesktopVoicePresetSchema,
 });
 export type DesktopDriveSettingsListing = z.infer<typeof DesktopDriveSettingsListingSchema>;
 

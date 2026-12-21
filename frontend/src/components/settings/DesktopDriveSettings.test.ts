@@ -4,20 +4,39 @@ import DesktopDriveSettings from "./DesktopDriveSettings.svelte";
 import { desktopDriveApi } from "../../lib/desktop-drive-api";
 import type { DesktopDriveSettingsListing } from "../../lib/desktop-drive-contracts";
 import { desktopDrive } from "../../state/desktop-drive.svelte.js";
+import { pairedDevices } from "../../state/paired-devices.svelte.js";
+import { settingsNav } from "../../state/settings-nav.svelte.js";
+import { voicePresets } from "../../state/voice-presets.svelte.js";
 
 const baseListing: DesktopDriveSettingsListing = {
-  planner_model: "openai:gpt-5.4-mini",
+  planner_model: "openai:gpt-6-luna",
   planner_base_url: null,
-  stt_model: "local:small",
+  decision_model: "openai:gpt-6-luna",
+  decision_base_url: null,
   providers: ["openai", "gemini"],
-  available_planners: ["openai:gpt-5.4-mini", "gemini:gemini-2.5-flash", "openai-compatible:local"],
-  local_available: true,
-  gpu_available: true,
-  stt_options: [
-    { model: "local:large-v3-turbo", available: true },
-    { model: "local:small", available: true },
-    { model: "openai:gpt-4o-mini-transcribe", available: true },
+  available_planners: [
+    "openai:gpt-6-luna",
+    "openai:gpt-6.1-terra",
+    "gemini:gemini-helium",
+    "openai-compatible:local",
   ],
+  decision_options: [
+    { model: "openai:gpt-6-luna", available: true },
+    { model: "gemini:gemini-decision-2", available: true },
+    { model: "gemini:gemini-decision-1", available: true },
+    { model: "anthropic:claude-haiku-5-5", available: false },
+    { model: "openrouter:anthropic/claude-haiku-5.5", available: false },
+    { model: "openrouter:openai/gpt-6-luna", available: false },
+    { model: "openai-compatible:local", available: true },
+    { model: "local", available: true },
+  ],
+  voice_preset: {
+    name: "openai",
+    kind: "openai-compatible",
+    model: "gpt-transcribe",
+    available: true,
+    reason: null,
+  },
 };
 
 async function settle(): Promise<void> {
@@ -26,57 +45,79 @@ async function settle(): Promise<void> {
 
 afterEach(() => {
   desktopDrive.reset();
+  pairedDevices.devices = [];
+  settingsNav.close();
+  voicePresets.reset();
   vi.restoreAllMocks();
   document.body.replaceChildren();
 });
 
 describe("DesktopDriveSettings", () => {
-  it("loads providers, planner presets, and STT options without exposing secrets", async () => {
+  it("loads planner, decision, read-only voice preset, and paired computers without duplicate STT", async () => {
+    pairedDevices.devices = [{ id: "d1", name: "Desk", os: "linux", online: true }];
     vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue(baseListing);
     const component = mount(DesktopDriveSettings, { target: document.body });
     try {
       await settle();
+      expect(document.querySelector("#setting-desktop-drive-planner")?.textContent).toContain(
+        "Planner model",
+      );
+      expect(document.querySelector("#setting-desktop-drive-decision")?.textContent).toContain(
+        "Decision model",
+      );
+      expect(document.querySelector("#desktopDriveStt")).toBeNull();
+      expect(document.querySelector("[data-voice-preset-status]")?.textContent).toContain("gpt-transcribe");
       expect(document.querySelector('[data-provider-status="openai"]')?.textContent).toContain("API key set");
       expect(document.querySelector('[data-provider-status="anthropic"]')?.textContent).toContain("no key");
       expect(document.querySelector<HTMLSelectElement>("#desktopDrivePlanner")?.value).toBe(
-        "openai:gpt-5.4-mini",
+        "openai:gpt-6-luna",
       );
-      expect(document.querySelector<HTMLSelectElement>("#desktopDriveStt")?.value).toBe("local:small");
-      expect(document.body.textContent).toContain("GPU detected");
+      expect(document.querySelector<HTMLSelectElement>("#desktopDriveDecision")?.value).toBe(
+        "openai:gpt-6-luna",
+      );
+      expect(document.querySelector("#setting-screen-devices")?.textContent).toContain("Desk (online)");
+
+      const voiceButton = [...document.querySelectorAll("button")].find((btn) =>
+        btn.textContent.includes("Settings → Voice"),
+      );
+      expect(voiceButton).toBeTruthy();
+      voiceButton?.click();
+      expect(settingsNav.section).toBe("voice");
     } finally {
       await unmount(component);
     }
   });
 
-  it("edits planner and STT models and saves them with feedback", async () => {
+  it("edits planner and decision models and saves them with feedback", async () => {
     vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue(baseListing);
     const save = vi.spyOn(desktopDriveApi, "saveSettings").mockResolvedValue({
       ...baseListing,
-      planner_model: "gemini:gemini-2.5-flash",
-      stt_model: "local:large-v3-turbo",
+      planner_model: "gemini:gemini-helium",
+      decision_model: "gemini:gemini-decision-2",
     });
 
     const component = mount(DesktopDriveSettings, { target: document.body });
     try {
       await settle();
       const planner = document.querySelector<HTMLSelectElement>("#desktopDrivePlanner");
-      const stt = document.querySelector<HTMLSelectElement>("#desktopDriveStt");
+      const decision = document.querySelector<HTMLSelectElement>("#desktopDriveDecision");
       const form = document.querySelector<HTMLFormElement>("#desktopDriveSettingsForm");
-      if (!planner || !stt || !form) throw new Error("missing form controls");
+      if (!planner || !decision || !form) throw new Error("missing form controls");
 
-      planner.value = "gemini:gemini-2.5-flash";
+      planner.value = "gemini:gemini-helium";
       planner.dispatchEvent(new Event("change", { bubbles: true }));
-      stt.value = "local:large-v3-turbo";
-      stt.dispatchEvent(new Event("change", { bubbles: true }));
+      decision.value = "gemini:gemini-decision-2";
+      decision.dispatchEvent(new Event("change", { bubbles: true }));
       flushSync();
 
       form.requestSubmit();
       await settle();
 
       expect(save).toHaveBeenCalledWith({
-        planner_model: "gemini:gemini-2.5-flash",
+        planner_model: "gemini:gemini-helium",
         planner_base_url: null,
-        stt_model: "local:large-v3-turbo",
+        decision_model: "gemini:gemini-decision-2",
+        decision_base_url: null,
       });
       expect(document.querySelector("[data-save-phase]")?.textContent).toContain("saved ✓");
     } finally {
@@ -84,43 +125,52 @@ describe("DesktopDriveSettings", () => {
     }
   });
 
-  it("supports custom vendor:model and requires a valid base URL for openai-compatible planners", async () => {
+  it("supports custom vendor:model and compatible base URLs for both planner and decision", async () => {
     vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue(baseListing);
     const save = vi.spyOn(desktopDriveApi, "saveSettings").mockResolvedValue({
       ...baseListing,
       planner_model: "openai-compatible:vision-1",
       planner_base_url: "https://planner.example.com/v1",
+      decision_model: "openai-compatible:fast-judge",
+      decision_base_url: "https://decisions.example.com/v1",
     });
 
     const component = mount(DesktopDriveSettings, { target: document.body });
     try {
       await settle();
       const planner = document.querySelector<HTMLSelectElement>("#desktopDrivePlanner");
+      const decision = document.querySelector<HTMLSelectElement>("#desktopDriveDecision");
       const form = document.querySelector<HTMLFormElement>("#desktopDriveSettingsForm");
-      if (!planner || !form) throw new Error("missing form controls");
+      if (!planner || !decision || !form) throw new Error("missing form controls");
 
       planner.value = "__custom__";
       planner.dispatchEvent(new Event("change", { bubbles: true }));
+      decision.value = "__custom__";
+      decision.dispatchEvent(new Event("change", { bubbles: true }));
       flushSync();
 
-      const custom = document.querySelector<HTMLInputElement>("#desktopDriveCustomPlanner");
-      if (!custom) throw new Error("missing custom planner input");
-      custom.value = "openai-compatible:vision-1";
-      custom.dispatchEvent(new Event("input", { bubbles: true }));
+      const customPlanner = document.querySelector<HTMLInputElement>("#desktopDriveCustomPlanner");
+      const customDecision = document.querySelector<HTMLInputElement>("#desktopDriveCustomDecision");
+      if (!customPlanner || !customDecision) throw new Error("missing custom inputs");
+      customPlanner.value = "openai-compatible:vision-1";
+      customPlanner.dispatchEvent(new Event("input", { bubbles: true }));
+      customDecision.value = "openai-compatible:fast-judge";
+      customDecision.dispatchEvent(new Event("input", { bubbles: true }));
       flushSync();
 
-      const urlInput = document.querySelector<HTMLInputElement>("#desktopDriveBaseUrl");
-      expect(urlInput).not.toBeNull();
-
-      // Submitting without a base URL shows an inline validation error and does not call the API.
       form.requestSubmit();
       await settle();
       expect(save).not.toHaveBeenCalled();
       expect(document.querySelector("#desktopDriveBaseUrl-error")?.textContent).toContain("base URL");
+      expect(document.querySelector("#desktopDriveDecisionBaseUrl-error")?.textContent).toContain("base URL");
 
-      if (!urlInput) throw new Error("missing base URL input");
-      urlInput.value = "https://planner.example.com/v1";
-      urlInput.dispatchEvent(new Event("input", { bubbles: true }));
+      const plannerUrl = document.querySelector<HTMLInputElement>("#desktopDriveBaseUrl");
+      const decisionUrl = document.querySelector<HTMLInputElement>("#desktopDriveDecisionBaseUrl");
+      if (!plannerUrl || !decisionUrl) throw new Error("missing base URL inputs");
+      plannerUrl.value = "https://planner.example.com/v1";
+      plannerUrl.dispatchEvent(new Event("input", { bubbles: true }));
+      decisionUrl.value = "https://decisions.example.com/v1";
+      decisionUrl.dispatchEvent(new Event("input", { bubbles: true }));
       flushSync();
 
       form.requestSubmit();
@@ -129,7 +179,8 @@ describe("DesktopDriveSettings", () => {
       expect(save).toHaveBeenCalledWith({
         planner_model: "openai-compatible:vision-1",
         planner_base_url: "https://planner.example.com/v1",
-        stt_model: "local:small",
+        decision_model: "openai-compatible:fast-judge",
+        decision_base_url: "https://decisions.example.com/v1",
       });
     } finally {
       await unmount(component);
@@ -143,11 +194,11 @@ describe("DesktopDriveSettings", () => {
     const component = mount(DesktopDriveSettings, { target: document.body });
     try {
       await settle();
-      const stt = document.querySelector<HTMLSelectElement>("#desktopDriveStt");
+      const decision = document.querySelector<HTMLSelectElement>("#desktopDriveDecision");
       const form = document.querySelector<HTMLFormElement>("#desktopDriveSettingsForm");
-      if (!stt || !form) throw new Error("missing controls");
-      stt.value = "openai:gpt-4o-mini-transcribe";
-      stt.dispatchEvent(new Event("change", { bubbles: true }));
+      if (!decision || !form) throw new Error("missing controls");
+      decision.value = "local";
+      decision.dispatchEvent(new Event("change", { bubbles: true }));
       flushSync();
 
       form.requestSubmit();
@@ -155,6 +206,133 @@ describe("DesktopDriveSettings", () => {
 
       expect(document.querySelector("[data-save-phase]")?.getAttribute("data-save-phase")).toBe("error");
       expect(document.querySelector("[data-save-phase]")?.textContent).toContain("unsupported planner");
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("refreshes the voice summary when returning from Settings → Voice without resetting unsaved drafts", async () => {
+    const updatedListing: DesktopDriveSettingsListing = {
+      ...baseListing,
+      voice_preset: {
+        name: "local-whisper",
+        kind: "faster-whisper",
+        model: "large-v3-turbo",
+        available: true,
+        reason: null,
+      },
+    };
+    const getSettings = vi
+      .spyOn(desktopDriveApi, "getSettings")
+      .mockResolvedValueOnce(baseListing)
+      .mockResolvedValueOnce(updatedListing);
+
+    settingsNav.show("desktop-drive");
+    const component = mount(DesktopDriveSettings, { target: document.body });
+    try {
+      await settle();
+      expect(document.querySelector("[data-voice-preset-status]")?.textContent).toContain("gpt-transcribe");
+
+      // Make an unsaved planner edit before switching to Voice.
+      const planner = document.querySelector<HTMLSelectElement>("#desktopDrivePlanner");
+      if (!planner) throw new Error("missing planner select");
+      planner.value = "gemini:gemini-helium";
+      planner.dispatchEvent(new Event("change", { bubbles: true }));
+      flushSync();
+
+      settingsNav.show("voice");
+      await settle();
+      settingsNav.show("desktop-drive");
+      await settle();
+
+      expect(getSettings).toHaveBeenCalledTimes(2);
+      expect(document.querySelector("[data-voice-preset-status]")?.textContent).toContain("local-whisper");
+      expect(document.querySelector("[data-voice-preset-status]")?.textContent).toContain("large-v3-turbo");
+      expect(document.querySelector<HTMLSelectElement>("#desktopDrivePlanner")?.value).toBe(
+        "gemini:gemini-helium",
+      );
+
+      // Live voice preset pushes also update the summary immediately.
+      voicePresets.receive({
+        default: "live-asr",
+        presets: [
+          {
+            name: "live-asr",
+            kind: "openai-compatible",
+            source: "database",
+            editable: true,
+            overrides_config: false,
+            is_default: true,
+            can_be_default: true,
+            available: true,
+            model: "gpt-transcribe",
+            fields: {},
+          },
+        ],
+      });
+      await settle();
+      expect(document.querySelector("[data-voice-preset-status]")?.textContent).toContain("live-asr");
+      expect(document.querySelector<HTMLSelectElement>("#desktopDrivePlanner")?.value).toBe(
+        "gemini:gemini-helium",
+      );
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("keeps a newer live Voice socket update when an older in-flight GET resolves later", async () => {
+    let resolveRefresh!: (value: DesktopDriveSettingsListing) => void;
+    const staleRefresh = new Promise<DesktopDriveSettingsListing>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    vi.spyOn(desktopDriveApi, "getSettings")
+      .mockResolvedValueOnce(baseListing)
+      .mockReturnValueOnce(staleRefresh);
+
+    settingsNav.show("desktop-drive");
+    const component = mount(DesktopDriveSettings, { target: document.body });
+    try {
+      await settle();
+      settingsNav.show("voice");
+      await settle();
+      settingsNav.show("desktop-drive");
+      await settle();
+
+      // While the refresh GET is still in flight, a newer Voice update arrives over the socket.
+      voicePresets.receive({
+        default: "Review-New",
+        presets: [
+          {
+            name: "Review-New",
+            kind: "openai-compatible",
+            source: "database",
+            editable: true,
+            overrides_config: false,
+            is_default: true,
+            can_be_default: true,
+            available: true,
+            model: "gpt-transcribe",
+            fields: {},
+          },
+        ],
+      });
+      await settle();
+      expect(document.querySelector("[data-voice-preset-status]")?.textContent).toContain("Review-New");
+
+      // Releasing the older GET must NOT revert the Voice summary to the stale preset.
+      resolveRefresh({
+        ...baseListing,
+        voice_preset: {
+          name: "Review-Voice",
+          kind: "faster-whisper",
+          model: "small",
+          available: true,
+          reason: null,
+        },
+      });
+      await settle();
+      expect(document.querySelector("[data-voice-preset-status]")?.textContent).toContain("Review-New");
+      expect(document.querySelector("[data-voice-preset-status]")?.textContent).not.toContain("Review-Voice");
     } finally {
       await unmount(component);
     }

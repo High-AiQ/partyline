@@ -104,7 +104,8 @@ export const desktopDriveApi = {
       body: {
         planner_model: settings.planner_model,
         planner_base_url: settings.planner_base_url,
-        stt_model: settings.stt_model,
+        decision_model: settings.decision_model,
+        decision_base_url: settings.decision_base_url,
       },
       fallback: "could not save desktop control settings",
     }),

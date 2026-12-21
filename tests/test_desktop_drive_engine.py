@@ -1,14 +1,18 @@
 import asyncio
 import io
 import json
+import os
 import unittest
 import wave
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import httpx
 from fastapi import HTTPException
+from PIL import Image
 
 from partyline.desktop_drive_commands import parse_command
+from partyline.desktop_drive_decisions import DecisionAnswer, DecisionError
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_instant import instant
 from partyline.desktop_drive_protocol import Ack, Frame, UserInput, decode_binary
@@ -73,6 +77,9 @@ class ProtocolTests(unittest.TestCase):
 
 class EngineTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        env_patch = patch.dict(os.environ, {}, clear=True)
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
         self.hub = Mock()
         self.hub.runtime.db.get_setting.return_value = None
         self.sent = []
@@ -276,16 +283,99 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             self.session.submit(text="click")
 
     async def test_truncated_action_is_never_dispatched(self):
-        async def plan(*args):
+        async def broken_stream(*args):
             yield "cli"
-            yield "ck 10 1"
+            raise httpx.RemoteProtocolError("truncated")
 
-        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+        with patch("partyline.desktop_drive_loop.stream_plan", broken_stream), \
                 patch.object(self.session, "frame_for_turn", return_value=self.session.latest) as capture:
             result = await self.session.run(text="select the option")
         self.assertEqual(result.status, "error")
         self.assertFalse(any(msg["type"] == "drive_cmd" for msg in self.sent))
         capture.assert_awaited_once()
+
+        async def malformed_stream(*args):
+            yield "cli"
+            yield "ck 10"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", malformed_stream), \
+                patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
+            result = await self.session.run(text="select the option")
+        self.assertEqual(result.status, "error")
+        self.assertFalse(any(msg["type"] == "drive_cmd" for msg in self.sent))
+
+    async def test_final_done_without_trailing_newline_and_markdown_fences(self):
+        async def plan(*args):
+            yield '```text\nclick 10 20\ndone "Opened it"\n```'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan):
+            result = await self.session.run(text="open item")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.summary, "Opened it")
+        self.assertEqual([a["verb"] for a in result.actions], ["click"])
+
+        async def bare_done(*args):
+            yield 'done "Finished without newline"'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", bare_done):
+            result = await self.session.run(text="finish it")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.summary, "Finished without newline")
+
+    async def test_done_line_still_fails_if_openai_stream_is_incomplete_or_truncated(self):
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "local",
+        })
+        incomplete_sse = (
+            'event: response.output_text.delta\n'
+            'data: {"type":"response.output_text.delta","delta":"done \\"Done\\"\\n"}\n\n'
+            'event: response.incomplete\n'
+            'data: {"type":"response.incomplete"}\n\n'
+        )
+        truncated_sse = (
+            'event: response.output_text.delta\n'
+            'data: {"type":"response.output_text.delta","delta":"done \\"Done\\"\\n"}\n\n'
+        )
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            for sse in (incomplete_sse, truncated_sse):
+                client = httpx.AsyncClient(
+                    transport=httpx.MockTransport(lambda _r, text=sse: httpx.Response(200, text=text))
+                )
+                with patch("partyline.desktop_drive_loop.httpx.AsyncClient", return_value=client):
+                    result = await self.session.run(text="finish cleanly")
+                self.assertFalse(result.ok)
+                self.assertEqual(result.status, "error")
+
+            complete_sse = (
+                'event: response.output_text.delta\n'
+                'data: {"type":"response.output_text.delta","delta":"done \\"Opened it\\""}\n\n'
+                'event: response.completed\n'
+                'data: {"type":"response.completed"}\n\n'
+            )
+            client = httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=complete_sse))
+            )
+            with patch("partyline.desktop_drive_loop.httpx.AsyncClient", return_value=client):
+                result = await self.session.run(text="finish cleanly")
+            self.assertTrue(result.ok)
+            self.assertEqual(result.summary, "Opened it")
+
+    async def test_frame_for_turn_clears_changed_and_waits_for_fresh_frame(self):
+        self.assertTrue(self.session.changed.is_set())
+        first = await self.session.frame_for_turn(0)
+        self.assertEqual(first[0].seq, 1)
+        self.assertFalse(self.session.changed.is_set())
+
+        async def deliver_later():
+            await asyncio.sleep(0.02)
+            self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"post-action")
+
+        delivery = asyncio.create_task(deliver_later())
+        second = await self.session.frame_for_turn(1)
+        await delivery
+        self.assertEqual((second[0].seq, second[1]), (2, b"post-action"))
+        self.assertFalse(self.session.changed.is_set())
 
     async def test_action_ack_is_the_frame_freshness_boundary(self):
         self.ack = None
@@ -313,3 +403,178 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             result = await self.session.run(text="keep moving")
         self.assertFalse(result.ok)
         self.assertEqual(len(result.actions), 6 * 12)
+
+    async def test_decision_step_done_skips_second_planner_turn(self):
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "openai:gpt-6-luna",
+            "stt_model": "local:small",
+        })
+        plan_calls = 0
+
+        async def plan(client, settings, prompt, jpeg):
+            nonlocal plan_calls
+            plan_calls += 1
+            yield "click 10 20\n"
+            self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"after-click")
+
+        async def fake_ask(client, model, prompt, jpeg, questions, *, base_url=None,
+                           prev_jpeg=None, timeout=10.0):
+            self.assertEqual(model, "openai:gpt-6-luna")
+            self.assertEqual(jpeg, b"after-click")
+            return {"step_done": DecisionAnswer(True, 0.95)}
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_decisions.ask_decisions", fake_ask):
+            result = await self.session.run(text="submit the form")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.status, "done")
+        self.assertEqual(plan_calls, 1)
+        self.assertEqual([a["verb"] for a in result.actions], ["click"])
+
+    async def test_pre_ack_frame_never_triggers_decision_completion(self):
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "openai:gpt-6-luna",
+        })
+        self.ack = None
+        plan_calls = 0
+
+        async def plan(client, settings, prompt, jpeg):
+            nonlocal plan_calls
+            plan_calls += 1
+            if plan_calls == 1:
+                yield "click 10 20\n"
+            else:
+                yield 'done "Planned turn 2"\n'
+
+        ask = Mock(side_effect=AssertionError("pre-ACK frame must not trigger decision"))
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_decisions.ask_decisions", ask):
+            run = asyncio.create_task(self.session.run(text="click button"))
+            await asyncio.wait_for(self.command.wait(), 1)
+            # Frame seq=2 arrives BEFORE the command ACK, with no later post-ACK frame.
+            self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"pre-ack")
+            self.session.ack(Ack(**self.sent[-1], ok=True))
+            result = await asyncio.wait_for(run, 2)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.summary, "Planned turn 2")
+        self.assertEqual(plan_calls, 2)
+        ask.assert_not_called()
+
+    async def test_decision_replan_drops_stale_queued_actions(self):
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "gemini:gemini-decision-2",
+            "stt_model": "local:small",
+        })
+        seen_frames = []
+
+        async def plan(client, settings, prompt, jpeg):
+            seen_frames.append(jpeg)
+            if len(seen_frames) == 1:
+                yield "click 10 10\n"
+                self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"diverged")
+                yield "click 20 20\nclick 30 30\n"
+            else:
+                yield 'done "Recovered"\n'
+
+        async def fake_ask(client, model, prompt, jpeg, questions, *, base_url=None,
+                           prev_jpeg=None, timeout=10.0):
+            self.assertEqual(model, "gemini:gemini-decision-2")
+            self.assertEqual(jpeg, b"diverged")
+            self.assertEqual([q.name for q in questions], ["step_done", "replan"])
+            return {"step_done": DecisionAnswer(False, 0.9), "replan": DecisionAnswer(True, 0.92)}
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_decisions.ask_decisions", fake_ask):
+            result = await self.session.run(text="open dialog and confirm")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.summary, "Recovered")
+        self.assertEqual(seen_frames, [b"jpeg", b"diverged"])
+        self.assertEqual(result.actions, [{"verb": "click", "args": {"x": 10, "y": 10, "button": "left"}}])
+
+    async def test_local_heuristic_replans_when_screen_diverges_before_queued_click(self):
+        def make_jpeg(rgb):
+            buf = io.BytesIO()
+            Image.new("RGB", (64, 36), rgb).save(buf, format="JPEG")
+            return buf.getvalue()
+
+        before = make_jpeg((240, 240, 240))
+        after = make_jpeg((15, 15, 15))
+        self.session.latest = None
+        self.session.frame(decode_binary(frame(self.session.id, 1))[0], before)
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "local",
+        })
+        seen_frames = []
+
+        async def plan(client, settings, prompt, jpeg):
+            seen_frames.append(jpeg)
+            if len(seen_frames) == 1:
+                yield "click 10 10\n"
+                self.session.frame(decode_binary(frame(self.session.id, 2))[0], after)
+                yield "click 20 20\n"
+            else:
+                yield 'done "Replanned locally"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan):
+            result = await self.session.run(text="open dialog and confirm")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.summary, "Replanned locally")
+        self.assertEqual(seen_frames, [before, after])
+        self.assertEqual(result.actions, [{"verb": "click", "args": {"x": 10, "y": 10, "button": "left"}}])
+
+    async def test_local_heuristic_identical_corrupt_frames_keep_repeated_queued_click(self):
+        self.session.latest = None
+        self.session.frame(decode_binary(frame(self.session.id, 1))[0], b"corrupt")
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "local",
+        })
+        plan_calls = 0
+
+        async def plan(client, settings, prompt, jpeg):
+            nonlocal plan_calls
+            plan_calls += 1
+            yield "click 10 10\n"
+            self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"corrupt")
+            yield 'click 10 10\ndone "Kept both"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan):
+            result = await self.session.run(text="click twice")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.summary, "Kept both")
+        self.assertEqual(plan_calls, 1)
+        self.assertEqual(len(result.actions), 2)
+
+    async def test_decision_low_confidence_and_errors_fall_back_to_planner(self):
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "openai:gpt-6-luna",
+            "stt_model": "local:small",
+        })
+        for side_effect in (
+            lambda *a, **kw: {"step_done": DecisionAnswer(True, 0.45)},
+            DecisionError("decision request timed out"),
+            httpx.ReadTimeout("timeout"),
+        ):
+            self.session.latest = None
+            self.session.frame(*decode_binary(frame(self.session.id, 1)))
+            calls = [0]
+
+            async def plan(client, settings, prompt, jpeg, calls=calls):
+                calls[0] += 1
+                if calls[0] == 1:
+                    yield "click 5 5\n"
+                    self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"next")
+                else:
+                    yield 'done "Fallback"\n'
+
+            with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                    patch("partyline.desktop_drive_decisions.ask_decisions", side_effect=side_effect):
+                result = await self.session.run(text="click button")
+            self.assertTrue(result.ok)
+            self.assertEqual(result.summary, "Fallback")
+            self.assertEqual(calls[0], 2)

@@ -85,7 +85,8 @@ describe("settings modal", () => {
     const links = [...document.querySelectorAll<HTMLAnchorElement>("nav a[data-section]")];
     expect(links.map((link) => link.getAttribute("href"))).toContain("#/settings/voice");
     expect(links.map((link) => link.getAttribute("href"))).toContain("#/settings/desktop-drive");
-    expect(links).toHaveLength(10);
+    expect(links.map((link) => link.getAttribute("href"))).not.toContain("#/settings/computers");
+    expect(links).toHaveLength(9);
     expect(document.activeElement?.id).toBe("settings-heading-general");
     await unmount(dialog);
   });

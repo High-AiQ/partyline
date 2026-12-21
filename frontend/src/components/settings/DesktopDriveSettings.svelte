@@ -1,17 +1,23 @@
 <script lang="ts">
-  /** Decision/planner model and speech transcription settings for live desktop drive. */
+  /** Planner, decision, voice status, and paired computers settings for live desktop drive. */
   import { onDestroy, onMount } from "svelte";
   import SettingsSection from "./SettingsSection.svelte";
   import SettingRow from "./SettingRow.svelte";
+  import DesktopDriveDecisionRow from "./DesktopDriveDecisionRow.svelte";
+  import DesktopDriveVoiceRow from "./DesktopDriveVoiceRow.svelte";
+  import DesktopDriveComputers from "./DesktopDriveComputers.svelte";
   import SaveIndicator from "./SaveIndicator.svelte";
   import { desktopDriveApi } from "../../lib/desktop-drive-api";
   import type { DesktopDriveSettings, DesktopDriveSettingsListing } from "../../lib/desktop-drive-contracts";
   import {
+    DECISION_CUSTOM_VALUE,
     DESKTOP_DRIVE_PROVIDERS,
     PLANNER_CUSTOM_VALUE,
+    buildDecisionGroups,
     buildPlannerGroups,
-    formatSttLabel,
+    isCompatibleDecision,
     isCompatiblePlanner,
+    knownDecisionModels,
     knownPlannerModels,
     normalizeBaseUrl,
     validateDriveSettings,
@@ -19,26 +25,37 @@
   import { SaveTracker } from "../../lib/save-state";
   import type { SaveSnapshot } from "../../lib/save-state";
   import { desktopDrive } from "../../state/desktop-drive.svelte.js";
+  import { settingsNav } from "../../state/settings-nav.svelte.js";
+  import { voicePresets } from "../../state/voice-presets.svelte.js";
 
   let listing = $state<DesktopDriveSettingsListing | null>(null);
   let plannerChoice = $state("");
   let customPlanner = $state("");
-  let baseUrl = $state("");
-  let sttModel = $state("");
+  let plannerBaseUrl = $state("");
+  let decisionChoice = $state("");
+  let customDecision = $state("");
+  let decisionBaseUrl = $state("");
   let save = $state<SaveSnapshot>({ phase: "idle", message: "" });
   let tried = $state(false);
+  let loadedVoiceRevision = $state(0);
+  let wasDesktopSection = false;
+  let refreshGen = 0;
   const tracker = new SaveTracker((next) => (save = next));
 
   const groups = $derived(listing ? buildPlannerGroups(listing) : []);
   const effectivePlanner = $derived(
     plannerChoice === PLANNER_CUSTOM_VALUE ? customPlanner.trim() : plannerChoice,
   );
-  const needsBaseUrl = $derived(isCompatiblePlanner(effectivePlanner));
-  const effectiveBaseUrl = $derived(needsBaseUrl ? normalizeBaseUrl(baseUrl) : null);
+  const needsPlannerUrl = $derived(isCompatiblePlanner(effectivePlanner));
+  const effectiveDecision = $derived(
+    decisionChoice === DECISION_CUSTOM_VALUE ? customDecision.trim() : decisionChoice,
+  );
+  const needsDecisionUrl = $derived(isCompatibleDecision(effectiveDecision));
   const draft = $derived<DesktopDriveSettings>({
     planner_model: effectivePlanner,
-    planner_base_url: effectiveBaseUrl,
-    stt_model: sttModel,
+    planner_base_url: needsPlannerUrl ? normalizeBaseUrl(plannerBaseUrl) : null,
+    decision_model: effectiveDecision,
+    decision_base_url: needsDecisionUrl ? normalizeBaseUrl(decisionBaseUrl) : null,
   });
   const errors = $derived(listing ? validateDriveSettings(draft) : {});
   const shown = $derived(tried ? errors : {});
@@ -47,30 +64,50 @@
       listing &&
       (draft.planner_model !== listing.planner_model ||
         draft.planner_base_url !== listing.planner_base_url ||
-        draft.stt_model !== listing.stt_model),
+        draft.decision_model !== listing.decision_model ||
+        draft.decision_base_url !== listing.decision_base_url),
     ),
   );
   const busy = $derived(!listing || save.phase === "saving");
-  const localSttOptions = $derived(
-    listing ? listing.stt_options.filter((option) => option.model.startsWith("local:")) : [],
-  );
-  const hostedSttOptions = $derived(
-    listing ? listing.stt_options.filter((option) => !option.model.startsWith("local:")) : [],
-  );
-  const hasCurrentSttOption = $derived(
-    Boolean(listing?.stt_options.some((option) => option.model === sttModel)),
-  );
 
   onMount(() => {
+    wasDesktopSection = settingsNav.section === "desktop-drive";
     void load();
   });
   onDestroy(() => {
     tracker.dispose();
   });
 
-  async function load(): Promise<void> {
+  $effect(() => {
+    const isDesktop = settingsNav.section === "desktop-drive";
+    if (isDesktop && !wasDesktopSection && listing) void refreshSummary();
+    wasDesktopSection = isDesktop;
+  });
+
+  async function refreshSummary(): Promise<void> {
+    const startedRevision = voicePresets.revision;
+    const gen = ++refreshGen;
     try {
-      accept(await desktopDriveApi.getSettings());
+      const fresh = await desktopDriveApi.getSettings();
+      if (gen !== refreshGen || !listing) return;
+      loadedVoiceRevision = startedRevision;
+      listing = {
+        ...listing,
+        providers: fresh.providers,
+        available_planners: fresh.available_planners,
+        decision_options: fresh.decision_options,
+        voice_preset: fresh.voice_preset,
+      };
+    } catch {
+      // Keep the existing summary visible if a background refresh fails.
+    }
+  }
+
+  async function load(): Promise<void> {
+    const startedRevision = voicePresets.revision;
+    refreshGen++;
+    try {
+      accept(await desktopDriveApi.getSettings(), startedRevision);
     } catch (failure: unknown) {
       save = {
         phase: "error",
@@ -79,36 +116,40 @@
     }
   }
 
-  function accept(next: DesktopDriveSettingsListing): DesktopDriveSettingsListing {
+  function accept(next: DesktopDriveSettingsListing, startedRevision: number): void {
+    loadedVoiceRevision = startedRevision;
     listing = next;
-    const known = knownPlannerModels(buildPlannerGroups(next));
-    if (known.has(next.planner_model)) {
-      plannerChoice = next.planner_model;
-      customPlanner = "";
-    } else {
-      plannerChoice = PLANNER_CUSTOM_VALUE;
-      customPlanner = next.planner_model;
-    }
-    baseUrl = next.planner_base_url ?? "";
-    sttModel = next.stt_model;
+    const knownPlanners = knownPlannerModels(buildPlannerGroups(next));
+    [plannerChoice, customPlanner] = knownPlanners.has(next.planner_model)
+      ? [next.planner_model, ""]
+      : [PLANNER_CUSTOM_VALUE, next.planner_model];
+    plannerBaseUrl = next.planner_base_url ?? "";
+
+    const knownDecisions = knownDecisionModels(buildDecisionGroups(next));
+    [decisionChoice, customDecision] = knownDecisions.has(next.decision_model)
+      ? [next.decision_model, ""]
+      : [DECISION_CUSTOM_VALUE, next.decision_model];
+    decisionBaseUrl = next.decision_base_url ?? "";
     tried = false;
     desktopDrive.settings = {
       planner_model: next.planner_model,
       planner_base_url: next.planner_base_url,
-      stt_model: next.stt_model,
+      decision_model: next.decision_model,
+      decision_base_url: next.decision_base_url,
     };
-    return next;
   }
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     tried = true;
     if (!listing || Object.keys(errors).length > 0) return;
+    const startedRevision = voicePresets.revision;
+    refreshGen++;
     const next = await tracker.run(
       () => desktopDriveApi.saveSettings(draft),
       "could not save desktop control settings",
     );
-    if (next) accept(next);
+    if (next) accept(next, startedRevision);
   }
 </script>
 
@@ -116,7 +157,7 @@
   <form id="desktopDriveSettingsForm" class="flex flex-col gap-3" onsubmit={submit} novalidate>
     <SettingRow
       id="setting-desktop-drive-planner"
-      label="Decision / planner model"
+      label="Planner model"
       control="desktopDrivePlanner"
       description="Model that turns desktop screenshots and directives into pointer and keyboard actions. API keys stay on the server."
       stacked
@@ -177,7 +218,7 @@
                 id="desktopDriveCustomPlanner"
                 type="text"
                 class="w-full {shown.planner_model ? 'border-red' : ''}"
-                placeholder="openai:gpt-5.4-mini or openai-compatible:vision-model"
+                placeholder="openai:gpt-6-luna or openai-compatible:vision-model"
                 bind:value={customPlanner}
                 disabled={busy}
                 aria-invalid={Boolean(shown.planner_model)}
@@ -185,7 +226,7 @@
             </div>
           {/if}
 
-          {#if needsBaseUrl}
+          {#if needsPlannerUrl}
             <div class="flex flex-col gap-1">
               <label for="desktopDriveBaseUrl" class="text-[11px] text-cream-dim">
                 Compatible planner base URL
@@ -195,7 +236,7 @@
                 type="url"
                 class="w-full {shown.planner_base_url ? 'border-red' : ''}"
                 placeholder="https://planner.example.com/v1"
-                bind:value={baseUrl}
+                bind:value={plannerBaseUrl}
                 disabled={busy}
                 aria-invalid={Boolean(shown.planner_base_url)}
                 aria-describedby={shown.planner_base_url ? "desktopDriveBaseUrl-error" : undefined}
@@ -224,66 +265,18 @@
       {/snippet}
     </SettingRow>
 
-    <SettingRow
-      id="setting-desktop-drive-stt"
-      label="Speech transcription (STT) model"
-      control="desktopDriveStt"
-      description="Transcribes voice directives from the desktop HUD or browser into planner instructions."
-      stacked
-    >
-      {#if listing}
-        <div class="flex flex-col gap-2">
-          <select
-            id="desktopDriveStt"
-            class="w-full"
-            bind:value={sttModel}
-            disabled={busy}
-            aria-invalid={Boolean(shown.stt_model)}
-            aria-describedby={shown.stt_model ? "desktopDriveStt-error" : undefined}
-          >
-            {#if !hasCurrentSttOption && sttModel}
-              <option value={sttModel}>{sttModel}</option>
-            {/if}
-            {#if localSttOptions.length > 0}
-              <optgroup label="Local (faster-whisper)">
-                {#each localSttOptions as option (option.model)}
-                  <option value={option.model}>
-                    {formatSttLabel(option, listing.gpu_available)}
-                  </option>
-                {/each}
-              </optgroup>
-            {/if}
-            {#if hostedSttOptions.length > 0}
-              <optgroup label="Hosted (OpenAI)">
-                {#each hostedSttOptions as option (option.model)}
-                  <option value={option.model}>
-                    {formatSttLabel(option, listing.gpu_available)}
-                  </option>
-                {/each}
-              </optgroup>
-            {/if}
-          </select>
-          <p class="text-[10.5px] text-cream-faint">
-            Local faster-whisper: {listing.local_available
-              ? listing.gpu_available
-                ? "available (GPU detected)"
-                : "available (CPU)"
-              : "unavailable on this host"} · Hosted OpenAI: {listing.providers.includes("openai")
-              ? "API key configured"
-              : "not configured"}
-          </p>
-        </div>
-      {:else}
-        <p class="text-[11.5px] text-cream-faint">Loading speech models…</p>
-      {/if}
-      {#snippet status()}
-        {#if shown.stt_model}
-          <p id="desktopDriveStt-error" class="text-[10.5px] text-red" role="alert">
-            {shown.stt_model}
-          </p>
-        {/if}
-      {/snippet}
-    </SettingRow>
+    <DesktopDriveDecisionRow
+      {listing}
+      bind:choice={decisionChoice}
+      bind:custom={customDecision}
+      bind:baseUrl={decisionBaseUrl}
+      needsBaseUrl={needsDecisionUrl}
+      {busy}
+      modelError={shown.decision_model}
+      baseUrlError={shown.decision_base_url}
+    />
+
+    <DesktopDriveVoiceRow preset={listing?.voice_preset ?? null} loadedRevision={loadedVoiceRevision} />
 
     <div
       class="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 border-t border-line bg-ink py-3"
@@ -294,4 +287,6 @@
       </div>
     </div>
   </form>
+
+  <DesktopDriveComputers />
 </SettingsSection>
