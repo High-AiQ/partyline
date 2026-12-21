@@ -18,6 +18,8 @@ import { StorageCleanupStatusEventSchema } from "./storage-cleanup-contracts";
 import { ResourceSnapshotSchema } from "./resource-contracts";
 import { ScreenShareSchema } from "./walkthrough-capture";
 import { ScreenDeviceSchema } from "./device-contracts";
+import { DesktopApprovalEventSchema, DesktopStatusEventSchema } from "./desktop-drive-contracts";
+export { DesktopApprovalEventSchema, DesktopStatusEventSchema } from "./desktop-drive-contracts";
 export const HelloEventSchema = z.object({
   type: z.literal("hello"),
   conversation_id: z.string(),
@@ -255,6 +257,8 @@ const CurrentWireEventSchema = z.discriminatedUnion("type", [
   ScreenSnapshotEventSchema,
   PinsChangedEventSchema,
   AsrPresetsChangedEventSchema,
+  DesktopStatusEventSchema,
+  DesktopApprovalEventSchema,
 ]);
 
 /** Normalize the boolean-only presence frame emitted by older servers. */

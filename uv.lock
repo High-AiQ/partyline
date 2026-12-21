@@ -846,6 +846,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "h11" },
+    { name = "httpx" },
     { name = "markdown-it-py" },
     { name = "pillow" },
     { name = "pydantic" },
@@ -878,7 +879,6 @@ voice-gpu = [
 [package.dev-dependencies]
 dev = [
     { name = "coverage" },
-    { name = "httpx" },
     { name = "playwright" },
     { name = "ruff" },
     { name = "websockets" },
@@ -890,6 +890,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.110" },
     { name = "faster-whisper", marker = "extra == 'voice'", specifier = ">=1.1" },
     { name = "h11", specifier = ">=0.14" },
+    { name = "httpx", specifier = ">=0.27" },
     { name = "markdown-it-py", specifier = ">=3,<5" },
     { name = "nvidia-cublas-cu12", marker = "sys_platform == 'linux' and extra == 'voice-gpu'", specifier = ">=12,<13" },
     { name = "nvidia-cudnn-cu12", marker = "sys_platform == 'linux' and extra == 'voice-gpu'", specifier = ">=9,<10" },
@@ -913,7 +914,6 @@ provides-extras = ["helper", "voice", "voice-gpu"]
 [package.metadata.requires-dev]
 dev = [
     { name = "coverage", specifier = ">=7.4" },
-    { name = "httpx", specifier = ">=0.27" },
     { name = "playwright", specifier = ">=1.62.0" },
     { name = "ruff", specifier = ">=0.6" },
     { name = "websockets", specifier = ">=12" },

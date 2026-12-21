@@ -17,6 +17,8 @@
   import ColumnToggle from "./ColumnToggle.svelte";
   import ThemeToggle from "./ThemeToggle.svelte";
   import ResourceIndicator from "./ResourceIndicator.svelte";
+  import DesktopDriveControl from "./DesktopDriveControl.svelte";
+  import DesktopDriveLiveBar from "./DesktopDriveLiveBar.svelte";
   import WalkthroughPicker from "./WalkthroughPicker.svelte";
   import { tooltip } from "../../lib/tooltip";
 
@@ -67,6 +69,7 @@
     >
   {/if}
 
+  <DesktopDriveControl bar={false} />
   <ThemeToggle />
   <ResourceIndicator />
   <AccountMenu />
@@ -87,6 +90,7 @@
   </button>
 </div>
 
+<DesktopDriveLiveBar />
 <WalkthroughPicker />
 <TaskLineHeader />
 

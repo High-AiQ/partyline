@@ -5,7 +5,7 @@ from .client import ApiError, MAX_UPLOAD, MAX_MODEL_UPLOAD
 from .pages import message_page
 from .uploads import validate_uploads
 from .tools_media import GET_MEDIA_DESCRIPTION, model_upload_tool, multi_upload_tool, validate_model_path
-from . import tools_captain, tools_worker
+from . import tools_captain, tools_desktop, tools_worker
 from .core_ops import _goal, _notes, _reports, _target, _whoami
 def _schema(properties=None, required=None):
     return {"type": "object", "properties": properties or {},
@@ -91,6 +91,7 @@ def tool_list(state):
             }, ["path", "client_key"]),
         })
     if "write" in actions:
+        tools.extend(tools_desktop.tool_list())
         tools.extend([model_upload_tool(), multi_upload_tool()])
     if "read" in actions:
         tools.extend([
@@ -134,6 +135,8 @@ def tool_list(state):
     return tools
 
 def call(client, name: str, args: dict, home_state: dict):
+    if name in tools_desktop.OPERATIONS:
+        return tools_desktop.call(client, name, args)
     if name == "whoami":
         return _whoami(client, home_state)
     if name == "guide":

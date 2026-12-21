@@ -13,6 +13,7 @@ import ProcessesSection from "./sections/ProcessesSection.svelte";
 import ResourcesSection from "./sections/ResourcesSection.svelte";
 import StorageSettings from "./sections/StorageSettings.svelte";
 import ComputersSection from "./sections/ComputersSection.svelte";
+import DesktopDriveSettings from "./DesktopDriveSettings.svelte";
 import AdvancedSection from "./sections/AdvancedSection.svelte";
 import AboutSection from "./sections/AboutSection.svelte";
 
@@ -24,6 +25,7 @@ export const SECTION_COMPONENTS: Record<SectionId, Component> = {
   resources: ResourcesSection,
   storage: StorageSettings,
   computers: ComputersSection,
+  "desktop-drive": DesktopDriveSettings,
   advanced: AdvancedSection,
   about: AboutSection,
 };

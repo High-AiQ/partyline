@@ -45,6 +45,13 @@ class ServerEnd:
 
     receive_bytes = receive_text
 
+    async def receive(self):
+        item = await self.pipe.up.get()
+        if item is CLOSED:
+            return {"type": "websocket.disconnect", "code": 1006}
+        field = "bytes" if isinstance(item, bytes) else "text"
+        return {"type": "websocket.receive", field: item}
+
     async def send_json(self, data):
         self.pipe.down.put_nowait(json.dumps(data))
 

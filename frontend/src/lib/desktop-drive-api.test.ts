@@ -1,0 +1,311 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { desktopDriveApi } from "./desktop-drive-api";
+import {
+  DesktopApprovalEventSchema,
+  DesktopDriveSettingsListingSchema,
+  DesktopStatusEventSchema,
+  DesktopStatusResponseSchema,
+  DesktopUtteranceResultSchema,
+} from "./desktop-drive-contracts";
+import {
+  buildPlannerGroups,
+  formatStatusLabel,
+  formatSttLabel,
+  sortPendingApprovals,
+  validateDriveSettings,
+} from "./desktop-drive-helpers";
+import { WireEventSchema } from "./events";
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("desktop-drive contracts", () => {
+  it("validates GET /api/desktop/status and WebSocket desktop events", () => {
+    const status = DesktopStatusResponseSchema.parse({
+      type: "desktop_status",
+      devices: [{ device_id: "dev-1", name: "Studio Mac", os: "darwin" }],
+      active: {
+        owner_label: "worker",
+        device_id: "dev-1",
+        conv_id: "conv-1",
+        attachment_id: "att-1",
+        session_id: "sess-1",
+        line_name: "release",
+        status: "driving",
+        text: "Clicking Build",
+      },
+      pending: [
+        {
+          req_id: "req-1",
+          reason: "Run desktop smoke check",
+          owner_label: "tester",
+          device_id: "dev-1",
+          conv_id: "conv-2",
+          attachment_id: "att-2",
+        },
+      ],
+      settings: {
+        planner_model: "openai:gpt-5.4-mini",
+        planner_base_url: null,
+        stt_model: "local:small",
+      },
+    });
+    expect(status.active?.status).toBe("driving");
+    expect(status.pending[0]?.req_id).toBe("req-1");
+
+    const wsStatus = WireEventSchema.parse({
+      type: "desktop_status",
+      devices: status.devices,
+      active: null,
+      pending: [],
+    });
+    expect(DesktopStatusEventSchema.parse(wsStatus).type).toBe("desktop_status");
+
+    const wsApproval = WireEventSchema.parse({
+      type: "desktop_approval",
+      devices: status.devices,
+      active: null,
+      pending: status.pending,
+    });
+    expect(DesktopApprovalEventSchema.parse(wsApproval).pending).toHaveLength(1);
+  });
+
+  it("validates settings listing and utterance result payloads", () => {
+    const listing = DesktopDriveSettingsListingSchema.parse({
+      planner_model: "anthropic:claude-haiku-4-5",
+      planner_base_url: null,
+      stt_model: "local:large-v3-turbo",
+      providers: ["anthropic", "openai"],
+      available_planners: ["openai:gpt-5.4-mini", "anthropic:claude-haiku-4-5", "openai-compatible:local"],
+      local_available: true,
+      gpu_available: true,
+      stt_options: [
+        { model: "local:large-v3-turbo", available: true },
+        { model: "openai:gpt-4o-mini-transcribe", available: true },
+      ],
+    });
+    expect(listing.gpu_available).toBe(true);
+
+    const result = DesktopUtteranceResultSchema.parse({
+      ok: true,
+      status: "done",
+      summary: "Clicked Submit",
+      said: ["Clicking Submit now"],
+      actions: [{ verb: "click", args: { x: 100, y: 200, button: "left" } }],
+      paused_by_user: false,
+      user_clicks: [],
+    });
+    expect(result.actions).toHaveLength(1);
+  });
+});
+
+describe("desktopDriveApi serialization", () => {
+  it("calls status, connect, disconnect, approve, and decline endpoints with exact paths", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        jsonResponse({
+          type: "desktop_status",
+          devices: [{ device_id: "d1", name: "Desk", os: "linux" }],
+          active: null,
+          pending: [],
+          settings: {
+            planner_model: "openai:gpt-5.4-mini",
+            planner_base_url: null,
+            stt_model: "local:small",
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({
+          owner_label: "Human",
+          device_id: "d1",
+          conv_id: "line-1",
+          attachment_id: null,
+          session_id: "s1",
+          line_name: "main",
+          status: "idle",
+          text: "Connected",
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ ok: true, status: "disconnected" }))
+      .mockResolvedValueOnce(
+        jsonResponse({
+          owner_label: "worker",
+          device_id: "d1",
+          conv_id: "line-1",
+          attachment_id: "att-1",
+          session_id: "s2",
+          line_name: "main",
+          status: "idle",
+          text: "Connected",
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse({ status: "declined" }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const status = await desktopDriveApi.status();
+    expect(status.devices[0]?.device_id).toBe("d1");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/desktop/status");
+
+    const session = await desktopDriveApi.connect({ device_id: "d1", conv_id: "line-1" });
+    expect(session.session_id).toBe("s1");
+    expect(fetchMock.mock.calls[1]?.[0]).toBe("/api/desktop/connect");
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[1]?.[1]?.body).toBe(JSON.stringify({ device_id: "d1", conv_id: "line-1" }));
+
+    const disconnected = await desktopDriveApi.disconnect();
+    expect(disconnected.status).toBe("disconnected");
+    expect(fetchMock.mock.calls[2]?.[0]).toBe("/api/desktop/disconnect");
+
+    const approved = await desktopDriveApi.approve("req/1");
+    expect(approved.session_id).toBe("s2");
+    expect(fetchMock.mock.calls[3]?.[0]).toBe("/api/desktop/requests/req%2F1/approve");
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe("POST");
+
+    const declined = await desktopDriveApi.decline("req-2");
+    expect(declined.status).toBe("declined");
+    expect(fetchMock.mock.calls[4]?.[0]).toBe("/api/desktop/requests/req-2");
+    expect(fetchMock.mock.calls[4]?.[1]?.method).toBe("DELETE");
+  });
+
+  it("posts JSON text or raw WAV audio to /api/desktop/utterance", async () => {
+    const okResult = {
+      ok: true,
+      status: "done",
+      summary: "Done",
+      said: [],
+      actions: [],
+      paused_by_user: false,
+      user_clicks: [],
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(okResult))
+      .mockResolvedValueOnce(jsonResponse(okResult));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await desktopDriveApi.utteranceText("scroll down");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/desktop/utterance");
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ text: "scroll down" }));
+
+    const raw = new Blob([new Uint8Array([82, 73, 70, 70])]);
+    await desktopDriveApi.utteranceAudio(raw);
+    const body = fetchMock.mock.calls[1]?.[1]?.body;
+    expect(body).toBeInstanceOf(Blob);
+    expect((body as Blob).type).toBe("audio/wav");
+  });
+
+  it("serializes only the three DriveSettings fields on PUT /api/settings/desktop-drive", async () => {
+    const listing = {
+      planner_model: "openai-compatible:vision",
+      planner_base_url: "https://planner.example.com/v1",
+      stt_model: "local:large-v3-turbo",
+      providers: ["openai"],
+      available_planners: ["openai:gpt-5.4-mini", "openai-compatible:local"],
+      local_available: true,
+      gpu_available: false,
+      stt_options: [{ model: "local:large-v3-turbo", available: true }],
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(jsonResponse(listing));
+    vi.stubGlobal("fetch", fetchMock);
+
+    // Passing a full listing object must strip extra keys because the server enforces extra="forbid".
+    await desktopDriveApi.saveSettings(listing);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/settings/desktop-drive");
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("PUT");
+    const rawBody = fetchMock.mock.calls[0]?.[1]?.body;
+    expect(typeof rawBody).toBe("string");
+    expect(JSON.parse(rawBody as string)).toEqual({
+      planner_model: "openai-compatible:vision",
+      planner_base_url: "https://planner.example.com/v1",
+      stt_model: "local:large-v3-turbo",
+    });
+  });
+});
+
+describe("desktop-drive helpers", () => {
+  it("groups configured providers ahead of custom and unconfigured providers", () => {
+    const groups = buildPlannerGroups({
+      planner_model: "gemini:gemini-2.5-flash",
+      planner_base_url: null,
+      stt_model: "local:small",
+      providers: ["gemini"],
+      available_planners: ["gemini:gemini-2.5-flash", "openai-compatible:local"],
+      local_available: true,
+      gpu_available: false,
+      stt_options: [],
+    });
+    expect(groups[0]?.provider).toBe("gemini");
+    expect(groups[0]?.configured).toBe(true);
+    expect(groups[1]?.provider).toBe("openai-compatible");
+    expect(groups[2]?.configured).toBe(false);
+  });
+
+  it("validates planner model format and compatible base URL constraints", () => {
+    expect(
+      validateDriveSettings({
+        planner_model: "openai-compatible:local",
+        planner_base_url: null,
+        stt_model: "local:small",
+      }).planner_base_url,
+    ).toBeTruthy();
+
+    expect(
+      validateDriveSettings({
+        planner_model: "openai-compatible:local",
+        planner_base_url: "https://user:pass@planner.example.com/v1",
+        stt_model: "local:small",
+      }).planner_base_url,
+    ).toBeTruthy();
+
+    expect(
+      validateDriveSettings({
+        planner_model: "openai-compatible:local",
+        planner_base_url: "https://planner.example.com/v1",
+        stt_model: "local:large-v3-turbo",
+      }),
+    ).toEqual({});
+  });
+
+  it("formats status/STT labels and sorts current-line approvals first", () => {
+    expect(formatStatusLabel("idle")).toBe("Ready");
+    expect(formatStatusLabel("driving")).toBe("Driving");
+    expect(formatSttLabel({ model: "local:large-v3-turbo", available: true }, true)).toContain("GPU");
+    expect(formatSttLabel({ model: "openai:whisper-1", available: false }, false)).toContain(
+      "OpenAI key not configured",
+    );
+
+    const sorted = sortPendingApprovals(
+      [
+        {
+          req_id: "r1",
+          reason: "other",
+          owner_label: "a",
+          device_id: "d",
+          conv_id: "c2",
+          attachment_id: null,
+        },
+        {
+          req_id: "r2",
+          reason: "here",
+          owner_label: "b",
+          device_id: "d",
+          conv_id: "c1",
+          attachment_id: null,
+        },
+      ],
+      "c1",
+    );
+    expect(sorted.map((item) => item.req_id)).toEqual(["r2", "r1"]);
+  });
+});

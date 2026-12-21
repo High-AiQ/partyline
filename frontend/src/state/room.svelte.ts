@@ -128,16 +128,18 @@ class Room {
     this.reattachOffer = null;
     this.screenShare = null;
 
+    const boundLogin = session.loginIdentity();
     wire.connect(
       conversation.id,
       this.identity,
       (event, context) => {
-        this.#onWireEvent(event, context);
+        if (session.loginIdentity() === boundLogin) this.#onWireEvent(event, context);
       },
       () => {
-        void this.resync().catch(ignoreBackgroundFailure);
+        if (session.loginIdentity() === boundLogin) void this.resync().catch(ignoreBackgroundFailure);
       },
       (hello) => {
+        if (session.loginIdentity() !== boundLogin) return;
         storageCleanup.connected();
         session.acceptHandshake(hello.version, hello.instance_name, hello.handle);
       },

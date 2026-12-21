@@ -12,6 +12,7 @@ async def revoke(hub, device_id: str) -> None:
     device = hub.devices.pop(device_id, None)
     pending = list(hub.pending_sockets.pop(device_id, ()))
     if device:
+        await hub.drive.invalidate(device=device, online=True)
         await hub._device_event(device, False)
         pending.append(device["socket"])
     for ws in pending:

@@ -7,10 +7,14 @@ from websockets.exceptions import ConnectionClosed
 
 
 class SessionTransport:
-    async def send(self, kind, binary=None, **fields):
+    async def send_binary(self, packet):
+        async with self.lock:
+            await self.socket.send(packet)
+
+    async def send(self, message_type, binary=None, **fields):
         """Send one message and its bytes (or a list of byte chunks)."""
         async def write():
-            packet = json.dumps(dict(type=kind, **fields))
+            packet = json.dumps(dict(type=message_type, **fields))
             await self.socket.send(packet)
             for chunk in ([] if binary is None else binary if isinstance(binary, list) else [binary]):
                 await self.socket.send(chunk)

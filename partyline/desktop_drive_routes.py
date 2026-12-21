@@ -1,0 +1,94 @@
+"""Desktop control by the device owner or an explicitly approved attachment."""
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field, ValidationError
+
+from .auth_guard import request_principal
+from .desktop_drive_loop import Result
+from .desktop_drive_protocol import Utterance
+from .desktop_drive_settings import DriveSettings
+from .transcribe_routes import bounded_body
+from .transcriber import DEFAULT_MAX_BYTES
+
+
+class Connect(BaseModel):
+    device_id: str | None = None
+    conv_id: str | None = None
+
+
+class Ask(BaseModel):
+    reason: str = Field(min_length=1, max_length=500, pattern=r"\S")
+    device_id: str | None = None
+
+
+class Drive(BaseModel):
+    instruction: str = Field(min_length=1, max_length=4096, pattern=r"\S")
+    timeout_s: float = Field(default=60, gt=0, le=300)
+
+
+def human(request):
+    principal = request_principal(request)
+    if principal.kind != "user":
+        raise HTTPException(403, "Only people can manage desktop access")
+    return principal
+
+
+def agent(request, conv_id):
+    principal = request_principal(request)
+    if principal.kind != "machine" or principal.conv_id != conv_id:
+        raise HTTPException(403, "Only a process attached to this line can request or use a grant")
+    return principal
+
+
+def desktop_router(hub):
+    router = APIRouter()
+    base = "/api/desktop"
+    line = "/api/conversations/{conv_id}/desktop"
+
+    @router.get(base + "/status")
+    async def status(request: Request):
+        owner = human(request).user_id
+        return {**hub.status(owner).model_dump(), "settings": DriveSettings.load(hub.runtime.db, owner)}
+
+    @router.post(base + "/connect")
+    async def connect(request: Request, body: Connect | None = None):
+        person = human(request)
+        return (await hub.connect(person.user_id, person.name, **(body or Connect()).model_dump())).view()
+
+    @router.post(base + "/disconnect")
+    async def disconnect(request: Request):
+        return await hub.stop(hub.session(request_principal(request)), "Disconnected")
+
+    @router.post(base + "/utterance", response_model=Result)
+    async def utterance(request: Request):
+        session = hub.session(human(request))
+        if request.headers.get("content-type", "").startswith("audio/"):
+            return await session.run(audio=await bounded_body(request, DEFAULT_MAX_BYTES))
+        try:
+            body = Utterance.model_validate_json(await bounded_body(request, 65536))
+        except ValidationError as exc:
+            raise HTTPException(422, "Send a JSON text directive or WAV audio") from exc
+        return await session.run(text=body.text)
+
+    @router.post(line + "/request")
+    async def ask(request: Request, conv_id: str, body: Ask):
+        return await hub.request(agent(request, conv_id), body.reason, body.device_id)
+
+    @router.post(base + "/requests/{req_id}/approve")
+    async def approve(req_id: str, request: Request):
+        return await hub.decide(human(request).user_id, req_id, True)
+
+    @router.delete(base + "/requests/{req_id}")
+    async def decline(req_id: str, request: Request):
+        return await hub.decide(human(request).user_id, req_id, False)
+
+    @router.post(line + "/drive", response_model=Result)
+    async def drive(request: Request, conv_id: str, body: Drive):
+        session = hub.session(agent(request, conv_id))
+        return await session.run(text=body.instruction, timeout=body.timeout_s)
+
+    @router.post(line + "/release")
+    async def release(request: Request, conv_id: str):
+        return await hub.stop(hub.session(agent(request, conv_id)), "Released")
+
+    return router
