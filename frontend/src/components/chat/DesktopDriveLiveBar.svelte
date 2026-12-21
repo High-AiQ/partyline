@@ -5,6 +5,7 @@
   import { pairedDevices } from "../../state/paired-devices.svelte.js";
   import { session } from "../../state/session.svelte.js";
   import { formatStatusLabel, resolveDeviceName } from "../../lib/desktop-drive-helpers";
+  import { tooltip } from "../../lib/tooltip";
   import { VoiceRecorder, browserSources } from "../../lib/voice-recorder";
   import type { RecorderPhase } from "../../lib/voice-recorder";
   import { walkthroughWav } from "../../lib/walkthrough-audio";
@@ -178,7 +179,7 @@
       <span
         class="min-w-0 flex-1 truncate text-[11.5px] text-cream"
         data-desktop-hud-text
-        title={active.text || "Connected"}
+        use:tooltip={{ label: active.text || "Connected", placement: "below" }}
       >
         {active.text || "Connected"}
       </span>
