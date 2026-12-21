@@ -124,14 +124,202 @@ class EngineStreamTests(EngineTestCase):
             wait.assert_awaited_once()
 
     async def test_limits(self):
+        turn = 0
+
         async def plan(*args):
-            yield "move 0 0\n" * 20
+            nonlocal turn
+            turn += 1
+            yield f"move {turn % 100} 0\n" * 20
 
         with patch("partyline.desktop_drive_loop.stream_plan", plan), \
                 patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
             result = await self.session.run(text="keep moving")
         self.assertFalse(result.ok)
         self.assertEqual(len(result.actions), 6 * MAX_TURNS)
+
+    async def test_frame_for_turn_waits_0_85s_timeout_and_wakes_immediately(self):
+        self.session.changed.clear()
+        timeouts = []
+
+        async def fake_wait_for(coro, timeout):
+            timeouts.append(timeout)
+            coro.close()
+            raise TimeoutError
+
+        with patch("partyline.desktop_drive_session.asyncio.wait_for", fake_wait_for):
+            stale = await self.session.frame_for_turn(1)
+        self.assertEqual(stale[0].seq, 1)
+        self.assertEqual(timeouts, [0.85])
+
+        # Immediate wake when a fresh frame arrives before timeout.
+        loop = asyncio.get_running_loop()
+        loop.call_soon(self.session.frame, decode_binary(frame(self.session.id, 2))[0], b"fast")
+        fresh = await self.session.frame_for_turn(1)
+        self.assertEqual((fresh[0].seq, fresh[1]), (2, b"fast"))
+        self.assertFalse(self.session.changed.is_set())
+
+    async def test_turn_prompt_tracks_screen_changed_across_turns(self):
+        prompts = []
+
+        async def plan(_client, _settings, prompt, _jpeg):
+            prompts.append(json.loads(prompt))
+            if len(prompts) == 1:
+                yield "press ctrl+t\n"
+            elif len(prompts) == 2:
+                yield "click 10 20\n"
+                self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"after-click")
+            else:
+                yield 'done "Finished"\n'
+
+        async def fake_frame_for_turn(_turn):
+            return self.session.latest
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch.object(self.session, "frame_for_turn", fake_frame_for_turn):
+            res = await self.session.run(text="open a tab and click")
+        self.assertTrue(res.ok)
+        self.assertNotIn("screen_changed", prompts[0])
+        self.assertIs(prompts[1]["screen_changed"], False)
+        self.assertIs(prompts[2]["screen_changed"], True)
+
+    async def test_stagnant_repeat_circuit_breaker_and_changing_frames_allowed(self):
+        # 1. Same action repeated 3 consecutive turns with unchanged frame.seq stops cleanly via ask.
+        plan_calls = 0
+
+        async def repeat_ctrl_t(*args):
+            nonlocal plan_calls
+            plan_calls += 1
+            yield "press ctrl+t\n"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", repeat_ctrl_t), \
+                patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
+            res = await self.session.run(text="open a new tab")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.status, "needs_input")
+        self.assertTrue(res.needs_input)
+        self.assertTrue(self.session.awaiting_input)
+        self.assertEqual(plan_calls, 3)
+        self.assertEqual(len(res.actions), 3)
+        self.assertEqual(self.session.active_overlay["text"], res.summary)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(overlays[-1]["text"], res.summary)
+        self.assertEqual(self.session.view()["messages"][-1]["kind"], "question")
+        self.assertEqual(self.session.view()["messages"][-1]["text"], res.summary)
+
+        # 2. Identical actions WITH changing frames (e.g. scrolling down a long page 4 times) are NOT blocked.
+        self.session.awaiting_input = False
+        scroll_turns = 0
+
+        async def scroll_page(*args):
+            nonlocal scroll_turns
+            scroll_turns += 1
+            if scroll_turns <= 4:
+                yield "scroll 50 25 0 -5\n"
+                self.session.frame(decode_binary(frame(self.session.id, 1 + scroll_turns))[0],
+                                   f"page-{scroll_turns}".encode())
+            else:
+                yield 'done "Reached bottom"\n'
+
+        async def fake_frame_for_turn(_turn):
+            return self.session.latest
+
+        with patch("partyline.desktop_drive_loop.stream_plan", scroll_page), \
+                patch.object(self.session, "frame_for_turn", fake_frame_for_turn):
+            res2 = await self.session.run(text="scroll to the bottom")
+        self.assertTrue(res2.ok)
+        self.assertEqual(res2.status, "done")
+        self.assertFalse(res2.needs_input)
+        self.assertEqual(res2.summary, "Reached bottom")
+        self.assertEqual(len(res2.actions), 4)
+
+        # 3. Switching to a different action on turn 3 resets the stagnant repeat streak.
+        step = 0
+
+        async def adapt_on_third(*args):
+            nonlocal step
+            step += 1
+            if step <= 2:
+                yield "press ctrl+t\n"
+            elif step == 3:
+                yield "click 20 10\n"
+            else:
+                yield 'done "Opened via button"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", adapt_on_third), \
+                patch.object(self.session, "frame_for_turn", fake_frame_for_turn):
+            res3 = await self.session.run(text="open a new tab")
+        self.assertTrue(res3.ok)
+        self.assertEqual(res3.status, "done")
+        self.assertFalse(res3.needs_input)
+        self.assertEqual(res3.summary, "Opened via button")
+
+    async def test_stagnant_breaker_checks_post_action_freshness_on_threshold_turn(self):
+        # 1. Fresh frame delivered after the 3rd ACK before stream close must NOT trip the breaker.
+        real_wait_for = asyncio.wait_for
+        prompts = []
+
+        async def fast_wait_for(coro, timeout):
+            if timeout != 0.85 or self.session.changed.is_set():
+                return await real_wait_for(coro, timeout)
+            coro.close()
+            raise TimeoutError
+
+        async def third_turn_updates_before_close(_client, _settings, prompt, _jpeg):
+            prompts.append(json.loads(prompt))
+            if len(prompts) < 3:
+                yield "scroll 50 25 0 -5\n"
+            elif len(prompts) == 3:
+                yield "scroll 50 25 0 -5\n"
+                self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"after-third")
+            else:
+                yield 'done "Scrolled"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", third_turn_updates_before_close), \
+                patch("partyline.desktop_drive_session.asyncio.wait_for", fast_wait_for):
+            res = await self.session.run(text="scroll down the page")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.status, "done")
+        self.assertFalse(res.needs_input)
+        self.assertEqual(res.summary, "Scrolled")
+        self.assertEqual(len(res.actions), 3)
+        self.assertIs(prompts[3]["screen_changed"], True)
+
+        # 2. Fresh frame still in flight during the 3rd turn's 0.85s post-action wait must wake and continue.
+        self.session.latest = None
+        self.session.frame(*decode_binary(frame(self.session.id, 1)))
+        wait_timeouts = []
+        turns = 0
+
+        async def wait_delivering_on_third(coro, timeout):
+            if timeout != 0.85:
+                return await real_wait_for(coro, timeout)
+            wait_timeouts.append(timeout)
+            if len(wait_timeouts) == 3:
+                asyncio.get_running_loop().call_soon(
+                    self.session.frame, decode_binary(frame(self.session.id, 2))[0], b"in-flight")
+                return await real_wait_for(coro, timeout)
+            coro.close()
+            raise TimeoutError
+
+        async def third_turn_in_flight(_client, _settings, prompt, _jpeg):
+            nonlocal turns
+            turns += 1
+            if turns <= 3:
+                yield "scroll 50 25 0 -5\n"
+            else:
+                self.assertIs(json.loads(prompt)["screen_changed"], True)
+                yield 'done "Caught in-flight frame"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", third_turn_in_flight), \
+                patch("partyline.desktop_drive_session.asyncio.wait_for", wait_delivering_on_third):
+            res2 = await self.session.run(text="scroll down the page again")
+        self.assertTrue(res2.ok)
+        self.assertEqual(res2.status, "done")
+        self.assertFalse(res2.needs_input)
+        self.assertEqual(res2.summary, "Caught in-flight frame")
+        self.assertEqual(len(res2.actions), 3)
+        # Exactly 3 post-action waits (turns 1, 2, and threshold turn 2->3); turn 3 skips redundant wait.
+        self.assertEqual(wait_timeouts, [0.85, 0.85, 0.85])
 
     async def test_plain_text_fallback_and_invalid_action_fail_closed(self):
         async def plain_reply(*args):
