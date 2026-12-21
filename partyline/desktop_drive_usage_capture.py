@@ -35,7 +35,25 @@ class SpeechMeter:
 
     def commit(self):
         if self.seconds:
-            self.commits.append(self._take(self.seconds))
+            start = self.allocated
+            self._take(self.seconds)
+            self.commits.append((start, self.allocated))
+
+    def _next_commit(self):
+        start, end = self.commits.popleft()
+        return round(end - start, 9)
+
+    def _through_vad_stop(self, stop):
+        # VAD uses an absolute stream offset. A delayed stop can land inside
+        # a manual commit, leaving its suffix for the following item.
+        for index, (start, end) in enumerate(self.commits):
+            if start < stop <= end + 1e-9:
+                if stop < end - 1e-9:
+                    self.commits[index] = (stop, end)
+                else:
+                    del self.commits[index]
+                return round(min(stop, end) - start, 9)
+        return self._take(stop - self.allocated)
 
     def event(self, event, final):
         item = event.get("item_id")
@@ -45,13 +63,9 @@ class SpeechMeter:
         if kind == "input_audio_buffer.speech_stopped" and item:
             end = event.get("audio_end_ms")
             if type(end) in (int, float) and 0 < end < 1e12 and item not in self.items:
-                # A delayed VAD event may describe an already committed buffer.
-                if self.commits and end / 1000 <= self.allocated + 0.001:
-                    self.items[item] = self.commits.popleft()
-                else:
-                    self.items[item] = self._take(end / 1000 - self.allocated)
+                self.items[item] = self._through_vad_stop(end / 1000)
         elif kind == "input_audio_buffer.committed" and item and item not in self.items:
-            self.items[item] = self.commits.popleft() if self.commits else self._take(self.seconds)
+            self.items[item] = self._next_commit() if self.commits else self._take(self.seconds)
         usage = extract_provider_usage(self.key.partition(":")[0], event)
         if usage:
             self.counters.setdefault(item, {}).update(usage)
@@ -61,7 +75,7 @@ class SpeechMeter:
             if item in self.items:
                 duration = self.items.pop(item)
             elif self.commits:
-                duration = self.commits.popleft()
+                duration = self._next_commit()
             else:
                 # Without a boundary, only consume the duration reported for this item.
                 duration = self._take(counters.get("audio_seconds", self.seconds))
@@ -77,7 +91,7 @@ class SpeechMeter:
             self._report(duration, self.counters.pop(item, {}))
         self.items.clear()
         while self.commits:
-            self._report(self.commits.popleft(), self.counters.pop("", {}))
+            self._report(self._next_commit(), self.counters.pop("", {}))
         for counters in self.counters.values():
             self._report(self._take(counters.get("audio_seconds", self.seconds)), counters)
         self.counters.clear()

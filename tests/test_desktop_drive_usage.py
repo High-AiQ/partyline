@@ -252,3 +252,42 @@ class CaptureTests(unittest.IsolatedAsyncioTestCase):
         await stream.close()
         self.assertEqual([(c.kwargs["audio_seconds"], c.kwargs["input_tokens"])
                           for c in callback.call_args_list], [(2., 20), (1., 10)])
+
+    async def test_delayed_vad_splits_manual_commit(self):
+        for finish_second in (False, True):
+            with self.subTest(finish_second=finish_second):
+                callback = Mock()
+                settings = DriveSettings(realtime_stt_model="openai:gpt-4o-transcribe")
+                stream = RealtimeTranscriptionStream(settings, on_partial=AsyncMock(), on_final=AsyncMock(),
+                                                     on_usage=callback)
+                stream.ws = AsyncMock()
+                await stream.send_audio(bytes(48000), 24000, 1)
+                await stream.send_audio(bytes(96000), 24000, 1, final=True)
+                await stream._handle_event({"type": "input_audio_buffer.speech_stopped", "item_id": "a",
+                                            "audio_end_ms": 1000})
+                for item in ("a", "b"):
+                    await stream._handle_event({"type": "input_audio_buffer.committed", "item_id": item})
+                done = "conversation.item.input_audio_transcription.completed"
+                await stream._handle_event({"type": done, "item_id": "a", "usage": {"seconds": 1}})
+                if finish_second:
+                    await stream._handle_event({"type": done, "item_id": "b", "usage": {"output_tokens": 2}})
+                await stream.close()
+                self.assertEqual([c.kwargs["audio_seconds"] for c in callback.call_args_list], [1., 2.])
+                self.assertEqual(callback.call_args.kwargs.get("output_tokens"), 2 if finish_second else None)
+
+    async def test_multiple_delayed_stops_preserve_other_manual_commits(self):
+        callback = Mock()
+        settings = DriveSettings(realtime_stt_model="openai:gpt-4o-transcribe")
+        stream = RealtimeTranscriptionStream(settings, on_partial=AsyncMock(), on_final=AsyncMock(),
+                                             on_usage=callback)
+        stream.ws = AsyncMock()
+        for seconds in (2, 8, 4):
+            await stream.send_audio(bytes(seconds * 48000), 24000, 1, final=True)
+        for item, end in (("a", 3000), ("b", 6000)):
+            await stream._handle_event({"type": "input_audio_buffer.speech_stopped", "item_id": item,
+                                        "audio_end_ms": end})
+        for item in ("first", "a", "b", "suffix", "last"):
+            await stream._handle_event({"type": "input_audio_buffer.committed", "item_id": item})
+            await stream._handle_event({"type": "transcription.done", "item_id": item})
+        await stream.close()
+        self.assertEqual([c.kwargs["audio_seconds"] for c in callback.call_args_list], [2., 1., 3., 4., 4.])
