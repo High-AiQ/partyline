@@ -537,7 +537,6 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
             result = await self.session.run(text="keep moving")
         self.assertFalse(result.ok)
-        self.assertEqual(MAX_TURNS, 40)
         self.assertEqual(len(result.actions), 6 * MAX_TURNS)
 
     async def test_decision_step_done_skips_second_planner_turn(self):

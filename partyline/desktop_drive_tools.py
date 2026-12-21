@@ -260,11 +260,11 @@ def decode_plan_item(
         except ValueError:
             logger.warning("desktop drive invalid tool call name=%r", str(item.name)[:32])
             raise
+    if used_tools:
+        return None
     try:
         parsed = parse_command(item, width, height, active_overlay=active_overlay)
     except ValueError:
-        if used_tools and is_plain_text_line(item):
-            return None
         logger.warning("desktop drive unparsed planner line verb=%r", diagnostic_verb(item))
         if has_output or not is_plain_text_line(item):
             raise

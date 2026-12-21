@@ -242,3 +242,40 @@ class ActiveLoopTests(unittest.IsolatedAsyncioTestCase):
             "role": "planner", "vendor": "openai", "model": "gpt-6-luna",
             "input_tokens": 400, "cached_tokens": 100, "output_tokens": 20, "provider_cost_usd": None,
         }])
+
+        # 7-action turn hitting the 6-action cap still records usage on turn 1 AND turn 2;
+        # native ask followed by a text move line never moves the pointer.
+        recorded.clear()
+        turn = 0
+        seven_sse = "".join(
+            f'event: response.output_item.done\ndata: {{"type":"response.output_item.done","item":'
+            f'{{"id":"m{i}","type":"function_call","name":"move","arguments":"{{\\"x\\":{i},\\"y\\":1}}"}}}}\n\n'
+            for i in range(7)
+        ) + (
+            'event: response.completed\ndata: '
+            + json.dumps({"type": "response.completed",
+                          "response": {"usage": {"input_tokens": 111, "output_tokens": 22}}}) + '\n\n'
+        )
+        ask_then_text_sse = (
+            'event: response.output_item.done\n'
+            'data: {"type":"response.output_item.done","item":{"id":"a1","type":"function_call",'
+            '"name":"ask","arguments":"{\\"text\\":\\"Continue?\\"}"}}\n\n'
+            'event: response.output_text.delta\n'
+            'data: {"type":"response.output_text.delta","delta":"move 50 50\\n"}\n\n'
+            'event: response.completed\ndata: '
+            + json.dumps({"type": "response.completed",
+                          "response": {"usage": {"input_tokens": 222, "output_tokens": 11}}}) + '\n\n'
+        )
+
+        def multi(_req):
+            nonlocal turn
+            turn += 1
+            return httpx.Response(200, text=seven_sse if turn == 1 else ask_then_text_sse)
+
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
+            client = httpx.AsyncClient(transport=httpx.MockTransport(multi))
+            with patch("partyline.desktop_drive_loop.httpx.AsyncClient", return_value=client):
+                res = await self.session.run(text="move then ask")
+        self.assertTrue(res.ok and res.needs_input)
+        self.assertEqual(len(res.actions), 6)
+        self.assertEqual([r["input_tokens"] for r in recorded], [111, 222])

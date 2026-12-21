@@ -250,3 +250,48 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
                 _ = [item async for item in stream_plan(
                     client, DriveSettings(planner_model="gemini:gemini-helium"), "prompt", b"jpeg",
                 )]
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "oa-k"})
+    async def test_native_tool_suppresses_trailing_text_and_reports_usage_on_early_close(self):
+        def done_ev(inp, out):
+            ev = {"type": "response.completed",
+                  "response": {"usage": {"input_tokens": inp, "output_tokens": out}}}
+            return f"event: response.completed\ndata: {json.dumps(ev)}\n\n"
+        mixed_sse = (
+            'event: response.output_item.done\n'
+            'data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call",'
+            '"name":"ask","arguments":"{\\"text\\":\\"Proceed?\\"}"}}\n\n'
+            'event: response.output_text.delta\n'
+            'data: {"type":"response.output_text.delta","delta":"move 10 20\\n"}\n\n'
+            + done_ev(50, 9)
+        )
+        usages = []
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=mixed_sse))
+        ) as client:
+            items = [item async for item in stream_plan(
+                client, DriveSettings(planner_model="openai:gpt-6-luna"), "prompt", b"jpeg",
+                on_usage=usages.append,
+            )]
+        self.assertEqual(items, [ToolCall("ask", {"text": "Proceed?"})])
+        self.assertEqual(len(usages), 1)
+
+        seven_moves = "".join(
+            f'event: response.output_item.done\ndata: {{"type":"response.output_item.done","item":'
+            f'{{"id":"fc_{i}","type":"function_call","name":"move","arguments":"{{\\"x\\":{i},\\"y\\":1}}"}}}}\n\n'
+            for i in range(7)
+        ) + done_ev(99, 33)
+        early_usages = []
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=seven_moves))
+        ) as client:
+            gen = stream_plan(
+                client, DriveSettings(planner_model="openai:gpt-6-luna"), "prompt", b"jpeg",
+                on_usage=early_usages.append,
+            )
+            first = await anext(gen)
+            await gen.aclose()
+        self.assertEqual(first, ToolCall("move", {"x": 0, "y": 1}))
+        self.assertEqual(early_usages, [{
+            "input_tokens": 99, "cached_tokens": 0, "output_tokens": 33, "provider_cost_usd": None,
+        }])
