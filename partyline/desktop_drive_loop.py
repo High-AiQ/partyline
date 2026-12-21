@@ -9,35 +9,40 @@ import httpx
 from pydantic import BaseModel, Field
 
 from .desktop_drive_commands import (
-    MAX_ACTIONS,
-    MAX_OVERLAY_TEXT,
-    MAX_TURNS,
-    command_lines,
-    diagnostic_verb,
-    is_plain_text_line,
-    parse_command,
+    MAX_ACTIONS, MAX_OVERLAY_TEXT, MAX_TURNS,
+    command_lines, diagnostic_verb, is_plain_text_line, parse_command,
 )
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
 from .desktop_drive_instant import instant
 from .desktop_drive_providers import MissingProviderKeyError, stream_plan
 from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import (
-    SAFE_VOICE_REASONS,
-    VOICE_REASON_UNAVAILABLE,
-    VoicePresetUnavailableError,
-    transcribe,
+    SAFE_VOICE_REASONS, VOICE_REASON_UNAVAILABLE, VoicePresetUnavailableError, transcribe,
 )
-
 
 logger = logging.getLogger(__name__)
 _UNPARSED = "Planner reply could not be understood as desktop commands."
+_GENERIC_DONE = frozenset({"done", "finished", "completed", "ok"})
 
 
 def _clip_overlay(text: str) -> str:
     cleaned = text.strip()
-    if len(cleaned) <= MAX_OVERLAY_TEXT:
-        return cleaned
-    return cleaned[:MAX_OVERLAY_TEXT - 1].rstrip() + "…"
+    return cleaned if len(cleaned) <= MAX_OVERLAY_TEXT else cleaned[:MAX_OVERLAY_TEXT - 1].rstrip() + "…"
+
+
+def _keep_said(summary: str, last_said: str | None) -> bool:
+    if last_said is None:
+        return False
+    return summary.strip().lower() in _GENERIC_DONE or _clip_overlay(summary) == _clip_overlay(last_said)
+
+
+async def _finish_step(session, summary: str, *, overlay_used=False, last_said=None, record=True):
+    if not overlay_used and not _keep_said(summary, last_said) and (clipped := _clip_overlay(summary)):
+        await session.set_overlay(text=clipped)
+    if record:
+        session.record_chat("assistant", summary, "reply")
+    await session.hud("idle", summary)
+    return summary, False
 
 
 class _SafeFailure(RuntimeError):
@@ -80,21 +85,15 @@ async def _plan(client, session, settings, instruction, result):
                 remaining=[], jpeg=jpeg, prev_jpeg=prev_jpeg, include_replan=False,
             )
             if verdict.step_done:
-                session.record_chat("assistant", verdict.summary, "reply")
-                await session.hud("idle", verdict.summary)
-                return verdict.summary, False
+                return await _finish_step(session, verdict.summary)
         if turn > 0:
             await session.hud("thinking", "Thinking")
         checked_seq = max(checked_seq, frame.seq)
         prev_jpeg = jpeg
         prompt = json.dumps({
-            "instruction": instruction,
-            "width": frame.width,
-            "height": frame.height,
-            "conversation": session.conversation_history(),
-            "active_overlay": session.active_overlay,
-            "human_input": session.breadcrumbs(),
-            "actions": result.actions[-12:],
+            "instruction": instruction, "width": frame.width, "height": frame.height,
+            "conversation": session.conversation_history(), "active_overlay": session.active_overlay,
+            "human_input": session.breadcrumbs(), "actions": result.actions[-12:],
         })
         actions, done_summary, ask_prompt = 0, None, None
         overlay_used, last_overlay_text, last_said = False, None, None
@@ -135,8 +134,10 @@ async def _plan(client, session, settings, instruction, result):
                     if len(result.said) >= 24:
                         raise _SafeFailure("Planner sent too many replies in one turn.")
                     last_said = args["text"]
+                    overlay_used = False
                     result.said.append(last_said)
                     session.record_chat("assistant", last_said, "reply")
+                    await session.set_overlay(text=_clip_overlay(last_said))
                     await session.hud("driving", last_said)
                     continue
                 if actions >= MAX_ACTIONS:
@@ -152,9 +153,10 @@ async def _plan(client, session, settings, instruction, result):
                             jpeg=latest_jpeg, prev_jpeg=jpeg, include_replan=True,
                         )
                         if verdict.step_done:
-                            session.record_chat("assistant", verdict.summary, "reply")
-                            await session.hud("idle", verdict.summary)
-                            return verdict.summary, False
+                            return await _finish_step(
+                                session, verdict.summary,
+                                overlay_used=overlay_used, last_said=last_said,
+                            )
                         if verdict.replan:
                             break
                 await _act(session, result, verb, args)
@@ -167,35 +169,25 @@ async def _plan(client, session, settings, instruction, result):
             await session.hud("needs_input", ask_prompt)
             return ask_prompt, True
         if done_summary is not None:
-            if not overlay_used and (last_said is not None or not result.actions):
-                await session.set_overlay(text=_clip_overlay(last_said or done_summary))
-            if not (result.said and result.said[-1] == done_summary):
-                session.record_chat("assistant", done_summary, "reply")
-            await session.hud("idle", done_summary)
-            return done_summary, False
+            return await _finish_step(
+                session, done_summary, overlay_used=overlay_used, last_said=last_said,
+                record=not (result.said and result.said[-1] == done_summary),
+            )
         if not actions:
             if len(result.said) > said_before:
                 summary = result.said[-1]
-                if not overlay_used:
-                    await session.set_overlay(text=_clip_overlay(summary))
                 await session.hud("idle", summary)
                 return summary, False
             if overlay_used:
-                summary = last_overlay_text or "Cleared overlay"
-                session.record_chat("assistant", summary, "reply")
-                await session.hud("idle", summary)
-                return summary, False
+                return await _finish_step(
+                    session, last_overlay_text or "Cleared overlay", overlay_used=True,
+                )
             if plain_lines:
                 summary = "\n".join(plain_lines).strip()
                 if summary and len(summary) <= 4096:
                     result.said.append(summary)
-                    session.record_chat("assistant", summary, "reply")
-                    await session.set_overlay(text=_clip_overlay(summary))
-                    await session.hud("idle", summary)
-                    return summary, False
+                    return await _finish_step(session, summary)
             raise _SafeFailure(_UNPARSED)
-        if not overlay_used and last_said is not None:
-            await session.set_overlay(text=_clip_overlay(last_said))
     raise _SafeFailure("Reached the step limit before finishing — let me know how you want to continue.")
 
 
@@ -295,4 +287,6 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False)
         await session.release_keys()
     if not result.ok and not session.stopped and not result.paused_by_user:
         session.record_chat("assistant", result.summary, "error")
+        if clipped := _clip_overlay(result.summary):
+            await session.set_overlay(text=clipped, color="amber")
         await session.hud("idle", result.summary)

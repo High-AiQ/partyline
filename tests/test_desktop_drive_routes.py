@@ -110,12 +110,12 @@ class Routes(DesktopFixture):
             self.assertEqual(ws.receive_json()["type"], "pong")
             result = self.client.post(BASE + "/utterance", json={"text": "describe the view"})
             self.assertTrue(result.json()["ok"])
-            events = [ws.receive_json() for _ in range(4)]
+            events = [ws.receive_json() for _ in range(5)]
             huds = [e for e in events if e["type"] == "drive_hud"]
             overlays = [e for e in events if e["type"] == "drive_overlay"]
             self.assertEqual([h["text"] for h in huds], ["Thinking", "Ready", "Complete"])
-            self.assertEqual(len(overlays), 1)
-            self.assertEqual((overlays[0]["action"], overlays[0]["text"]), ("set", "Ready"))
+            self.assertEqual([(o["action"], o["text"]) for o in overlays],
+                             [("set", "Ready"), ("set", "Complete")])
             self.assertEqual([(m["role"], m["kind"], m["text"]) for m in huds[-1]["messages"]], [
                 ("user", "message", "describe the view"),
                 ("assistant", "reply", "Ready"),

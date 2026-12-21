@@ -110,6 +110,9 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("microphone", lower_grammar)
         self.assertIn("floating desktop", lower_grammar)
         self.assertIn("active_overlay", lower_grammar)
+        self.assertIn("proactively", lower_grammar)
+        self.assertIn("stuck", lower_grammar)
+        self.assertIn("clears and replaces", lower_grammar)
         self.assertIn("amber", OVERLAY_COLORS)
         self.assertIn("dark", OVERLAY_COLORS)
 
@@ -1063,9 +1066,11 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             res = await self.session.run(text="write big red")
         self.assertTrue(res.ok)
         overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
-        self.assertEqual(len(overlays), 1)
-        self.assertEqual((overlays[0]["text"], overlays[0]["color"], overlays[0]["size"]),
+        self.assertEqual(len(overlays), 2)
+        self.assertEqual(overlays[0]["text"], "Done")
+        self.assertEqual((overlays[-1]["text"], overlays[-1]["color"], overlays[-1]["size"]),
                          ("Big Red", "red", "xl"))
+        self.assertEqual(self.session.active_overlay["text"], "Big Red")
 
         # say-only auto-sends drive_overlay(action="set"), and ask bypasses instant shortcuts like "left".
         self.sent.clear()
@@ -1186,3 +1191,124 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
                 "Planner reply could not be understood as desktop commands.",
                 bad_turn,
             )
+
+    async def test_all_human_facing_replies_decisions_and_errors_update_overlay(self):
+        # 1. say immediately updates the overlay mid-turn before later actions or errors.
+        await self.session.set_overlay(text="Stale note")
+        self.sent.clear()
+        seen_mid_turn_overlay = []
+
+        async def say_then_click_then_fail(*args):
+            yield 'say "Opening the search box now"\n'
+            seen_mid_turn_overlay.append(dict(self.session.active_overlay))
+            yield "click 10 20\n"
+            yield "click bad coords\n"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", say_then_click_then_fail):
+            res = await self.session.run(text="open search")
+        self.assertFalse(res.ok)
+        self.assertEqual(seen_mid_turn_overlay[0]["text"], "Opening the search box now")
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([(m["text"], m["color"]) for m in overlays], [
+            ("Opening the search box now", "white"),
+            ("Planner reply could not be understood as desktop commands.", "amber"),
+        ])
+
+        # 2. done after actions (>0) replaces stale overlay text.
+        self.sent.clear()
+
+        async def click_then_done(*args):
+            yield 'click 10 20\ndone "I could not find the button on screen."\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", click_then_done):
+            res = await self.session.run(text="find the button")
+        self.assertTrue(res.ok)
+        self.assertEqual(len(res.actions), 1)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([(m["text"], m["color"]) for m in overlays], [
+            ("I could not find the button on screen.", "white"),
+        ])
+
+        # 3. say detailed explanation + generic done "Done" preserves the detailed explanation.
+        self.sent.clear()
+
+        async def say_then_generic_done(*args):
+            yield 'say "Detailed explanation of the result"\nclick 10 20\ndone "Done"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", say_then_generic_done):
+            res = await self.session.run(text="explain and finish")
+        self.assertTrue(res.ok)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([m["text"] for m in overlays], ["Detailed explanation of the result"])
+        self.assertEqual(self.session.active_overlay["text"], "Detailed explanation of the result")
+
+        # 4. verdict.step_done (turn-start and mid-turn) replaces stale overlay text.
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "openai:gpt-6-luna",
+        })
+        await self.session.set_overlay(text="Old stale overlay")
+        self.sent.clear()
+
+        async def one_click(*args):
+            yield "click 10 20\n"
+            self.session.frame(decode_binary(frame(self.session.id, 10))[0], b"after-step")
+
+        async def decide_done(*args, **kwargs):
+            return {"step_done": DecisionAnswer(True, 0.95)}
+
+        with patch("partyline.desktop_drive_loop.stream_plan", one_click), \
+                patch("partyline.desktop_drive_decisions.ask_decisions", decide_done):
+            res = await self.session.run(text="submit form")
+        self.assertTrue(res.ok)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([m["text"] for m in overlays], ["Done"])
+        self.assertEqual(self.session.active_overlay["text"], "Done")
+
+        # Mid-turn verdict.step_done preserves detailed say when verdict summary is generic "Done".
+        self.sent.clear()
+
+        async def say_then_two_clicks(*args):
+            yield 'say "Submitting form now"\nclick 10 20\n'
+            self.session.frame(decode_binary(frame(self.session.id, 11))[0], b"mid-done")
+            yield "click 20 30\n"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", say_then_two_clicks), \
+                patch("partyline.desktop_drive_decisions.ask_decisions", decide_done):
+            res = await self.session.run(text="submit again")
+        self.assertTrue(res.ok)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([m["text"] for m in overlays], ["Submitting form now"])
+
+        # 5. Timeout and step-limit errors replace stale overlay text with amber error overlay.
+        self.hub.runtime.db.get_setting.return_value = None
+        await self.session.set_overlay(text="Stale text before timeout")
+        self.sent.clear()
+
+        async def slow_plan(*args):
+            await asyncio.sleep(5)
+            yield 'done "Never"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", slow_plan):
+            res = await self.session.run(text="wait forever", timeout=0.05)
+        self.assertEqual(res.status, "timeout")
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([(m["text"], m["color"]) for m in overlays], [
+            ("Desktop drive timed out", "amber"),
+        ])
+
+        await self.session.set_overlay(text="Stale text before step limit")
+        self.sent.clear()
+
+        async def endless_move(*args):
+            yield "move 0 0\n"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", endless_move), \
+                patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
+            res = await self.session.run(text="keep moving")
+        self.assertEqual(res.status, "error")
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([(m["text"], m["color"]) for m in overlays], [(
+            "Reached the step limit before finishing — let me know how you want to continue.",
+            "amber",
+        )])
