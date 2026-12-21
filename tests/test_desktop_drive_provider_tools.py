@@ -99,7 +99,7 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
              {"input_tokens": 1200, "cached_tokens": 300, "output_tokens": 45, "provider_cost_usd": None}),
             ("anthropic:claude-haiku-5-5",
              [ToolCall("note", {"text": "Item 42"}), ToolCall("clear_overlay", {})],
-             {"input_tokens": 900, "cached_tokens": 250, "output_tokens": 60, "provider_cost_usd": None}),
+             {"input_tokens": 1150, "cached_tokens": 250, "output_tokens": 60, "provider_cost_usd": None}),
             ("gemini:gemini-helium", [ToolCall("zoom", {"x": 300, "y": 200})],
              {"input_tokens": 700, "cached_tokens": 100, "output_tokens": 30, "provider_cost_usd": None}),
             ("openrouter:openai/gpt-6-luna", [ToolCall("say", {"text": "Working"})],

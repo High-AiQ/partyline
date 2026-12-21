@@ -6,6 +6,7 @@
   import DesktopDriveDecisionRow from "./DesktopDriveDecisionRow.svelte";
   import DesktopDriveRealtimeRow from "./DesktopDriveRealtimeRow.svelte";
   import DesktopDriveVoiceRow from "./DesktopDriveVoiceRow.svelte";
+  import DesktopDriveUsageSection from "./DesktopDriveUsageSection.svelte";
   import DesktopDriveComputers from "./DesktopDriveComputers.svelte";
   import SaveIndicator from "./SaveIndicator.svelte";
   import { desktopDriveApi } from "../../lib/desktop-drive-api";
@@ -242,5 +243,6 @@
     </div>
   </form>
 
+  <DesktopDriveUsageSection />
   <DesktopDriveComputers />
 </SettingsSection>

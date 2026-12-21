@@ -1,0 +1,179 @@
+import io
+import json
+import time
+import unittest
+import wave
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+from pydantic import ValidationError
+
+from partyline.desktop_drive_decisions import ask_decisions, STEP_DONE_QUESTION
+from partyline.desktop_drive_providers import stream_plan
+from partyline.desktop_drive_realtime_stt import RealtimeTranscriptionStream
+from partyline.desktop_drive_settings import DriveSettings, LOCAL_NEMOTRON_MODEL
+from partyline.desktop_drive_stt import transcribe
+from partyline.desktop_drive_tools import usage_hook
+from partyline.desktop_drive_usage import (
+    RateTable, extract_provider_usage, record_usage, save_rates, session_usage, usage_summary,
+)
+from partyline.desktop_drive_usage_schema import MIGRATIONS
+from tests.test_desktop_drive_routes import DesktopFixture
+from tests.test_desktop_drive_engine import frame
+
+PATH = "/api/desktop/usage"
+
+
+class UsageTests(DesktopFixture):
+    def test_replay_migration_and_pricing(self):
+        for statement in MIGRATIONS:
+            self.db._exec(statement)
+        for vendor, model in (("openai", "gpt-4o-mini"), ("openai", "unknown"), ("local", "local")):
+            record_usage(self.db, 1, "s", role="planner", vendor=vendor, model=model,
+                         input_tokens=1000000, cached_tokens=500000, output_tokens=1000000)
+        record_usage(self.db, 1, "t", role="stt", vendor="openai", model="gpt-4o-transcribe",
+                     audio_seconds=60, output_tokens=-50)
+        summary = usage_summary(self.db, 1)
+        self.assertAlmostEqual(summary["totals"]["cost_usd"], .7125 + .006)
+        self.assertEqual(summary["by_model"][0]["model"], "gpt-4o-mini")
+        self.assertEqual(summary["by_role"]["stt"]["audio_seconds"], 60)
+        self.assertEqual(summary["by_role"]["decision"]["calls"], 0)
+        self.assertEqual(session_usage(self.db, 1, "s")["total_tokens"], 6000000)
+        self.assertEqual(summary["totals"]["unpriced_calls"], 1)
+        self.assertEqual({r["model"]: r["cost_usd"] for r in self.db._exec(
+            "SELECT * FROM desktop_drive_usage WHERE vendor='local' OR priced=0")},
+            {"unknown": None, "local": 0.})
+        self.db._exec("UPDATE desktop_drive_usage SET ts=? WHERE session_id='s'", (time.time()-864000,))
+        self.assertEqual(usage_summary(self.db, 1, "today")["totals"]["calls"], 1)
+        self.assertEqual(usage_summary(self.db, 1, "7d")["totals"]["calls"], 1)
+        self.assertEqual(usage_summary(self.db, 1, "30d")["totals"]["calls"], 4)
+
+    def test_real_planner_loop_updates_session(self):
+        DriveSettings(planner_model="fake:planner").save(self.db, 1)
+        with self.helper() as (ws, _):
+            sid = self.client.post("/api/desktop/connect").json()["session_id"]
+            ws.send_bytes(frame(sid))
+            result = self.client.post("/api/desktop/utterance", json={"text": "describe the screen"})
+            self.assertTrue(result.json()["ok"], result.text)
+            usage = self.client.get("/api/desktop/status").json()["active"]["usage"]
+            self.assertEqual(usage["calls"], 1)
+            self.assertTrue(usage["is_local"])
+            self.assertEqual(usage["cost_usd"], 0.)
+
+    def test_routes_isolation_repricing_and_reset(self):
+        with self.helper():
+            start = self.client.post("/api/desktop/connect").json()
+            sid = start["session_id"]
+            self.assertEqual(start["usage"]["calls"], 0)
+            active = self.hub.drive.active
+
+            def capture(**kwargs):
+                self.client.portal.call(lambda: active.record_usage(**kwargs))
+
+            for price in (.1, None):
+                capture(role="decision", vendor="openrouter", model="a/b",
+                        input_tokens=1000000, provider_cost_usd=price)
+            first = self.client.get(PATH).json()
+            self.assertEqual(first["session"]["cost_usd"], .1)
+            self.assertEqual(first["session"]["unpriced_calls"], 1)
+            other = self.client.get(PATH, headers=self.other).json()
+            self.assertIsNone(other["session"])
+            self.assertEqual(other["totals"]["calls"], 0)
+            self.assertEqual(self.client.get(PATH, headers=self.agent).status_code, 403)
+            self.assertEqual(self.client.get(PATH+"?window=all").status_code, 422)
+            rates = {"rates": {"openrouter:a/b": {"input_per_1m": 2}}}
+            updated = self.client.put(PATH+"/rates?window=today", json=rates).json()
+            self.assertEqual(updated["window"], "today")
+            self.assertEqual(updated["session"]["cost_usd"], 4)
+            self.assertEqual(updated["totals"]["unpriced_calls"], 0)
+            self.assertFalse(self.client.get(PATH, headers=self.other).json()["custom_rates"])
+            capture(role="planner", vendor="openrouter", model="a/b",
+                    input_tokens=1000000, provider_cost_usd=.5)
+            self.assertEqual(active.view()["usage"]["cost_usd"], 6)
+            self.client.delete(PATH, headers=self.other)
+            restored = self.client.put(PATH+"/rates", json={"rates": {}}).json()
+            self.assertEqual(restored["session"]["cost_usd"], .6)
+            self.assertEqual(restored["session"]["unpriced_calls"], 1)
+            self.assertEqual(self.client.delete(PATH).json(), {"ok": True})
+            self.assertEqual(session_usage(self.db, active.owner.user_id, sid)["calls"], 0)
+
+    def test_validation_and_clamping(self):
+        for invalid in (True, "1", -1, float("nan"), float("inf")):
+            with self.assertRaises(ValidationError):
+                RateTable(rates={"openai:model": {"input_per_1m": invalid}})
+        for rates in ({"a:"+"x"*159: {}}, {"bad": {}}, {f"a:m{i}": {} for i in range(101)},
+                      {"a:m": {"bad": 0}}):
+            self.assertEqual(self.client.put(PATH+"/rates", json={"rates": rates}).status_code, 422)
+        invalid = b'{"rates":{"a:m":{"input_per_1m":1e400}}}'
+        self.assertEqual(self.client.put(PATH+"/rates", content=invalid).status_code, 422)
+        save_rates(self.db, 1, RateTable(rates={"openai:m": {"output_per_1m": 2}}))
+        record_usage(self.db, 1, "s", role="planner", vendor="openai", model="m",
+                     input_tokens=5, cached_tokens=10, output_tokens=500000, audio_seconds=float("nan"))
+        totals = session_usage(self.db, 1, "s")
+        self.assertEqual((totals["cost_usd"], totals["cached_tokens"], totals["audio_seconds"]), (1, 5, 0))
+        record_usage(None, 1, "s", role="stt", vendor="local", model="local")
+
+
+class CaptureTests(unittest.IsolatedAsyncioTestCase):
+    async def test_decision_and_usage_shapes(self):
+        callback = Mock()
+        response = {"answers": {"step_done": True}, "usage": {
+            "input_tokens": 25, "output_tokens": 2, "input_tokens_details": {"cached_tokens": 7}}}
+        client = AsyncMock()
+        client.post.return_value = httpx.Response(200, json=response)
+        with patch("partyline.desktop_drive_decisions.key_for", return_value="key"):
+            await ask_decisions(client, "openai:gpt-6-luna", "prompt", b"", (STEP_DONE_QUESTION,),
+                                on_usage=callback)
+        callback.assert_called_once_with(role="decision", vendor="openai", model="gpt-6-luna",
+                                         input_tokens=25, cached_tokens=7, output_tokens=2)
+        self.assertEqual(extract_provider_usage("gemini", {"usageMetadata": {
+            "promptTokenCount": 7, "cachedContentTokenCount": 2, "candidatesTokenCount": 1,
+            "thoughtsTokenCount": 3}}), dict(input_tokens=7, cached_tokens=2, output_tokens=4))
+        self.assertEqual(extract_provider_usage("openrouter", {"usage": {
+            "prompt_tokens": 7, "completion_tokens": 1, "cost": .23}}),
+            dict(input_tokens=7, output_tokens=1, provider_cost_usd=.23))
+
+    async def test_stream_records_once(self):
+        callback = Mock()
+        session = Mock(record_usage=callback)
+        events = [{"message": {"usage": {"input_tokens": 9, "cache_read_input_tokens": 2}}},
+                  {"usage": {"output_tokens": 1}}, {"usage": {"output_tokens": 5}}]
+        data = "".join("data: " + json.dumps(e) + "\n\n" for e in events)
+        transport = httpx.MockTransport(lambda request: httpx.Response(200, text=data))
+        settings = DriveSettings(planner_model="anthropic:claude-sonnet-4-5")
+        with patch("partyline.desktop_drive_providers.key_for", return_value="key"):
+            async with httpx.AsyncClient(transport=transport) as client:
+                async for _ in stream_plan(client, settings, "prompt", b"", on_usage=usage_hook(session, settings)):
+                    pass
+        callback.assert_called_once_with(role="planner", vendor="anthropic", model="claude-sonnet-4-5",
+                                         input_tokens=11, cached_tokens=2, output_tokens=5,
+                                         provider_cost_usd=None)
+
+    async def test_realtime_and_batch_audio(self):
+        for key in (LOCAL_NEMOTRON_MODEL, "openai:gpt-4o-transcribe"):
+            callback = Mock()
+            settings = DriveSettings(realtime_stt_model=key)
+            stream = RealtimeTranscriptionStream(settings, on_partial=AsyncMock(), on_final=AsyncMock(),
+                                                 on_usage=callback)
+            stream.ws = AsyncMock()
+            await stream.send_audio(bytes(64000), 16000, 2)
+            await stream._handle_event({"type": "transcription.done", "text": "hello",
+                                        "usage": {"input_tokens": 3, "output_tokens": 1}})
+            self.assertEqual(callback.call_args.kwargs["audio_seconds"], 1.)
+            self.assertEqual(callback.call_args.kwargs["input_tokens"], 3)
+            await stream.send_audio(bytes(16000), 16000, 1)
+            await stream.close()
+            self.assertEqual(callback.call_count, 2)
+            self.assertEqual(callback.call_args.kwargs["audio_seconds"], .5)
+        data = io.BytesIO()
+        with wave.open(data, "wb") as wav:
+            wav.setparams((2, 2, 16000, 0, "NONE", ""))
+            wav.writeframes(bytes(64000))
+        callback = Mock()
+        with patch("partyline.desktop_drive_stt.shared_registry") as registry:
+            backend = registry.return_value.get.return_value
+            backend.status.return_value = {"available": True, "model": "small"}
+            backend.transcribe.return_value = SimpleNamespace(text="hello")
+            await transcribe(None, data.getvalue(), on_usage=callback)
+        callback.assert_called_once_with(role="stt", vendor="local", model="small", audio_seconds=1.)

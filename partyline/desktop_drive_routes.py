@@ -7,6 +7,7 @@ from .auth_guard import request_principal
 from .desktop_drive_loop import Result
 from .desktop_drive_protocol import Utterance
 from .desktop_drive_settings import DriveSettings, local_realtime_targets
+from .desktop_drive_usage_routes import usage_router
 from .transcribe_routes import bounded_body
 from .transcriber import DEFAULT_MAX_BYTES
 
@@ -42,6 +43,7 @@ def agent(request, conv_id):
 
 def desktop_router(hub):
     router = APIRouter()
+    router.include_router(usage_router(hub, human))
     base = "/api/desktop"
     line = "/api/conversations/{conv_id}/desktop"
 

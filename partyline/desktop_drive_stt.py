@@ -8,6 +8,7 @@ from array import array
 from urllib.parse import urlsplit, urlunsplit
 
 from .asr_presets import Broken, shared_registry
+from .desktop_drive_usage_capture import report_usage
 
 
 class RealtimeSTTError(RuntimeError):
@@ -149,9 +150,20 @@ def pcm16_rms(data: bytes) -> float:
     return math.sqrt(sum(sample * sample for sample in samples) / len(samples))
 
 
-async def transcribe(db, data, mime="audio/wav"):
+async def transcribe(db, data, mime="audio/wav", *, on_usage=None):
     backend = shared_registry(db).get(None)
     status = backend.status()
     if isinstance(backend, Broken) or not status.get("available"):
         raise VoicePresetUnavailableError(safe_voice_reason(backend, status))
-    return (await asyncio.to_thread(backend.transcribe, data, mime)).text.strip()
+    result = await asyncio.to_thread(backend.transcribe, data, mime)
+    if on_usage:
+        duration = getattr(result, "duration", 0.)
+        try:
+            with wave.open(io.BytesIO(data)) as source:
+                duration = source.getnframes() / source.getframerate()
+        except (wave.Error, EOFError, ValueError, OSError):
+            pass  # Compressed formats use the recognizer's reported duration.
+        vendor = "openai" if getattr(backend, "_openai", False) is True else "local"
+        model = status.get("model") or backend.kind
+        report_usage(on_usage, "stt", f"{vendor}:{model}", {"audio_seconds": duration})
+    return result.text.strip()

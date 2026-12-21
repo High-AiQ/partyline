@@ -94,6 +94,7 @@ async def _plan(client, session, settings, instruction, result):
             verdict = await evaluate_step(
                 client, settings, instruction=instruction, actions=result.actions[-12:],
                 remaining=[], jpeg=jpeg, prev_jpeg=prev_jpeg, include_replan=False,
+                on_usage=session.record_usage,
             )
             if verdict.step_done:
                 return await _finish_step(session, verdict.summary)
@@ -171,6 +172,7 @@ async def _plan(client, session, settings, instruction, result):
                                 client, settings, instruction=instruction, actions=result.actions[-12:],
                                 remaining=[{"verb": verb, "args": args}],
                                 jpeg=latest_jpeg, prev_jpeg=jpeg, include_replan=True,
+                                on_usage=session.record_usage,
                             )
                             if verdict.step_done:
                                 return await _finish_step(session, verdict.summary,
@@ -237,7 +239,7 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False)
                 failure = "Voice transcription failed: check Settings → Voice."
                 await session.hud("listening", "Transcribing")
                 try:
-                    text = await transcribe(session.db, audio, mime=mime)
+                    text = await transcribe(session.db, audio, mime=mime, on_usage=session.record_usage)
                 except VoicePresetUnavailableError as exc:
                     reason = exc.reason if exc.reason in SAFE_VOICE_REASONS else VOICE_REASON_UNAVAILABLE
                     raise _SafeFailure(f"Voice transcription failed: {reason}") from exc
@@ -255,7 +257,7 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False)
                 async with httpx.AsyncClient(timeout=15) as gate_client:
                     addressed = await evaluate_addressed(
                         gate_client, settings, transcript=text, awaiting_input=answering, jpeg=jpeg,
-                        instruction_context=session.conversation_history(),
+                        instruction_context=session.conversation_history(), on_usage=session.record_usage,
                     )
                 if not addressed:
                     return await _ignore_hands_free(session, result, prev_text, answering)

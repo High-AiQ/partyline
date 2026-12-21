@@ -75,8 +75,8 @@ def _request(settings, vendor, model, prompt, image, zoom_b64=None, zoom_region=
              "messages": [{"role": "system", "content": GRAMMAR}, {"role": "user", "content": content}]})
 
 
-def _emit_usage(on_usage, parser: StreamParser) -> None:
-    if on_usage is not None and (usage := parser.usage_dict()):
+def _emit_usage(on_usage, usage: dict) -> None:
+    if on_usage is not None:
         with suppress(Exception):
             on_usage(usage)
 
@@ -84,6 +84,7 @@ def _emit_usage(on_usage, parser: StreamParser) -> None:
 async def stream_plan(client, settings, prompt, jpeg, *, zoom_jpeg=None, zoom_region=None, on_usage=None):
     vendor, model = settings.planner_model.split(":", 1)
     if vendor == "fake":
+        _emit_usage(on_usage, {})
         yield 'say "Ready"\ndone "Complete"\n'
         return
     image = base64.b64encode(jpeg).decode("ascii")
@@ -93,12 +94,13 @@ async def stream_plan(client, settings, prompt, jpeg, *, zoom_jpeg=None, zoom_re
                 if vendor == "openai-compatible" else None)
     for attempt in (body, fallback) if fallback is not None else (body,):
         parser = StreamParser(vendor, tools_enabled=("tools" in attempt))
-        event_name, completed, usage_sent, failed = None, False, False, False
+        event_name, completed, usage_pending = None, False, False
         try:
             async with client.stream("POST", url, headers=headers, json=attempt) as response:
                 if fallback is not None and attempt is body and response.status_code in (400, 422):
                     continue
                 response.raise_for_status()
+                usage_pending = True
                 async for line in response.aiter_lines():
                     if not line:
                         event_name = None
@@ -109,9 +111,9 @@ async def stream_plan(client, settings, prompt, jpeg, *, zoom_jpeg=None, zoom_re
                             completed = True
                             break
                         items, done = parser.feed(json.loads(data), event_name)
-                        if done and not usage_sent and parser.usage:
-                            _emit_usage(on_usage, parser)
-                            usage_sent = True
+                        if done:
+                            _emit_usage(on_usage, parser.usage_dict() or {})
+                            usage_pending = False
                         for item in items:
                             yield item
                         if done:
@@ -119,15 +121,12 @@ async def stream_plan(client, settings, prompt, jpeg, *, zoom_jpeg=None, zoom_re
                             break
             if parser.has_pending_tools() or (vendor == "openai" and not completed):
                 raise ValueError("planner stream truncated")
-            if not usage_sent and parser.usage:
-                _emit_usage(on_usage, parser)
-                usage_sent = True
+            if usage_pending:
+                _emit_usage(on_usage, parser.usage_dict() or {})
+                usage_pending = False
             for chunk in parser.flush_text():
                 yield chunk
             return
-        except Exception:
-            failed = True
-            raise
         finally:
-            if not failed and not usage_sent:
-                _emit_usage(on_usage, parser)
+            if usage_pending:
+                _emit_usage(on_usage, parser.usage_dict() or {})

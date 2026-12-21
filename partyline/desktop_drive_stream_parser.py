@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from .desktop_drive_tools import ToolCall
+from .desktop_drive_usage import extract_provider_usage
 
 OPENAI_RESPONSE_ERRORS = {"error", "response.failed", "response.incomplete", "response.refusal.done"}
 _CHAT_TOOL_FINISH = frozenset({"tool_calls", "stop", "function_call"})
@@ -13,11 +14,6 @@ _ANTHROPIC_GOOD_STOP = frozenset({"tool_use", "end_turn", "stop_sequence"})
 _ANTHROPIC_BAD_STOP = frozenset({"max_tokens", "refusal"})
 _GEMINI_BAD_FINISH = frozenset({"MAX_TOKENS", "SAFETY", "RECITATION", "MALFORMED_FUNCTION_CALL"})
 MAX_TOOL_ARG_CHARS = 32768
-
-
-def _num(val, as_float: bool = False):
-    valid = isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0
-    return (float(val) if as_float else int(val)) if valid else None
 
 
 def _parse_args(raw) -> dict:
@@ -71,9 +67,6 @@ class StreamParser:
         self.text_buf.clear()
         return out
 
-    def _note_usage(self, **fields) -> None:
-        self.usage.update({k: v for k, v in fields.items() if v is not None})
-
     def usage_dict(self) -> dict | None:
         if not (u := self.usage):
             return None
@@ -105,6 +98,7 @@ class StreamParser:
     def feed(self, event: dict, event_name: str | None = None) -> tuple[list[str | ToolCall], bool]:
         if "error" in event:
             raise ValueError("planner stream failed")
+        self.usage.update(extract_provider_usage(self.vendor, event))
         if self.vendor == "openai":
             return self._openai(event, event_name)
         if self.vendor == "anthropic":
@@ -133,26 +127,12 @@ class StreamParser:
                     self._mark_tool()
                     self.ready.append(tool)
             items, self.ready = (list(self.ready) if self.saw_tool else self.flush_text()), []
-            if isinstance(u := resp.get("usage"), dict):
-                cached = (u.get("input_tokens_details") or {}).get("cached_tokens")
-                self._note_usage(
-                    input_tokens=_num(u.get("input_tokens")),
-                    cached_tokens=_num(cached),
-                    output_tokens=_num(u.get("output_tokens")),
-                )
             return items, True
         return items, False
 
     def _anthropic(self, event: dict, event_name: str | None):
         kind, items = event.get("type") or event_name, []
         if kind in ("message_start", "message_delta"):
-            u = (event.get("message") or {}).get("usage") if kind == "message_start" else event.get("usage")
-            if isinstance(u, dict):
-                self._note_usage(
-                    input_tokens=_num(u.get("input_tokens")),
-                    cached_tokens=_num(u.get("cache_read_input_tokens")),
-                    output_tokens=_num(u.get("output_tokens")),
-                )
             if kind == "message_delta" and (reason := (event.get("delta") or {}).get("stop_reason")):
                 if reason in _ANTHROPIC_BAD_STOP or (self.ready and reason not in _ANTHROPIC_GOOD_STOP):
                     raise ValueError("planner stream failed")
@@ -183,12 +163,6 @@ class StreamParser:
 
     def _gemini(self, event: dict):
         items: list[str | ToolCall] = []
-        if isinstance(um := event.get("usageMetadata"), dict):
-            self._note_usage(
-                input_tokens=_num(um.get("promptTokenCount")),
-                cached_tokens=_num(um.get("cachedContentTokenCount")),
-                output_tokens=_num(um.get("candidatesTokenCount")),
-            )
         for cand in (event.get("candidates") or ())[:1]:
             if cand.get("finishReason") in _GEMINI_BAD_FINISH:
                 raise ValueError("planner stream failed")
@@ -204,14 +178,6 @@ class StreamParser:
 
     def _chat(self, event: dict):
         items: list[str | ToolCall] = []
-        if isinstance(u := event.get("usage"), dict):
-            inp = u["prompt_tokens"] if u.get("prompt_tokens") is not None else u.get("input_tokens")
-            out = u["completion_tokens"] if u.get("completion_tokens") is not None else u.get("output_tokens")
-            self._note_usage(
-                input_tokens=_num(inp), output_tokens=_num(out),
-                cached_tokens=_num((u.get("prompt_tokens_details") or {}).get("cached_tokens")),
-                provider_cost_usd=_num(u.get("cost"), as_float=True),
-            )
         if choices := (event.get("choices") or ()):
             choice, delta = choices[0], choices[0].get("delta") or {}
             for tc in delta.get("tool_calls") or ():

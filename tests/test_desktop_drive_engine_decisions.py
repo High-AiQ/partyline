@@ -27,7 +27,7 @@ class EngineDecisionTests(EngineTestCase):
             self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"after-click")
 
         async def fake_ask(client, model, prompt, jpeg, questions, *, base_url=None,
-                           prev_jpeg=None, timeout=10.0):
+                           prev_jpeg=None, timeout=10.0, on_usage=None):
             self.assertEqual(model, "openai:gpt-6-luna")
             self.assertEqual(jpeg, b"after-click")
             return {"step_done": DecisionAnswer(True, 0.95)}
@@ -88,7 +88,7 @@ class EngineDecisionTests(EngineTestCase):
                 yield 'done "Recovered"\n'
 
         async def fake_ask(client, model, prompt, jpeg, questions, *, base_url=None,
-                           prev_jpeg=None, timeout=10.0):
+                           prev_jpeg=None, timeout=10.0, on_usage=None):
             self.assertEqual(model, "gemini:gemini-decision-2")
             self.assertEqual(jpeg, b"diverged")
             self.assertEqual([q.name for q in questions], ["step_done", "replan"])
