@@ -255,6 +255,31 @@ class TrayTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertIsNone(tray.start_tray(Status(), SimpleNamespace(Icon=broken)))
 
+    def test_draw_icon_renders_distinct_circular_emblems_at_tray_sizes(self):
+        states = ("offline", "paired", "tools")
+        self.assertEqual(
+            tray.COLORS,
+            {"offline": (128, 128, 128), "paired": (46, 160, 67), "tools": (130, 80, 220)},
+        )
+        for size in (16, 32, 64):
+            renders = {}
+            for state in states:
+                image = tray.draw_icon(state, size=size)
+                self.assertEqual(image.mode, "RGBA")
+                self.assertEqual(image.size, (size, size))
+                for corner in ((0, 0), (size - 1, 0), (0, size - 1), (size - 1, size - 1)):
+                    self.assertEqual(image.getpixel(corner)[3], 0)
+                mid = size // 2
+                center_box = [
+                    image.getpixel((x, y))
+                    for x in range(mid - size // 4, mid + size // 4)
+                    for y in range(mid - size // 4, mid + size // 4)
+                ]
+                self.assertTrue(all(px[3] > 240 for px in center_box))
+                self.assertGreater(len(set(center_box)), 4)
+                renders[state] = image.tobytes()
+            self.assertEqual(len(set(renders.values())), len(states))
+
     def test_broken_listeners_never_break_the_session(self):
         status = Status()
         status.listeners.append(Mock(side_effect=RuntimeError))

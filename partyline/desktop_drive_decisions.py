@@ -17,6 +17,7 @@ from .desktop_drive_decision_json import (
 )
 from .desktop_drive_decision_local import local_decisions, local_is_for_me
 from .desktop_drive_settings import KEYS, key_for
+from .desktop_drive_usage_capture import decision_usage
 
 DECISION_TIMEOUT_S = 10.0
 HIGH_CONFIDENCE = 0.8
@@ -197,10 +198,12 @@ def _parse_answers(payload, questions: tuple[DecisionQuestion, ...]) -> dict[str
 async def ask_decisions(client, decision_model: str, prompt: str, jpeg: bytes,
                         questions: tuple[DecisionQuestion, ...],
                         *, base_url: str | None = None, prev_jpeg: bytes | None = None,
-                        timeout: float = DECISION_TIMEOUT_S) -> dict[str, DecisionAnswer]:
+                        timeout: float = DECISION_TIMEOUT_S, on_usage=None) -> dict[str, DecisionAnswer]:
     if decision_model == "local":
+        decision_usage(on_usage, decision_model)
         return local_decisions(prompt, jpeg, questions, DecisionAnswer, prev_jpeg=prev_jpeg)
     if decision_model == "fake" or decision_model.startswith("fake:"):
+        decision_usage(on_usage, decision_model)
         mode = decision_model.split(":", 1)[1] if ":" in decision_model else "continue"
         return {
             q.name: DecisionAnswer(
@@ -232,6 +235,7 @@ async def ask_decisions(client, decision_model: str, prompt: str, jpeg: bytes,
             if response.status_code >= 400:
                 raise DecisionError(f"decision request failed ({response.status_code})")
             payload = response.json()
+            decision_usage(on_usage, decision_model, payload)
             if not native:
                 payload = extract_json_payload(vendor, payload)
     except DecisionError:
@@ -245,7 +249,7 @@ async def ask_decisions(client, decision_model: str, prompt: str, jpeg: bytes,
 
 async def evaluate_addressed(client, settings, *, transcript: str,
                              instruction_context: list[dict], awaiting_input: bool,
-                             jpeg: bytes, timeout: float = DECISION_TIMEOUT_S) -> bool:
+                             jpeg: bytes, timeout: float = DECISION_TIMEOUT_S, on_usage=None) -> bool:
     if not (transcript or "").strip():
         return False
     prompt = json.dumps({
@@ -257,7 +261,7 @@ async def evaluate_addressed(client, settings, *, transcript: str,
     try:
         answers = await ask_decisions(
             client, settings.decision_model, prompt, jpeg, (IS_FOR_ME_QUESTION,),
-            base_url=settings.decision_base_url, timeout=timeout,
+            on_usage=on_usage, base_url=settings.decision_base_url, timeout=timeout,
         )
     except Exception:
         return local_is_for_me(transcript, awaiting_input)[0]
@@ -270,7 +274,7 @@ async def evaluate_addressed(client, settings, *, transcript: str,
 async def evaluate_step(client, settings, *, instruction: str, actions: list[dict],
                         remaining: list[dict], jpeg: bytes, include_replan: bool,
                         prev_jpeg: bytes | None = None,
-                        timeout: float = DECISION_TIMEOUT_S) -> StepDecision:
+                        timeout: float = DECISION_TIMEOUT_S, on_usage=None) -> StepDecision:
     questions = (STEP_DONE_QUESTION, REPLAN_QUESTION) if include_replan else (STEP_DONE_QUESTION,)
     prompt = json.dumps({
         "instruction": instruction,
@@ -281,7 +285,7 @@ async def evaluate_step(client, settings, *, instruction: str, actions: list[dic
     try:
         answers = await ask_decisions(
             client, settings.decision_model, prompt, jpeg, questions,
-            base_url=settings.decision_base_url, prev_jpeg=prev_jpeg, timeout=timeout,
+            on_usage=on_usage, base_url=settings.decision_base_url, prev_jpeg=prev_jpeg, timeout=timeout,
         )
     except Exception:
         return StepDecision()

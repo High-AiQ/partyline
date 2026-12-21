@@ -9,12 +9,10 @@ from contextlib import suppress
 import websockets
 
 from .desktop_drive_settings import DEFAULT_LOCAL_VOXTRAL_URL, DriveSettings, key_for
+from .desktop_drive_usage_capture import SpeechMeter
 from .desktop_drive_stt import (
     RealtimeSTTError,
-    pcm16_mono,
-    pcm16_rms,
-    realtime_ws_url,
-    resample_pcm16,
+    pcm16_mono, pcm16_rms, realtime_ws_url, resample_pcm16,
 )
 
 OPENAI_REALTIME_URL = "wss://api.openai.com/v1/realtime?intent=transcription"
@@ -38,10 +36,11 @@ __all__ = (
 class RealtimeTranscriptionStream:
     """Bidirectional WebSocket client for OpenAI and OpenAI-compatible Realtime STT."""
 
-    def __init__(self, settings: DriveSettings, *, on_partial, on_final, on_error=None,
+    def __init__(self, settings: DriveSettings, *, on_partial, on_final, on_error=None, on_usage=None,
                  silence_duration_s: float = DEFAULT_SILENCE_S,
                  silence_rms: float = DEFAULT_SILENCE_RMS,
                  handshake_timeout: float = 10.0, openai_url: str = OPENAI_REALTIME_URL):
+        self.meter = SpeechMeter(settings.realtime_stt_model, on_usage)
         self.settings, self.on_partial = settings, on_partial
         self.on_final, self.on_error = on_final, on_error
         self.silence_duration_s, self.silence_rms = silence_duration_s, silence_rms
@@ -146,8 +145,8 @@ class RealtimeTranscriptionStream:
         self._cancel_silence_timer()
         if not self._has_audio or self.closed:
             return
-        self._has_audio = False
-        self._has_speech = False
+        self._has_audio = self._has_speech = False
+        self.meter.commit()
         self._silent_s = 0.0
         if self.provider != "openai":
             self._generation_open = False
@@ -163,6 +162,7 @@ class RealtimeTranscriptionStream:
         self._has_audio = True
         encoded = base64.b64encode(pcm).decode("ascii")
         await self._send_json({"type": "input_audio_buffer.append", "audio": encoded})
+        self.meter.seconds += len(pcm) / (2 * self.target_rate)
         if self.provider != "openai":
             self._track_silence(pcm)
 
@@ -233,6 +233,7 @@ class RealtimeTranscriptionStream:
 
     async def _handle_event(self, event: dict) -> None:
         kind = event.get("type")
+        self.meter.event(event, kind in DONE_EVENTS)
         if kind == "input_audio_buffer.speech_started":
             self.partial = ""
             return
@@ -280,6 +281,7 @@ class RealtimeTranscriptionStream:
         if self.closed:
             return
         self.closed = True
+        self.meter.flush()
         self._cancel_silence_timer()
         self._deferred_pcm.clear()
         self._awaiting_done = self._flushing = self._deferred_final = False

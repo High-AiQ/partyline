@@ -2,6 +2,8 @@
 import { request } from "./http";
 import {
   DesktopActiveSessionSchema,
+  DesktopDriveUsageSummarySchema,
+  DesktopDriveResetSchema,
   DesktopDeclineResponseSchema,
   DesktopDisconnectResponseSchema,
   DesktopDriveSettingsListingSchema,
@@ -10,6 +12,9 @@ import {
 } from "./desktop-drive-contracts";
 import type {
   DesktopActiveSession,
+  DesktopDriveRate,
+  DesktopDriveUsageWindow,
+  DesktopDriveUsageSummary,
   DesktopConnectRequest,
   DesktopDeclineResponse,
   DesktopDisconnectResponse,
@@ -101,6 +106,28 @@ export const desktopDriveApi = {
       method: "DELETE",
       fallback: "could not decline desktop control request",
       ...retryOption(options),
+    }),
+
+  getUsage: (window: DesktopDriveUsageWindow = "7d"): Promise<DesktopDriveUsageSummary> =>
+    request(`/api/desktop/usage?window=${window}`, {
+      schema: DesktopDriveUsageSummarySchema,
+      fallback: "Could not load desktop usage",
+    }),
+  saveUsageRates: (
+    rates: Record<string, DesktopDriveRate>,
+    window: DesktopDriveUsageWindow = "7d",
+  ): Promise<DesktopDriveUsageSummary> =>
+    request(`/api/desktop/usage/rates?window=${window}`, {
+      schema: DesktopDriveUsageSummarySchema,
+      method: "PUT",
+      body: { rates },
+      fallback: "Could not save model rates",
+    }),
+  clearUsage: () =>
+    request("/api/desktop/usage", {
+      schema: DesktopDriveResetSchema,
+      method: "DELETE",
+      fallback: "Could not clear desktop usage",
     }),
 
   getSettings: (): Promise<DesktopDriveSettingsListing> =>

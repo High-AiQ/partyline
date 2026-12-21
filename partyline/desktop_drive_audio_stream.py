@@ -124,7 +124,7 @@ class SessionAudioBridge:
         try:
             settings = DriveSettings.load(session.db, session.device["owner_id"])
             if audio is not None:
-                text = await transcribe(session.db, audio, mime="audio/wav")
+                text = await transcribe(session.db, audio, mime="audio/wav", on_usage=session.record_usage)
             if session.stopped or gen != self._hf_gen:
                 return
             if not text or not text.strip() or len(text) > 4096:
@@ -133,7 +133,7 @@ class SessionAudioBridge:
             async with httpx.AsyncClient(timeout=15) as client:
                 addressed = await evaluate_addressed(
                     client, settings, transcript=text, instruction_context=session.conversation_history(),
-                    awaiting_input=session.awaiting_input, jpeg=jpeg,
+                    awaiting_input=session.awaiting_input, jpeg=jpeg, on_usage=session.record_usage,
                 )
             if session.stopped or gen != self._hf_gen:
                 return
@@ -217,7 +217,7 @@ class SessionAudioBridge:
             if self._stale(gen):
                 return await self._cleanup_partial(None, supervisor, lease_key)
             stream = create_realtime_stream(
-                settings, on_partial=lambda t: self._on_partial(t, gen),
+                settings, on_usage=self.session.record_usage, on_partial=lambda t: self._on_partial(t, gen),
                 on_final=lambda t: self._on_final(t, gen), on_error=lambda m: self._on_error(m, gen),
             )
             await stream.start()

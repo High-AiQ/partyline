@@ -175,6 +175,13 @@ export const SETTINGS: readonly SettingInfo[] = [
     keywords: "disk space clear cache media",
   },
   {
+    id: "setting-desktop-drive-usage",
+    section: "desktop-drive",
+    label: "Usage and cost",
+    description: "Desktop Drive calls, tokens, voice minutes and model rates",
+    keywords: "desktop usage pricing cost history audio stt",
+  },
+  {
     id: "setting-screen-devices",
     section: "desktop-drive",
     label: "Paired computers",

@@ -23,13 +23,14 @@ from .desktop_drive_protocol import (
     Stop,
 )
 from .desktop_drive_settings import DriveSettings, realtime_stt_configured
+from .desktop_drive_usage import SessionMeter, session_usage
 from .op_timing import pushed
 
 SOCKET_ERRORS = (OSError, RuntimeError, WebSocketDisconnect, TimeoutError)
 MAX_TYPE_CHUNK = 250  # At 15 ms per character, allow 3.75 s of the 8 s ACK window for typing.
 
 
-class DriveSession:
+class DriveSession(SessionMeter):
     def __init__(self, hub, device, owner, line_name):
         self.hub = hub
         self.db = hub.runtime.db
@@ -68,6 +69,7 @@ class DriveSession:
         rt_state = (supervisor.state_for(self.realtime_stt_model)
                     if isinstance(supervisor, LocalRealtimeSupervisor) else None)
         return {**self.owner.view(), "session_id": self.id, "line_name": self.line_name,
+                "usage": session_usage(self.db, self.device["owner_id"], self.id),
                 "status": self.status, "text": self.text, "caption": self.caption,
                 "realtime_stt_model": self.realtime_stt_model, "realtime_stt_state": rt_state,
                 "messages": [entry.model_dump() for entry in self.recent_messages()]}
@@ -192,7 +194,7 @@ class DriveSession:
             if not kwargs.get("hands_free"):
                 await self.hud(self.status, exc.detail)
 
-    def submit(self, text=None, audio=None, timeout=60, mime="audio/wav", hands_free=False):
+    def submit(self, text=None, audio=None, timeout=240, mime="audio/wav", hands_free=False):
         if self.stopped or self.busy or self.held or self.audio_meta is not None:
             raise HTTPException(409, f"Desktop busy with {self.owner.owner_label}")
         self.queued = None

@@ -90,6 +90,12 @@ def parse_payload(payload: Any, fallback_language: str = "") -> Transcript:
         duration = _finite(payload.get("duration") or 0)
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         raise bad from None
+    # Compressed takes may only have provider-reported duration in usage.
+    usage = payload.get("usage")
+    if not duration and isinstance(usage, dict):
+        seconds = usage.get("seconds", usage.get("audio_seconds"))
+        if type(seconds) in (int, float) and 0 < seconds < math.inf:
+            duration = seconds
     duration = duration or max(ends, default=0.0)
     text = " ".join(s["text"] for s in segments).strip() if dropped else payload["text"].strip()
     if _silence_phrase(text):

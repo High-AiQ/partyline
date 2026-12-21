@@ -1,4 +1,5 @@
 """The SQLite schema and its append-only migration history; append idempotent entries, never edit."""
+from .desktop_drive_usage_schema import MIGRATIONS as DRIVE_USAGE
 from .db_schema_base import SCHEMA as BASE_SCHEMA
 from .media_rows import SCHEMA as MEDIA_SCHEMA, MIGRATIONS as MEDIA_MIGRATIONS
 from .db_schema_extensions import MIGRATIONS as EXTENSIONS, PRESET_OVERRIDES
@@ -43,8 +44,7 @@ MIGRATIONS = [
     "ALTER TABLE restart_plan ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0",
     # Per-activation ownership keeps a retiring server from overwriting a resumed attachment.
     "ALTER TABLE attachments ADD COLUMN runtime_owner TEXT",
-    # Human accounts. Handles share the mention namespace with attachment names, so uniqueness is
-    # enforced case-insensitively, matching how mentions are routed. Emails are stored lowercased.
+    # Handles are unique case-insensitively across mentions. Emails are stored lowercased.
     """CREATE TABLE IF NOT EXISTS users(
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         email TEXT NOT NULL,
@@ -297,4 +297,4 @@ MIGRATIONS += ["UPDATE task_reviews SET mode='full' WHERE mode='light'",
 ] + PRESET_OVERRIDES + WORKFLOW_MIGRATIONS + WORKFLOW_RESUME_MIGRATIONS + WORKFLOW_LEARNING_MIGRATIONS
 MIGRATIONS += PROCESS_TRAIT_MIGRATIONS + READ_LOG_MIGRATIONS + LIVE_ATTACHMENTS
 MIGRATIONS.append("ALTER TABLE task_reviews ADD COLUMN workspace_plan TEXT NOT NULL DEFAULT '{}'")
-MIGRATIONS += MEDIA_MIGRATIONS + ["ALTER TABLE messages ADD COLUMN reply_to_message_id INTEGER"]
+MIGRATIONS += MEDIA_MIGRATIONS + ["ALTER TABLE messages ADD COLUMN reply_to_message_id INTEGER"] + DRIVE_USAGE

@@ -1,0 +1,154 @@
+import io
+import json
+import unittest
+
+from PIL import Image
+
+from partyline.desktop_drive_tools import (
+    TOOL_TO_VERB,
+    anthropic_tools,
+    chat_completions_tools,
+    crop_roi_jpeg,
+    gemini_tools,
+    openai_tools,
+    validate_tool_call,
+)
+
+
+def make_test_jpeg(width: int = 800, height: int = 600, color=(40, 80, 120)) -> bytes:
+    buf = io.BytesIO()
+    img = Image.new("RGB", (width, height), color)
+    for px in range(min(width, 200)):
+        for py in range(min(height, 100)):
+            img.putpixel((px, py), (220, 40, 40))
+    img.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
+class ToolSchemaAndValidationTests(unittest.TestCase):
+    def test_provider_tool_schemas_cover_all_canonical_tools(self):
+        expected = set(TOOL_TO_VERB)
+        self.assertEqual(len(expected), 17)
+
+        oa = openai_tools()
+        self.assertEqual({t["name"] for t in oa}, expected)
+        self.assertTrue(all(t["type"] == "function" and "parameters" in t for t in oa))
+
+        an = anthropic_tools()
+        self.assertEqual({t["name"] for t in an}, expected)
+        self.assertTrue(all("input_schema" in t for t in an))
+
+        gm = gemini_tools()
+        self.assertEqual(len(gm), 1)
+        decls = gm[0]["functionDeclarations"]
+        self.assertEqual({t["name"] for t in decls}, expected)
+        self.assertNotIn("additionalProperties", json.dumps(gm))
+        by_name = {t["name"]: t for t in decls}
+        self.assertNotIn("parameters", by_name["clear_overlay"])
+        for name, decl in by_name.items():
+            if name != "clear_overlay":
+                self.assertTrue(decl["parameters"]["properties"], name)
+
+        cc = chat_completions_tools()
+        self.assertEqual({t["function"]["name"] for t in cc}, expected)
+        self.assertTrue(all(t["type"] == "function" and "parameters" in t["function"] for t in cc))
+
+    def test_validate_tool_call_canonical_mapping_and_bounds(self):
+        cases = (
+            ("click", {"x": 120.4, "y": 80.6}, ("click", {"x": 120, "y": 81, "button": "left"})),
+            ("click", {"x": -10, "y": 9999, "button": "RIGHT"},
+             ("click", {"x": 0, "y": 719, "button": "right"})),
+            ("double_click", {"x": 50, "y": 60}, ("double", {"x": 50, "y": 60})),
+            ("move", {"x": 10**310, "y": -(10**310)}, ("move", {"x": 1279, "y": 0})),
+            ("drag", {"x1": 1, "y1": 2, "x2": 3000, "y2": -5},
+             ("drag", {"x1": 1, "y1": 2, "x2": 1279, "y2": 0})),
+            ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": -5},
+             ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": -5})),
+            ("type_text", {"text": "   "}, ("type", {"text": "   "})),
+            ("press_key", {"key": "Ctrl + Shift + Tab"}, ("press", {"key": "ctrl+shift+tab"})),
+            ("hold_key", {"key": "Shift"}, ("hold", {"key": "shift"})),
+            ("release_key", {"key": "Shift"}, ("release", {"key": "shift"})),
+            ("wait", {"ms": 250.2}, ("wait", {"ms": 250})),
+            ("zoom", {"x": 640, "y": 360}, ("zoom", {"x": 640, "y": 360, "width": 480, "height": 320})),
+            ("zoom", {"x": 10, "y": 10, "width": 50, "height": 2000},
+             ("zoom", {"x": 10, "y": 10, "width": 160, "height": 720})),
+            ("note", {"text": "Remember section 3"}, ("note", {"text": "Remember section 3"})),
+            ("say", {"text": "Opening panel"}, ("say", {"text": "Opening panel"})),
+            ("ask", {"text": "Proceed?"}, ("ask", {"text": "Proceed?"})),
+            ("overlay", {"text": "Check", "color": "#AA11bb", "size": "lg", "theme": "light"},
+             ("overlay", {"text": "Check", "x": None, "y": None,
+                          "color": "#aa11bb", "size": "lg", "theme": "light"})),
+            ("clear_overlay", {}, ("clear", {})),
+            ("clear_overlay", None, ("clear", {})),
+            ("done", {"text": "All set"}, ("done", {"text": "All set"})),
+        )
+        for name, args, expected in cases:
+            with self.subTest(name=name, args=args):
+                self.assertEqual(validate_tool_call(name, args, 1280, 720), expected)
+
+        active = {"text": "Pinned", "x": 100, "y": 200, "color": "white", "size": "md", "theme": "dark"}
+        self.assertEqual(
+            validate_tool_call("overlay", {"color": "amber"}, 1280, 720, active_overlay=active),
+            ("overlay", {**active, "color": "amber"}),
+        )
+
+    def test_validate_tool_call_rejects_malformed_inputs(self):
+        bad_cases = (
+            ("unknown_tool", {}),
+            ("click", {"x": True, "y": 10}),
+            ("click", {"x": 10, "y": float("nan")}),
+            ("click", {"x": 10, "y": 10, "button": "side"}),
+            ("click", {"x": 10, "y": 10, "extra": 1}),
+            ("click", {"x": 10}),
+            ("scroll", {"x": 10, "y": 10, "dx": 0, "dy": 101}),
+            ("wait", {"ms": -1}),
+            ("wait", {"ms": 5001}),
+            ("press_key", {"key": ";rm -rf"}),
+            ("hold_key", {"key": "ctrl+c"}),
+            ("release_key", {"key": "ctrl+c"}),
+            ("say", {"text": "   "}),
+            ("done", {"text": "\ud800"}),
+            ("note", {"text": "   "}),
+            ("note", {"text": "n" * 501}),
+            ("zoom", {"x": 10, "y": 10, "width": 0}),
+            ("zoom", {"x": 10, "y": 10, "height": -10}),
+            ("overlay", {"color": "red"}),
+            ("overlay", {"text": "ok", "color": "javascript:alert(1)"}),
+            ("clear_overlay", {"extra": True}),
+        )
+        for name, args in bad_cases:
+            with self.subTest(name=name, args=args):
+                with self.assertRaises(ValueError):
+                    validate_tool_call(name, args, 1280, 720)
+
+
+class CropRoiTests(unittest.TestCase):
+    def test_crop_roi_jpeg_centering_clamping_and_errors(self):
+        jpeg = make_test_jpeg(800, 600)
+        crop, region = crop_roi_jpeg(jpeg, 400, 300, 400, 300, 800, 600)
+        self.assertEqual(region, {"x": 200, "y": 150, "width": 400, "height": 300,
+                                  "image_width": 800, "image_height": 600})
+        with Image.open(io.BytesIO(crop)) as img:
+            self.assertEqual(img.size, (400, 300))
+
+        _, tl = crop_roi_jpeg(jpeg, 5, 5, 300, 200, 800, 600)
+        self.assertEqual((tl["x"], tl["y"], tl["width"], tl["height"]), (0, 0, 300, 200))
+        _, br = crop_roi_jpeg(jpeg, 799, 599, 300, 200, 800, 600)
+        self.assertEqual((br["x"], br["y"], br["width"], br["height"]), (500, 400, 300, 200))
+
+        _, min_box = crop_roi_jpeg(jpeg, 400, 300, 40, 40, 800, 600)
+        self.assertEqual((min_box["width"], min_box["height"]), (160, 120))
+        _, max_box = crop_roi_jpeg(jpeg, 400, 300, 2000, 2000, 800, 600)
+        self.assertEqual((max_box["x"], max_box["y"], max_box["width"], max_box["height"]),
+                         (0, 0, 800, 600))
+
+        _, scaled = crop_roi_jpeg(jpeg, 800, 600, 400, 300, 1600, 1200)
+        self.assertEqual((scaled["x"], scaled["y"], scaled["width"], scaled["height"]),
+                         (600, 450, 400, 300))
+        self.assertEqual((scaled["image_width"], scaled["image_height"]), (800, 600))
+
+        tiny = make_test_jpeg(8, 8)
+        for bad_bytes, w, h in ((b"not-a-jpeg", 800, 600), (b"", 800, 600),
+                                (tiny, 8, 8), (jpeg, 0, 600)):
+            with self.assertRaises(ValueError):
+                crop_roi_jpeg(bad_bytes, 10, 10, 200, 200, w, h)
