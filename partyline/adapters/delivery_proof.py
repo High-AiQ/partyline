@@ -15,6 +15,15 @@ _MODAL_FOOTER = re.compile(
     r"trust\s+this\s+(?:directory|folder)|sign\s+in|log\s+in|update\s+available)\b",
     re.IGNORECASE,
 )
+_INTERRUPTED_BANNER = re.compile(
+    r"^(?:[■▪•⚠!]\s*)?(?:conversation|session|turn)\s+interrupted\b",
+    re.IGNORECASE,
+)
+_SECURITY_OR_MENU_DIALOG = re.compile(
+    r"\b(?:trust\s+this\s+(?:directory|folder)|sign\s+in|log\s+in|"
+    r"update\s+available|use\s+(?:arrow|↑|↓)|esc\s+to\s+(?:cancel|interrupt))\b",
+    re.IGNORECASE,
+)
 _ABOVE_CHROME_BLOCKER = re.compile(
     r"^(?:[■▪•⚠!]\s*)?(?:"
     r"(?:conversation|session|turn)\s+interrupted\b|"
@@ -25,9 +34,28 @@ _ABOVE_CHROME_BLOCKER = re.compile(
     r")",
     re.IGNORECASE,
 )
-_TRUNCATION_MARKER = re.compile(r"<truncated \d+ bytes>")
+_TRUNCATION_MARKER = re.compile(r"<truncated (\d+) bytes>")
 _USER_REQUEST_OPEN = "<USER_REQUEST>"
+_USER_REQUEST_CLOSE = "</USER_REQUEST>"
 MIN_TRUNCATED_PREFIX = 512
+TRUNCATED_LENGTH_UNDER_TOLERANCE = 256
+TRUNCATED_LENGTH_OVER_TOLERANCE = 512
+
+
+def codex_interrupted_banner(screen: str) -> bool:
+    """Whether Codex is showing its dismissible interrupted-turn banner (never a security menu)."""
+    lines = [line.strip() for line in screen.splitlines() if line.strip()]
+    if not lines:
+        return False
+    tail = lines[-4:]
+    joined = " ".join(tail)
+    if _SECURITY_OR_MENU_DIALOG.search(joined):
+        return False
+    for line in tail:
+        match = _COMPOSER_LINE.match(line)
+        if match and (body := (match.group("body") or "").strip()) and _MENU_OPTION_BODY.match(body):
+            return False
+    return any(_INTERRUPTED_BANNER.match(line) for line in tail)
 
 
 def codex_composer_ready(screen: str) -> bool:
@@ -55,24 +83,58 @@ def codex_composer_ready(screen: str) -> bool:
 
 
 async def wait_codex_composer_ready(adapter) -> bool:
-    """Wait via PTY change events until Codex's composer is actually ready for input."""
+    """Wait via PTY change events until Codex's composer is ready for input.
+
+    A resumed Codex session can show an interrupted-turn banner that eats the
+    first Enter (docs/lessons.md). Dismiss that banner once with a bare CR so
+    deferred continuation recovers without operator input, while never
+    auto-confirming trust, login, update, or selection menus.
+    """
+    dismissed_banner = False
     while (
         adapter.alive()
         and not getattr(adapter, "_stopping", False)
         and getattr(adapter, "_ready_result", None) is not False
     ):
-        if codex_composer_ready(adapter.screen_text()):
+        screen = adapter.screen_text()
+        if codex_composer_ready(screen):
             return True
+        if not dismissed_banner and codex_interrupted_banner(screen):
+            dismissed_banner = True
+            await adapter._write_all(b"\r")
         await adapter.wait_for_change()
     return False
 
 
-def _truncated_head(content: str) -> str:
-    body = content.lstrip()
+def matches_truncated_payload(
+    raw_text: str,
+    expected_normalized: str,
+    *,
+    expected_bytes: int | None = None,
+    under_tolerance: int = TRUNCATED_LENGTH_UNDER_TOLERANCE,
+    over_tolerance: int = TRUNCATED_LENGTH_OVER_TOLERANCE,
+) -> bool:
+    """Verify a declared-truncated record against the rightmost real truncation boundary."""
+    body = raw_text.lstrip()
     if body.startswith(_USER_REQUEST_OPEN):
         body = body[len(_USER_REQUEST_OPEN):]
-    match = _TRUNCATION_MARKER.search(body)
-    return "" if match is None else " ".join(body[:match.start()].split())
+    for match in reversed(list(_TRUNCATION_MARKER.finditer(body))):
+        head_raw = body[:match.start()]
+        head = " ".join(head_raw.split())
+        if len(head) < MIN_TRUNCATED_PREFIX or not expected_normalized.startswith(head):
+            continue
+        if expected_bytes is not None:
+            omitted = int(match.group(1))
+            tail_raw = body[match.end():].split(_USER_REQUEST_CLOSE, 1)[0]
+            reconstructed = (
+                len(head_raw.strip().encode("utf-8"))
+                + omitted
+                + len(tail_raw.strip().encode("utf-8"))
+            )
+            if not (expected_bytes - under_tolerance <= reconstructed <= expected_bytes + over_tolerance):
+                continue
+        return True
+    return False
 
 
 def paste_payload_matches(
@@ -82,6 +144,7 @@ def paste_payload_matches(
     *,
     truncated: bool = False,
     raw_text: str = "",
+    expected_bytes: int | None = None,
 ) -> bool:
     """Require payload evidence (never marker-only) to prove a JSONL paste receipt."""
     if marker not in observed:
@@ -90,7 +153,6 @@ def paste_payload_matches(
         return True
     if not truncated or not digest:
         return False
-    head = _truncated_head(raw_text)
-    if len(head) < MIN_TRUNCATED_PREFIX:
-        return False
-    return f"{marker} {digest}".startswith(head)
+    return matches_truncated_payload(
+        raw_text, f"{marker} {digest}", expected_bytes=expected_bytes,
+    )

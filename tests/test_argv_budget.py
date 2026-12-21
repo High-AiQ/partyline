@@ -211,9 +211,27 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(transcript_claimed(adapter))
 
         pasted_texts: list[str] = []
+        raw_writes: list[bytes] = []
         rollout_path = sessions_dir / "rollout-2026-12-21-session-lazy.jsonl"
+        banner_active = False
+        screen = ""
+
+        async def simulate_pty_write(data: bytes):
+            nonlocal banner_active, screen
+            raw_writes.append(data)
+            # Simulate real Codex TUI (docs/lessons.md): interrupted banner eats bare CR
+            # to dismiss itself, and drops pastes if anyone writes before it clears.
+            if banner_active and data == b"\r":
+                banner_active = False
+                screen = (
+                    "The build was interrupted yesterday, so I retried it and tests pass.\n"
+                    "› \n"
+                    "  gpt-5.4 · 95% left · ? for shortcuts"
+                )
+                adapter.changed()
 
         async def simulate_codex_lazy_rollout(text: str):
+            self.assertFalse(banner_active, "must dismiss interrupted banner before pasting")
             pasted_texts.append(text)
             # Credit must NOT have happened merely because we wrote to the PTY.
             self.assertEqual(db.get_attachment("codex-lazy")["last_seen"], 0)
@@ -230,9 +248,9 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
             rollout_path.write_text(json.dumps(meta) + "\n" + json.dumps(user_event) + "\n", encoding="utf-8")
             adapter.changed()
 
+        adapter._write_all = simulate_pty_write
         adapter.send_keys = simulate_codex_lazy_rollout
         adapter._fresh = lambda _ts: True
-        screen = ""
         adapter.screen_text = lambda: screen
 
         with (
@@ -249,23 +267,15 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
                 for _ in range(5):
                     await asyncio.sleep(0)
                 self.assertEqual(pasted_texts, [])
+                self.assertEqual(raw_writes, [])
 
-                # 2. Interrupted banner on screen: paste must remain held.
+                # 2. Interrupted banner appears: adapter recovers automatically without operator input
+                # by sending a bare CR to dismiss it, then pastes into the unblocked composer.
+                banner_active = True
                 screen = "■ Conversation interrupted — press Enter to continue\n› "
                 adapter.changed()
-                for _ in range(5):
-                    await asyncio.sleep(0)
-                self.assertEqual(pasted_texts, [])
-                self.assertEqual(db.get_attachment("codex-lazy")["last_seen"], 0)
-
-                # 3. Composer unblocked (even with ordinary reply prose mentioning "interrupted").
-                screen = (
-                    "The build was interrupted yesterday, so I retried it and tests pass.\n"
-                    "› \n"
-                    "  gpt-5.4 · 95% left · ? for shortcuts"
-                )
-                adapter.changed()
                 self.assertTrue(await asyncio.wait_for(delivery, 5.0))
+                self.assertEqual(raw_writes, [b"\r"])
                 self.assertEqual(len(pasted_texts), 1)
                 self.assertIn(payload, pasted_texts[0])
                 self.assertIn(adapter._claim_token, pasted_texts[0])
@@ -296,6 +306,7 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         adapter = event_clock(CodexAdapter(att, AsyncMock(), AsyncMock()))
         alive = True
         adapter.alive = lambda: alive
+        adapter._write_all = AsyncMock()
         adapter.send_keys = AsyncMock()
         adapter.screen_text = lambda: "Do you trust this directory?\n> 1. Yes\n  2. No"
         self.assertFalse(codex_composer_ready(adapter.screen_text()))
@@ -318,11 +329,13 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         for _ in range(5):
             await asyncio.sleep(0)
         adapter.send_keys.assert_not_awaited()
+        adapter._write_all.assert_not_awaited()
 
         alive = False
         adapter.changed()
         self.assertFalse(await asyncio.wait_for(delivery, 2.0))
         adapter.send_keys.assert_not_awaited()
+        adapter._write_all.assert_not_awaited()
         self.assertEqual(db.get_attachment("codex-blk")["last_seen"], 0)
 
     async def test_codex_exit_before_rollout_never_credits_deferred_paste(self):
@@ -376,7 +389,9 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         db.add_attachment("agy-1", "line", "sol", "antigravity", ["agy"], self.tmp.name, "owner-1")
         db.set_cli_session("agy-1", CONV_ID, "owner-1")
         db.set_attachment_status("agy-1", "running", "owner-1")
-        payload = "\u4e2d" * 50_000  # 150,000 UTF-8 bytes
+        # Include a literal `<truncated 1 bytes>` near the front of the unread message to prove
+        # the matcher uses the vendor's actual rightmost truncation boundary, not user prose.
+        payload = "fix <truncated 1 bytes> parser " + ("\u4e2d" * 50_000)  # >150,000 UTF-8 bytes
         msg = db.add_message("line", "greg", "human", f"@sol {payload}")
         posted: list[tuple[str, str, str]] = []
 
@@ -419,7 +434,8 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(adapter._claim_token, pasted[0][:256])
         marker = adapter._jsonl_receipts[0]["marker"]
 
-        # Marker-only, incomplete untruncated, and too-short truncated records must NOT credit.
+        # Marker-only, incomplete untruncated, too-short truncated, and ~4 KB truncated
+        # records (misrepresenting a 150 KB paste) must NOT credit.
         bad_records = (
             {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": marker},
             {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": pasted[0][:300]},
@@ -428,19 +444,27 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
                 "truncated_fields": ["content"],
                 "content": f"<USER_REQUEST>\n{pasted[0][:200]}\n<truncated 149800 bytes>\n</USER_REQUEST>",
             },
+            {
+                "source": "USER_EXPLICIT", "type": "USER_INPUT",
+                "truncated_fields": ["content"],
+                "content": f"<USER_REQUEST>\n{pasted[0][:1000]}\n<truncated 3000 bytes>\n</USER_REQUEST>",
+            },
         )
         for bad in bad_records:
             await adapter._observe_jsonl_paste(bad)
+            await adapter._settle_user_input_record(bad, bad["content"])
             self.assertEqual(db.get_attachment("agy-1")["last_seen"], 0)
 
-        # Real declared-truncated USER_INPUT (~4 KB head) proves BOTH claim and receipt.
+        # Real declared-truncated USER_INPUT (~4 KB head, accurate omitted byte count) proves
+        # BOTH claim and receipt even with literal `<truncated 1 bytes>` in the head prose.
         head = pasted[0][:1000]
+        omitted = utf8_len(pasted[0]) - utf8_len(head)
         record = {
             "source": "USER_EXPLICIT",
             "type": "USER_INPUT",
             "created_at": "2026-12-21T01:00:00Z",
             "truncated_fields": ["content"],
-            "content": f"<USER_REQUEST>\n{head}\n<truncated 149000 bytes>\n</USER_REQUEST>",
+            "content": f"<USER_REQUEST>\n{head}\n<truncated {omitted} bytes>\n</USER_REQUEST>",
         }
         line = json.dumps(record) + "\n"
         if adapter._claim_in_line(line):
@@ -452,7 +476,8 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.get_attachment("agy-1")["last_seen"], msg["id"])
         # Because the activation claim survived truncation, agent speech is relayed, not suppressed.
         await adapter.post("sol", "agent", "processed full backlog")
-        self.assertEqual(posted, [("sol", "agent", "processed full backlog")])
+        agent_posts = [entry for entry in posted if entry[1] == "agent"]
+        self.assertEqual(agent_posts, [("sol", "agent", "processed full backlog")])
 
 
 class FreshBriefingAndAggregateFenceBoundTest(unittest.TestCase):

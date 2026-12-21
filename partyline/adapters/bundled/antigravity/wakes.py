@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from partyline.adapters.bundled.antigravity import logparse
+from partyline.adapters.delivery_proof import matches_truncated_payload
 
 # Antigravity records at most about 4 KB of submitted input. Past that it keeps
 # a verbatim head, replaces the middle with this marker, re-appends a
@@ -124,10 +125,13 @@ class WakeSettlement:
             return True
         if not truncated or not digest.strip():
             return False
-        head = " ".join(self._truncated_head(content).split())
-        if len(head) < MIN_TRUNCATED_PREFIX:
-            return False
-        return " ".join(digest.split()).startswith(head)
+        expected_bytes = len(digest.encode("utf-8"))
+        return matches_truncated_payload(
+            content,
+            " ".join(digest.split()),
+            expected_bytes=expected_bytes,
+            under_tolerance=max(1024, expected_bytes // 8),
+        )
 
     async def _settle_user_input_record(self, record: dict, content: str) -> None:
         """Judge one transcript USER_INPUT record, truncation included."""

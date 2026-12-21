@@ -101,8 +101,8 @@ class JsonlPasteReceipts:
         self._jsonl_receipt_event.clear()
         self._jsonl_receipts.append({
             "digest": _normal(text), "ids": ids, "pasted_at": time.time(),
-            "sequence": self._jsonl_receipt_sequence,
-            "marker": marker, "proven": False,
+            "sequence": self._jsonl_receipt_sequence, "marker": marker,
+            "raw_bytes": len(f"{marker}\n\n{text}".encode()), "proven": False,
         })
         return True
 
@@ -130,13 +130,11 @@ class JsonlPasteReceipts:
         """Settle a paste from structured user text; require payload when opted in."""
         observed = _normal(text)
         strict = getattr(self, "jsonl_paste_require_payload", False)
-        match = next((receipt for receipt in self._jsonl_receipts
-                      if not receipt["proven"] and any(
-                          paste_payload_matches(observed, marker, receipt["digest"],
-                                                truncated=truncated, raw_text=text)
-                          if strict else (marker in observed)
-                          for marker in (receipt["marker"], *receipt.get("retry_markers", ()))
-                      )), None)
+        match = next((r for r in self._jsonl_receipts if not r["proven"] and any(
+            paste_payload_matches(observed, m, r["digest"], truncated=truncated, raw_text=text,
+                                  expected_bytes=r.get("raw_bytes")) if strict else (m in observed)
+            for m in (r["marker"], *r.get("retry_markers", ()))
+        )), None)
         if match is not None:
             match["proven"] = True
         confirm = self.att.get("confirm_delivery_ids")
