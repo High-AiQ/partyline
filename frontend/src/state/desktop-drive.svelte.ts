@@ -37,11 +37,9 @@ export class DesktopDriveState {
   #sameLogin(accountEpoch: number, startedLogin: string): boolean {
     return accountEpoch === this.#accountEpoch && session.loginIdentity() === startedLogin;
   }
-
   #stateMatchesLogin(login: string): boolean {
     return this.#stateLogin === null || this.#stateLogin === login;
   }
-
   #applySnapshot(
     devices: DesktopDevice[],
     active: DesktopActiveSession | null,
@@ -56,9 +54,9 @@ export class DesktopDriveState {
     this.loaded = true;
     if (!wasActive && active) this.barOpen = true;
     if (!active) this.lastResult = null;
+    if (active && ["thinking", "driving", "needs_input"].includes(active.status)) this.error = null;
     this.#pruneApprovalErrors();
   }
-
   async load(): Promise<void> {
     const accountEpoch = this.#accountEpoch;
     const startedLogin = session.loginIdentity();

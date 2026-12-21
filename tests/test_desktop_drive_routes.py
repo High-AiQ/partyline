@@ -107,7 +107,53 @@ class Routes(DesktopFixture):
             self.assertEqual(ws.receive_json()["type"], "pong")
             result = self.client.post(BASE + "/utterance", json={"text": "describe the view"})
             self.assertTrue(result.json()["ok"])
-            self.assertEqual([ws.receive_json()["text"] for _ in range(3)], ["Thinking", "Ready", "Complete"])
+            huds = [ws.receive_json() for _ in range(3)]
+            self.assertEqual([h["text"] for h in huds], ["Thinking", "Ready", "Complete"])
+            self.assertEqual([(m["role"], m["kind"], m["text"]) for m in huds[-1]["messages"]], [
+                ("user", "message", "describe the view"),
+                ("assistant", "reply", "Ready"),
+                ("assistant", "reply", "Complete"),
+            ])
+            active = self.client.get(BASE + "/status").json()["active"]
+            self.assertEqual(len(active["messages"]), 3)
+            self.assertTrue(self.client.post(BASE + "/disconnect").json()["ok"])
+            self.stop(ws)
+
+    def test_ask_and_messages_broadcast_on_desktop_status(self):
+        browser = SimpleNamespace(screen_owner_id=1, send_json=AsyncMock())
+        self.runtime.sockets["line"] = [browser]
+
+        async def ask_plan(*args):
+            yield 'ask "Which account should I use?"\n'
+
+        with self.helper() as (ws, _), patch("partyline.desktop_drive_loop.stream_plan", ask_plan):
+            self.assertEqual(self.client.post(BASE + "/connect", json={"conv_id": "line"}).status_code, 200)
+            sid = self.start(ws)
+            ws.send_bytes(frame(sid))
+            ws.send_json({"type": "ping"})
+            self.assertEqual(ws.receive_json()["type"], "pong")
+            res = self.client.post(BASE + "/utterance", json={"text": "sign me in"}).json()
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["needs_input"])
+            self.assertEqual(res["status"], "needs_input")
+            self.assertEqual(ws.receive_json()["status"], "thinking")
+            final_hud = ws.receive_json()
+            self.assertEqual(final_hud["status"], "idle")
+            self.assertEqual(final_hud["text"], "Which account should I use?")
+            self.assertEqual([(m["role"], m["kind"], m["text"]) for m in final_hud["messages"]], [
+                ("user", "message", "sign me in"),
+                ("assistant", "question", "Which account should I use?"),
+            ])
+            active = self.client.get(BASE + "/status").json()["active"]
+            self.assertEqual(active["status"], "needs_input")
+            self.assertEqual(active["messages"][-1]["kind"], "question")
+            statuses = [call.args[0] for call in browser.send_json.await_args_list
+                        if call.args[0].get("type") == "desktop_status"]
+            self.assertTrue(any(
+                ev["active"] and ev["active"]["status"] == "needs_input"
+                and ev["active"]["messages"][-1]["text"] == "Which account should I use?"
+                for ev in statuses
+            ))
             self.assertTrue(self.client.post(BASE + "/disconnect").json()["ok"])
             self.stop(ws)
 

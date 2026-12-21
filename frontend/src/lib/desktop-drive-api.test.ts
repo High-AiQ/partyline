@@ -13,6 +13,7 @@ import {
   formatDecisionLabel,
   formatStatusLabel,
   sortPendingApprovals,
+  statusDotClass,
   validateDriveSettings,
 } from "./desktop-drive-helpers";
 import { WireEventSchema } from "./events";
@@ -62,8 +63,31 @@ describe("desktop-drive contracts", () => {
       },
     });
     expect(status.active?.status).toBe("driving");
+    expect(status.active?.messages).toEqual([]);
     expect(status.settings.decision_model).toBe("openai:gpt-6-luna");
     expect(status.pending[0]?.req_id).toBe("req-1");
+
+    const needsInputEvent = DesktopStatusEventSchema.parse({
+      type: "desktop_status",
+      devices: status.devices,
+      active: {
+        owner_label: "Human",
+        device_id: "dev-1",
+        conv_id: "conv-1",
+        attachment_id: null,
+        session_id: "sess-1",
+        line_name: "release",
+        status: "needs_input",
+        text: "Which tab?",
+        messages: [
+          { role: "user", text: "close the tab", kind: "message", ts: 10 },
+          { role: "assistant", text: "Which tab?", kind: "question", ts: 11 },
+        ],
+      },
+      pending: [],
+    });
+    expect(needsInputEvent.active?.status).toBe("needs_input");
+    expect(needsInputEvent.active?.messages).toHaveLength(2);
 
     const wsStatus = WireEventSchema.parse({
       type: "desktop_status",
@@ -123,6 +147,15 @@ describe("desktop-drive contracts", () => {
       user_clicks: [],
     });
     expect(result.actions).toHaveLength(1);
+    expect(result.needs_input).toBe(false);
+
+    const askResult = DesktopUtteranceResultSchema.parse({
+      ok: true,
+      status: "needs_input",
+      summary: "Which workspace?",
+      needs_input: true,
+    });
+    expect(askResult.needs_input).toBe(true);
   });
 });
 
@@ -365,6 +398,8 @@ describe("desktop-drive helpers", () => {
   it("formats status/decision labels and sorts current-line approvals first", () => {
     expect(formatStatusLabel("idle")).toBe("Ready");
     expect(formatStatusLabel("driving")).toBe("Driving");
+    expect(formatStatusLabel("needs_input")).toBe("Needs input");
+    expect(statusDotClass("needs_input")).toContain("bg-gold");
     expect(formatDecisionLabel({ model: "local", available: true })).toContain("offline heuristics");
     expect(formatDecisionLabel({ model: "openai-compatible:local", available: true })).toContain(
       "custom URL",

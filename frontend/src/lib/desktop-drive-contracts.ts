@@ -15,8 +15,17 @@ export const DesktopDriveStatusPhaseSchema = z.enum([
   "thinking",
   "driving",
   "paused",
+  "needs_input",
 ]);
 export type DesktopDriveStatusPhase = z.infer<typeof DesktopDriveStatusPhaseSchema>;
+
+export const DesktopChatEntrySchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+  kind: z.enum(["message", "reply", "question", "error"]).default("message"),
+  ts: z.number(),
+});
+export type DesktopChatEntry = z.infer<typeof DesktopChatEntrySchema>;
 
 export const DesktopActiveSessionSchema = z.object({
   owner_label: z.string(),
@@ -27,6 +36,7 @@ export const DesktopActiveSessionSchema = z.object({
   line_name: z.string().nullable().default(null),
   status: DesktopDriveStatusPhaseSchema,
   text: z.string(),
+  messages: z.array(DesktopChatEntrySchema).default([]),
 });
 export type DesktopActiveSession = z.infer<typeof DesktopActiveSessionSchema>;
 
@@ -123,6 +133,7 @@ export const DesktopUtteranceResultSchema = z.object({
   said: z.array(z.string()).default([]),
   actions: z.array(z.record(z.string(), z.unknown())).default([]),
   paused_by_user: z.boolean().default(false),
+  needs_input: z.boolean().default(false),
   user_clicks: z.array(z.record(z.string(), z.unknown())).default([]),
 });
 export type DesktopUtteranceResult = z.infer<typeof DesktopUtteranceResultSchema>;

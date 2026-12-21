@@ -200,11 +200,30 @@ const STATUS_LABELS: Record<DesktopDriveStatusPhase, string> = {
   thinking: "Thinking",
   driving: "Driving",
   paused: "Paused",
+  needs_input: "Needs input",
   disconnected: "Disconnected",
 };
 
 export function formatStatusLabel(status: DesktopDriveStatusPhase): string {
   return STATUS_LABELS[status];
+}
+
+export function statusDotClass(status: DesktopDriveStatusPhase | undefined): string {
+  switch (status) {
+    case "idle":
+      return "bg-green";
+    case "driving":
+    case "thinking":
+      return "bg-copper animate-pulse-led";
+    case "listening":
+      return "bg-sky animate-pulse-led";
+    case "paused":
+      return "bg-gold";
+    case "needs_input":
+      return "bg-gold animate-pulse-led";
+    default:
+      return "bg-cream-faint";
+  }
 }
 
 export function formatDecisionLabel(option: DesktopDecisionOption): string {

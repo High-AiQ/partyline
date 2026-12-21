@@ -4,13 +4,14 @@
   import { desktopDrive } from "../../state/desktop-drive.svelte.js";
   import { pairedDevices } from "../../state/paired-devices.svelte.js";
   import { session } from "../../state/session.svelte.js";
-  import { formatStatusLabel, resolveDeviceName } from "../../lib/desktop-drive-helpers";
+  import { formatStatusLabel, resolveDeviceName, statusDotClass } from "../../lib/desktop-drive-helpers";
   import { tooltip } from "../../lib/tooltip";
   import { browserListenerSources, VoiceListener, type ListeningPhase } from "../../lib/voice-listener";
   import { MIC_CHANGED } from "../../lib/mic-device";
   import { handsFree } from "../../state/hands-free.svelte.js";
   import { wire } from "../../state/wire.svelte.js";
   import { room } from "../../state/room.svelte.js";
+  import DesktopDriveTranscript from "./DesktopDriveTranscript.svelte";
 
   let text = $state("");
   let micPhase = $state<ListeningPhase>("off");
@@ -38,21 +39,9 @@
     active ? resolveDeviceName(desktopDrive.devices, active.device_id, pairedDevices.devices) : "",
   );
   const phaseLabel = $derived(active ? formatStatusLabel(active.status) : "");
-  const dotClass = $derived.by(() => {
-    switch (active?.status) {
-      case "idle":
-        return "bg-green";
-      case "driving":
-      case "thinking":
-        return "bg-copper animate-pulse-led";
-      case "listening":
-        return "bg-sky animate-pulse-led";
-      case "paused":
-        return "bg-gold";
-      default:
-        return "bg-cream-faint";
-    }
-  });
+  const dotClass = $derived(statusDotClass(active?.status));
+  const messages = $derived(active?.messages ?? []);
+  const needsInput = $derived(active?.status === "needs_input");
   const displayError = $derived(micError ?? desktopDrive.error);
   function toggleMic(): void {
     micError = null;
@@ -168,7 +157,9 @@
   >
     <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
       <span
-        class="inline-flex items-center gap-1.5 rounded border border-line bg-ink-3 px-2 py-0.5 text-[10.5px] font-medium"
+        class="inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-[10.5px] font-medium {needsInput
+          ? 'border-gold/55 bg-gold/15 text-gold'
+          : 'border-line bg-ink-3'}"
         data-desktop-live-phase={active.status}
       >
         <span class="size-[7px] rounded-full {dotClass}" aria-hidden="true"></span>
@@ -199,13 +190,19 @@
       </button>
     </div>
 
+    <DesktopDriveTranscript {messages} />
+
     <form class="flex flex-wrap items-center gap-1.5" data-desktop-utterance-form onsubmit={submitText}>
       <label for="desktopDriveUtterance" class="sr-only">Desktop control instruction</label>
       <input
         id="desktopDriveUtterance"
         type="text"
         class="min-w-[160px] flex-1 bg-ink px-2.5 py-1 text-[12px] text-cream placeholder:text-cream-faint"
-        placeholder={recording ? "Pause to send" : "Direct the desktop (e.g. click Submit or scroll down)…"}
+        placeholder={recording
+          ? "Pause to send"
+          : needsInput
+            ? "Reply or tell the desktop what to do next…"
+            : "Direct the desktop (e.g. click Submit or scroll down)…"}
         bind:value={text}
         disabled={desktopDrive.sendingUtterance || recording}
       />

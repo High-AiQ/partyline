@@ -59,6 +59,7 @@ describe("DesktopDriveControl", () => {
       line_name: "ops",
       status: "idle",
       text: "Connected",
+      messages: [],
     });
 
     const component = mount(DesktopDriveControl, { target: document.body });
@@ -93,6 +94,7 @@ describe("DesktopDriveControl", () => {
       line_name: null,
       status: "idle",
       text: "Connected",
+      messages: [],
     });
 
     const component = mount(DesktopDriveControl, { target: document.body });
@@ -129,6 +131,7 @@ describe("DesktopDriveControl", () => {
       line_name: "release",
       status: "driving",
       text: "Clicking Run Tests",
+      messages: [],
     };
 
     const utterance = vi.spyOn(desktopDriveApi, "utteranceText").mockResolvedValue({
@@ -138,6 +141,7 @@ describe("DesktopDriveControl", () => {
       said: [],
       actions: [],
       paused_by_user: false,
+      needs_input: false,
       user_clicks: [],
     });
     const disconnect = vi
@@ -193,6 +197,7 @@ const result = {
   said: [],
   actions: [],
   paused_by_user: false,
+  needs_input: false,
   user_clicks: [],
 };
 
@@ -213,6 +218,7 @@ async function listening() {
     line_name: null,
     status: "idle",
     text: "Connected",
+    messages: [],
   };
   handsFree.update({ pauseMs: 800 });
   const mic = fakeMicStream();
@@ -335,6 +341,87 @@ describe("desktop hands-free", () => {
       storeTokens("access-b", "refresh-b");
       void vad.options.onSpeechEnd?.(new Float32Array(16000));
       expect(send).not.toHaveBeenCalled();
+    } finally {
+      await unmount(component);
+    }
+  });
+});
+
+describe("DesktopDriveLiveBar conversation panel", () => {
+  it("hides the transcript panel when empty and renders You, Agent, Needs input, and Error entries", async () => {
+    desktopDrive.devices = [{ device_id: "dev-1", name: "Workstation", os: "linux" }];
+    desktopDrive.active = {
+      owner_label: "Human",
+      device_id: "dev-1",
+      conv_id: "conv-1",
+      attachment_id: null,
+      session_id: "sess-chat",
+      line_name: "ops",
+      status: "idle",
+      text: "Connected",
+      messages: [],
+    };
+
+    const component = mount(DesktopDriveControl, { target: document.body });
+    try {
+      await settle();
+      expect(document.querySelector("[data-desktop-transcript]")).toBeNull();
+
+      desktopDrive.active = {
+        ...desktopDrive.active,
+        status: "needs_input",
+        text: "Which folder should I export to?",
+        messages: [
+          { role: "user", text: "export the report", kind: "message", ts: 1 },
+          { role: "assistant", text: "Opened the Export dialog.", kind: "reply", ts: 2 },
+          { role: "assistant", text: "Which folder should I export to?", kind: "question", ts: 3 },
+          {
+            role: "assistant",
+            text: "Missing API key for openai on the server. Check Settings → Desktop Drive.",
+            kind: "error",
+            ts: 4,
+          },
+        ],
+      };
+      await settle();
+
+      const phaseBadge = document.querySelector("[data-desktop-live-phase]");
+      expect(phaseBadge?.getAttribute("data-desktop-live-phase")).toBe("needs_input");
+      expect(phaseBadge?.textContent).toContain("Needs input");
+      expect(phaseBadge?.className).toContain("text-gold");
+
+      const transcript = document.querySelector<HTMLDivElement>("[data-desktop-transcript]");
+      expect(transcript).not.toBeNull();
+      const rows = Array.from(document.querySelectorAll("[data-desktop-chat-entry]"));
+      expect(rows.map((row) => row.getAttribute("data-desktop-chat-entry"))).toEqual([
+        "user",
+        "reply",
+        "question",
+        "error",
+      ]);
+      expect(rows[0]?.textContent).toContain("You");
+      expect(rows[0]?.textContent).toContain("export the report");
+      expect(rows[1]?.textContent).toContain("Agent");
+      expect(rows[1]?.textContent).toContain("Opened the Export dialog.");
+      expect(rows[2]?.textContent).toContain("Needs input");
+      expect(rows[2]?.textContent).toContain("Which folder should I export to?");
+      expect(rows[3]?.textContent).toContain("Error");
+      expect(rows[3]?.textContent).toContain("Missing API key for openai");
+      expect(document.querySelector("[title]")).toBeNull();
+
+      // Auto-scroll keeps the transcript pinned to the newest entry.
+      if (transcript) {
+        Object.defineProperty(transcript, "scrollHeight", { configurable: true, value: 420 });
+        desktopDrive.active = {
+          ...desktopDrive.active,
+          messages: [
+            ...desktopDrive.active.messages,
+            { role: "user", text: "Documents", kind: "message", ts: 5 },
+          ],
+        };
+        await settle();
+        expect(transcript.scrollTop).toBe(420);
+      }
     } finally {
       await unmount(component);
     }

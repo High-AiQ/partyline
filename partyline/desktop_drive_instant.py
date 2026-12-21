@@ -14,7 +14,9 @@ SHORTCUTS = {
 
 def instant(text):
     directive = text.strip()
-    phrase = " ".join(directive.lower().rstrip(".!?").split())
+    if not directive or directive.endswith("?"):
+        return None
+    phrase = " ".join(directive.lower().rstrip(".!").split())
     if phrase in SHORTCUTS:
         return "press", {"key": SHORTCUTS[phrase]}
     if match := re.fullmatch(r"scroll (up|down)(?: (\d{1,3}|page))?", phrase):

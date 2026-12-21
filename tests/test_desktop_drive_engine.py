@@ -55,10 +55,12 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(instant("click"), ("click", {"button": "left"}))
         self.assertEqual(instant("right click"), ("click", {"button": "right"}))
         self.assertEqual(instant('type "Hi  there"'), ("type", {"text": "Hi  there"}))
+        self.assertEqual(instant('type "how are you?"'), ("type", {"text": "how are you?"}))
         self.assertEqual(instant("scroll down 4"), ("scroll", {"dx": 0, "dy": -4}))
         self.assertEqual(instant("scroll up")[1]["dy"], 3)
         for phrase in ("click then reload", "press a and b", 'type "a" then click', "click the title",
-                       "scroll up 999", "type unquoted", "find it"):
+                       "scroll up 999", "type unquoted", "find it", "why didn't scroll down work?",
+                       "scroll down?", "undo?", "reload?", "click?", "press enter?"):
             self.assertIsNone(instant(phrase))
 
     def test_grammar(self):
@@ -68,10 +70,12 @@ class ProtocolTests(unittest.TestCase):
             ("click 100 50 middle", {"x": 99, "y": 49, "button": "middle"}),
             ("scroll 5 6 -2 4", {"x": 5, "y": 6, "dx": -2, "dy": 4}),
             ("hold ctrl", {"key": "ctrl"}), ("release ctrl", {"key": "ctrl"}), ("wait 40", {"ms": 40}),
+            ('ask "Which option?"', {"text": "Which option?"}),
         ):
             self.assertEqual(parse_command(line, 100, 50), (line.split()[0], args))
-        for line in ("move", "drag 1 2", "click 1 2 other", "say 3", "wait -1", "wait 5001",
-                     "scroll 1 1 1 999", "press ctrl++q", "run command", "hold ctrl+f"):
+        for line in ("move", "drag 1 2", "click 1 2 other", "say 3", "ask 3", 'ask "   "',
+                     "wait -1", "wait 5001", "scroll 1 1 1 999", "press ctrl++q", "run command",
+                     "hold ctrl+f"):
             with self.assertRaises(ValueError):
                 parse_command(line, 10, 10)
 
@@ -614,3 +618,296 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(result.ok)
             self.assertEqual(result.summary, "Fallback")
             self.assertEqual(calls[0], 2)
+
+    async def test_say_only_reply_succeeds_without_actions_and_deduplicates_done(self):
+        async def say_only(*args):
+            yield 'say "The Save button is disabled because the title is blank."\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", say_only):
+            result = await self.session.run(text="why is Save disabled?")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.status, "done")
+        self.assertFalse(result.needs_input)
+        self.assertEqual(result.actions, [])
+        self.assertEqual(result.summary, "The Save button is disabled because the title is blank.")
+        self.assertEqual(self.session.status, "idle")
+
+        async def repeated_done(*args):
+            yield 'say "Done checking."\ndone "Done checking."\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", repeated_done):
+            result2 = await self.session.run(text="check again")
+        self.assertTrue(result2.ok)
+        entries = [(m["role"], m["kind"], m["text"]) for m in self.session.view()["messages"]]
+        self.assertEqual(entries, [
+            ("user", "message", "why is Save disabled?"),
+            ("assistant", "reply", "The Save button is disabled because the title is blank."),
+            ("user", "message", "check again"),
+            ("assistant", "reply", "Done checking."),
+        ])
+
+    async def test_distinct_long_say_done_and_say_ask_entries_are_preserved(self):
+        prefix = "A" * 520
+
+        async def distinct_long(*args):
+            yield f'say {json.dumps(prefix + " first")}\n'
+            yield f'say {json.dumps(prefix + " second")}\n'
+            yield f'done {json.dumps(prefix + " third")}\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", distinct_long):
+            res = await self.session.run(text="long replies")
+        self.assertTrue(res.ok)
+        assistant = [m for m in self.session.view()["messages"] if m["role"] == "assistant"]
+        self.assertEqual(len(assistant), 3)
+
+        async def say_then_ask(*args):
+            yield 'say "Which file?"\nask "Which file?"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", say_then_ask):
+            res2 = await self.session.run(text="open file")
+        self.assertTrue(res2.needs_input)
+        tail = [(m["role"], m["kind"], m["text"]) for m in self.session.view()["messages"][-2:]]
+        self.assertEqual(tail, [
+            ("assistant", "reply", "Which file?"),
+            ("assistant", "question", "Which file?"),
+        ])
+
+        async def non_verbatim_done(*args):
+            yield 'say "Message"\ndone "Message "\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", non_verbatim_done):
+            res3 = await self.session.run(text="check trailing space")
+        self.assertTrue(res3.ok)
+        tail2 = [(m["role"], m["kind"], m["text"]) for m in self.session.view()["messages"][-2:]]
+        self.assertEqual(tail2, [
+            ("assistant", "reply", "Message"),
+            ("assistant", "reply", "Message"),
+        ])
+
+    async def test_multi_turn_conversation_memory_and_voice_transcript(self):
+        prompts = []
+
+        async def plan(client, settings, prompt, jpeg):
+            prompts.append(json.loads(prompt))
+            if len(prompts) == 1:
+                yield 'done "I see a settings dialog with two tabs."\n'
+            else:
+                yield 'say "Opening the second tab now."\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_loop.transcribe", return_value="what is on screen?"):
+            first = await self.session.run(audio=b"wav-bytes", mime="audio/wav")
+            second = await self.session.run(text="open the second one")
+        self.assertTrue(first.ok)
+        self.assertTrue(second.ok)
+        self.assertEqual(prompts[0]["conversation"], [
+            {"role": "user", "kind": "message", "text": "what is on screen?"},
+        ])
+        self.assertEqual(prompts[1]["conversation"], [
+            {"role": "user", "kind": "message", "text": "what is on screen?"},
+            {"role": "assistant", "kind": "reply", "text": "I see a settings dialog with two tabs."},
+            {"role": "user", "kind": "message", "text": "open the second one"},
+        ])
+        # Rolling cap keeps last 12 entries in Hud/view and truncates overly long entries.
+        for idx in range(20):
+            self.session.record_chat("user", f"msg-{idx} " + "x" * 600, "message")
+        recent = self.session.view()["messages"]
+        self.assertEqual(len(recent), 12)
+        self.assertTrue(recent[-1]["text"].endswith("…"))
+        self.assertLessEqual(len(recent[-1]["text"]), 500)
+
+    async def test_ask_returns_needs_input_and_preserves_helper_compatibility(self):
+        from partyline_helper.drive_hud import Card, render
+
+        async def ask_plan(*args):
+            yield 'ask "Which workspace should I select?"\n'
+
+        # Legacy 1.13.0 helper (capabilities=["drive"]) gets wire status "idle" so render() never crashes.
+        self.session.device["capabilities"] = ["drive"]
+        with patch("partyline.desktop_drive_loop.stream_plan", ask_plan):
+            result = await self.session.run(text="switch workspace")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.status, "needs_input")
+        self.assertTrue(result.needs_input)
+        self.assertEqual(result.summary, "Which workspace should I select?")
+        self.assertEqual(self.session.status, "needs_input")
+        self.assertEqual(self.session.view()["status"], "needs_input")
+        self.assertEqual(self.session.view()["messages"][-1]["kind"], "question")
+        wire_hud = self.sent[-1]
+        self.assertEqual(wire_hud["status"], "idle")
+        self.assertEqual(wire_hud["text"], "Which workspace should I select?")
+        self.assertEqual(wire_hud["messages"][-1]["kind"], "question")
+        self.assertEqual(render(Card.from_hud(wire_hud)).size, (386, 218))
+
+        # Newer helper advertising drive_needs_input receives status="needs_input" directly.
+        self.session.device["capabilities"] = ["drive", "drive_needs_input"]
+        with patch("partyline.desktop_drive_loop.stream_plan", ask_plan):
+            result2 = await self.session.run(text="try again")
+        self.assertTrue(result2.needs_input)
+        self.assertEqual(self.sent[-1]["status"], "needs_input")
+
+    async def test_pending_ask_routes_shortcut_like_answers_through_planner(self):
+        seen_prompts = []
+
+        async def ask_plan(*args):
+            yield 'ask "What title should I enter?"\n'
+
+        async def answer_plan(client, settings, prompt, jpeg):
+            seen_prompts.append(json.loads(prompt))
+            yield 'done "Entered title Undo"\n'
+
+        # Text answer matching a shortcut ("Undo") must go to the planner, not send ctrl+z.
+        with patch("partyline.desktop_drive_loop.stream_plan", ask_plan):
+            self.assertTrue((await self.session.run(text="set the title")).needs_input)
+
+        # If the planner fails (e.g. HTTP 429) or cancels while answering, retrying "Undo" must
+        # still route through the planner instead of firing ctrl+z.
+        req = httpx.Request("POST", "https://api.openai.com/v1/responses")
+        rate_limited = httpx.HTTPStatusError("429", request=req, response=httpx.Response(429, request=req))
+
+        async def fail_429(*args):
+            if False:
+                yield ""
+            raise rate_limited
+
+        with patch("partyline.desktop_drive_loop.stream_plan", fail_429):
+            failed = await self.session.run(text="Undo")
+        self.assertFalse(failed.ok)
+        self.assertEqual(failed.actions, [])
+        self.assertTrue(self.session.awaiting_input)
+
+        with patch("partyline.desktop_drive_loop.stream_plan", answer_plan):
+            res = await self.session.run(text="Undo")
+        self.assertTrue(res.ok)
+        self.assertEqual(res.actions, [])
+        self.assertEqual(seen_prompts[-1]["instruction"], "Undo")
+
+        # Voice STT answer matching a shortcut must also route to the planner.
+        with patch("partyline.desktop_drive_loop.stream_plan", ask_plan):
+            self.assertTrue((await self.session.run(text="set another title")).needs_input)
+        with patch("partyline.desktop_drive_loop.stream_plan", answer_plan), \
+                patch("partyline.desktop_drive_loop.transcribe", return_value="Undo"):
+            res_stt = await self.session.run(audio=b"wav", mime="audio/wav")
+        self.assertTrue(res_stt.ok)
+        self.assertEqual(res_stt.actions, [])
+        self.assertEqual(seen_prompts[-1]["instruction"], "Undo")
+
+        # HUD audio transitions status to listening before execute() starts; still routes to planner.
+        with patch("partyline.desktop_drive_loop.stream_plan", ask_plan):
+            self.assertTrue((await self.session.run(text="third title")).needs_input)
+        with patch("partyline.desktop_drive_loop.stream_plan", answer_plan), \
+                patch("partyline.desktop_drive_loop.transcribe", return_value="Undo"):
+            for final in (False, True):
+                meta, data = decode_binary(packet(2, b"12", session_id=self.session.id, sample_rate=16000,
+                                                  channels=1, format="pcm16", final=final))
+                await self.session.audio_chunk(meta, data)
+            await asyncio.wait_for(self.session.task, 1)
+        self.assertTrue(self.session.result.ok)
+        self.assertEqual(self.session.result.actions, [])
+        self.assertEqual(seen_prompts[-1]["instruction"], "Undo")
+
+        # Once answered, normal shortcut execution resumes.
+        with patch("partyline.desktop_drive_loop.stream_plan") as plan:
+            normal = await self.session.run(text="Undo")
+        self.assertTrue(normal.ok)
+        self.assertEqual(normal.actions, [{"verb": "press", "args": {"key": "ctrl+z"}}])
+        plan.assert_not_called()
+
+    async def test_safe_specific_error_messages_never_leak_secrets(self):
+        from partyline.desktop_drive_stt import VoicePresetUnavailableError
+
+        # 1. Missing provider key.
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "anthropic:claude-haiku-5-5",
+            "decision_model": "local",
+        })
+        res = await self.session.run(text="describe the screen")
+        self.assertFalse(res.ok)
+        self.assertEqual(
+            res.summary,
+            "Missing API key for anthropic on the server. Check Settings → Desktop Drive.",
+        )
+        self.assertEqual(self.session.view()["messages"][-1]["kind"], "error")
+
+        # 2. HTTP status error from planner (must never leak API key or response body).
+        req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+        resp = httpx.Response(
+            429,
+            request=req,
+            text='{"error":"rate limited sk-secret-token-999"}',
+        )
+        with patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-secret-token-999"}):
+            client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: resp))
+            with patch("partyline.desktop_drive_loop.httpx.AsyncClient", return_value=client):
+                res = await self.session.run(text="describe the screen")
+        self.assertFalse(res.ok)
+        self.assertEqual(
+            res.summary,
+            "Planner anthropic returned HTTP 429. Check the model ID and provider account.",
+        )
+        self.assertNotIn("sk-secret-token-999", res.summary)
+        self.assertNotIn("sk-secret-token-999", json.dumps(self.sent))
+
+        # 3. Unavailable voice preset (fixed safe reasons, never leaking raw config/device markers).
+        from partyline.asr_presets import Broken
+        from partyline.desktop_drive_stt import (
+            VOICE_REASON_CONFIG,
+            VOICE_REASON_DEVICE,
+            VOICE_REASON_UNAVAILABLE,
+        )
+        from partyline.transcriber import Transcriber, TranscribeSettings
+
+        bad_local = Transcriber(TranscribeSettings(device="secret-config-marker-999"))
+        bad_local._installed = lambda: True
+        with patch("partyline.desktop_drive_stt.shared_registry") as registry:
+            registry.return_value.get.return_value = bad_local
+            res = await self.session.run(audio=b"wav", mime="audio/wav")
+        self.assertEqual(res.summary, f"Voice transcription failed: {VOICE_REASON_DEVICE}")
+        self.assertNotIn("secret-config-marker-999", res.summary)
+        self.assertNotIn("secret-config-marker-999", json.dumps(self.sent))
+        self.assertNotIn("secret-config-marker-999", json.dumps(self.session.view()["messages"]))
+
+        broken = Broken("openai-compatible", "secret-broken-marker-777")
+        with patch("partyline.desktop_drive_stt.shared_registry") as registry:
+            registry.return_value.get.return_value = broken
+            res = await self.session.run(audio=b"wav", mime="audio/wav")
+        self.assertEqual(res.summary, f"Voice transcription failed: {VOICE_REASON_CONFIG}")
+        self.assertNotIn("secret-broken-marker-777", res.summary)
+
+        with patch("partyline.desktop_drive_loop.transcribe",
+                   side_effect=VoicePresetUnavailableError("raw-unmapped-secret")):
+            res = await self.session.run(audio=b"wav", mime="audio/wav")
+        self.assertEqual(res.summary, f"Voice transcription failed: {VOICE_REASON_UNAVAILABLE}")
+        self.assertNotIn("raw-unmapped-secret", res.summary)
+
+        with patch("partyline.desktop_drive_loop.transcribe", return_value="   "):
+            res = await self.session.run(audio=b"wav", mime="audio/wav")
+        self.assertEqual(res.summary, "Didn't catch any speech — try speaking a bit louder.")
+
+        # 4. No screen frame received yet.
+        self.session.latest = None
+        self.session.changed.clear()
+        with patch.object(self.session, "frame_for_turn", side_effect=TimeoutError):
+            res = await self.session.run(text="what do you see?")
+        self.assertEqual(res.summary, "No screen frame received from the helper yet.")
+
+        # 5. Unparseable planner output.
+        self.session.frame(*decode_binary(frame(self.session.id)))
+        async def gibberish(*args):
+            yield "Here is my plan: click the red button\n"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", gibberish):
+            res = await self.session.run(text="click the red button")
+        self.assertEqual(res.summary, "Planner reply could not be understood as desktop commands.")
+
+        # 6. Turn limit reached.
+        async def endless(*args):
+            yield "move 0 0\n"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", endless), \
+                patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
+            res = await self.session.run(text="keep trying")
+        self.assertEqual(
+            res.summary,
+            "Reached the step limit before finishing — let me know how you want to continue.",
+        )

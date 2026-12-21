@@ -163,6 +163,7 @@ describe("desktopDrive reactive store", () => {
       line_name: "dev",
       status: "idle",
       text: "Connected",
+      messages: [],
     });
     vi.spyOn(desktopDriveApi, "utteranceText").mockResolvedValue({
       ok: true,
@@ -171,6 +172,7 @@ describe("desktopDrive reactive store", () => {
       said: [],
       actions: [],
       paused_by_user: false,
+      needs_input: false,
       user_clicks: [],
     });
     vi.spyOn(desktopDriveApi, "utteranceAudio").mockResolvedValue({
@@ -180,6 +182,7 @@ describe("desktopDrive reactive store", () => {
       said: [],
       actions: [],
       paused_by_user: false,
+      needs_input: false,
       user_clicks: [],
     });
     vi.spyOn(desktopDriveApi, "disconnect").mockResolvedValue({ ok: true, status: "disconnected" });
@@ -210,6 +213,7 @@ describe("desktopDrive reactive store", () => {
       line_name: "ops",
       status: "idle",
       text: "Connected",
+      messages: [],
     };
 
     let resolveDisconnect!: (value: { ok: true; status: "disconnected" }) => void;
@@ -232,6 +236,7 @@ describe("desktopDrive reactive store", () => {
         line_name: "ops",
         status: "idle",
         text: "Connected to Studio",
+        messages: [],
       },
       pending: [],
     });
@@ -275,6 +280,7 @@ describe("desktopDrive reactive store", () => {
         line_name: "new-line",
         status: "idle",
         text: "Ready on New Desk",
+        messages: [],
       },
       pending: [],
     });
@@ -288,6 +294,7 @@ describe("desktopDrive reactive store", () => {
       line_name: "old-line",
       status: "idle",
       text: "Old secret text",
+      messages: [],
     });
     const result = await approving;
 
@@ -313,6 +320,7 @@ describe("desktopDrive reactive store", () => {
       line_name: "ops",
       status: "idle",
       text: "Ready on A",
+      messages: [],
     };
 
     const fetchMock = vi.fn((path: string) => {
@@ -330,6 +338,7 @@ describe("desktopDrive reactive store", () => {
             line_name: "ops",
             status: "idle",
             text: "Ready on B",
+            messages: [],
           },
           pending: [],
         });
@@ -381,6 +390,7 @@ describe("desktopDrive reactive store", () => {
       line_name: "ops",
       status: "idle",
       text: "Ready on A",
+      messages: [],
     };
 
     let utteranceCalls = 0;
@@ -450,6 +460,7 @@ describe("desktopDrive reactive store", () => {
       line_name: "ops",
       status: "idle",
       text: "Ready on A",
+      messages: [],
     };
 
     const fetchMock = vi.fn((path: string) => {
@@ -466,6 +477,7 @@ describe("desktopDrive reactive store", () => {
             line_name: "ops",
             status: "idle",
             text: "Ready on B",
+            messages: [],
           },
           pending: [],
         });
@@ -538,6 +550,7 @@ describe("desktopDrive reactive store", () => {
         line_name: "alice-line",
         status: "idle",
         text: "Alice secret",
+        messages: [],
       },
       pending: [],
       settings: {
@@ -588,6 +601,7 @@ describe("desktopDrive reactive store", () => {
         line_name: "ops",
         status: "idle",
         text: "Connected",
+        messages: [],
       },
       pending: [],
     });
@@ -625,6 +639,7 @@ describe("desktopDrive reactive store", () => {
         line_name: "ops",
         status: "driving",
         text: "Clicking button",
+        messages: [],
       },
       pending: [],
     });
@@ -645,6 +660,7 @@ describe("desktopDrive reactive store", () => {
             line_name: "ops",
             status: "driving",
             text: "Typing query",
+            messages: [],
           },
           pending: [],
         });
@@ -699,6 +715,7 @@ describe("desktopDrive reactive store", () => {
       line_name: "ops",
       status: "idle" as const,
       text: "Connected",
+      messages: [],
     };
 
     // 1. Delayed Connect after WS reported helper disconnected (active: null).
@@ -806,5 +823,34 @@ describe("desktopDrive reactive store", () => {
       status: "driving",
       text: "Typing command",
     });
+  });
+
+  it("syncs needs_input phase and conversation messages via desktop_status and clears stale errors", () => {
+    desktopDrive.error = "Previous error";
+    desktopDrive.applyEvent(
+      WireEventSchema.parse({
+        type: "desktop_status",
+        devices: [{ device_id: "d1", name: "Workstation", os: "linux" }],
+        active: {
+          owner_label: "Human",
+          device_id: "d1",
+          conv_id: "c1",
+          attachment_id: null,
+          session_id: "sess-conv",
+          line_name: "ops",
+          status: "needs_input",
+          text: "Which account should I open?",
+          messages: [
+            { role: "user", text: "open my inbox", kind: "message", ts: 1 },
+            { role: "assistant", text: "Which account should I open?", kind: "question", ts: 2 },
+          ],
+        },
+        pending: [],
+      }) as Parameters<typeof desktopDrive.applyEvent>[0],
+    );
+
+    expect(desktopDrive.active?.status).toBe("needs_input");
+    expect(desktopDrive.active?.messages).toHaveLength(2);
+    expect(desktopDrive.error).toBeNull();
   });
 });

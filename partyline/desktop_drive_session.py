@@ -10,7 +10,15 @@ from fastapi import HTTPException, WebSocketDisconnect
 
 from .desktop_drive_events import Owner
 from .desktop_drive_loop import Result, execute
-from .desktop_drive_protocol import Command, Hud, Start, Stop
+from .desktop_drive_protocol import (
+    HUD_CHAT_ENTRIES,
+    MAX_CHAT_ENTRY_CHARS,
+    ChatEntry,
+    Command,
+    Hud,
+    Start,
+    Stop,
+)
 from .desktop_drive_stt import as_wav
 from .op_timing import pushed
 from .transcriber import DEFAULT_MAX_BYTES
@@ -40,12 +48,30 @@ class DriveSession:
         self.ack_seq = -1
         self.changed = asyncio.Event()
         self.clicks = deque(maxlen=16)
+        self.chat = deque(maxlen=24)
+        self.awaiting_input = False
         self.audio = bytearray()
         self.audio_meta = None
 
+    def record_chat(self, role, text, kind="message"):
+        cleaned = text.strip()
+        if not cleaned:
+            return
+        if len(cleaned) > MAX_CHAT_ENTRY_CHARS:
+            cleaned = cleaned[:MAX_CHAT_ENTRY_CHARS - 1].rstrip() + "…"
+        self.chat.append(ChatEntry(role=role, text=cleaned, kind=kind, ts=time.time()))
+
+    def recent_messages(self, limit=HUD_CHAT_ENTRIES):
+        return list(self.chat)[-limit:]
+
+    def conversation_history(self, limit=HUD_CHAT_ENTRIES):
+        return [{"role": entry.role, "kind": entry.kind, "text": entry.text}
+                for entry in self.recent_messages(limit)]
+
     def view(self):
         return {**self.owner.view(), "session_id": self.id, "line_name": self.line_name,
-                "status": self.status, "text": self.text}
+                "status": self.status, "text": self.text,
+                "messages": [entry.model_dump() for entry in self.recent_messages()]}
 
     async def send(self, message):
         async with asyncio.timeout(3):
@@ -67,8 +93,11 @@ class DriveSession:
         if self.stopped and status != "disconnected":
             return
         self.status, self.text = status, text
-        await self.send(Hud(status=status, text=text, session_id=self.id, target=target,
-                            owner_label=self.owner.owner_label, line_name=self.line_name))
+        wire_status = ("idle" if status == "needs_input"
+                       and "drive_needs_input" not in self.device.get("capabilities", ()) else status)
+        await self.send(Hud(status=wire_status, text=text, session_id=self.id, target=target,
+                            owner_label=self.owner.owner_label, line_name=self.line_name,
+                            messages=self.recent_messages()))
         self.hub.changed(self.device["owner_id"])
 
     def frame(self, meta, data):
