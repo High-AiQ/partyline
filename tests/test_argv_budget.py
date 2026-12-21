@@ -269,10 +269,23 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(pasted_texts, [])
                 self.assertEqual(raw_writes, [])
 
-                # 2. Interrupted banner appears: adapter recovers automatically without operator input
-                # by sending a bare CR to dismiss it, then pastes into the unblocked composer.
+                # 2. Partial redraw showing ONLY the banner (before composer/footer or a menu
+                # finishes drawing) must NOT queue a bare CR yet.
                 banner_active = True
-                screen = "■ Conversation interrupted — press Enter to continue\n› "
+                screen = "■ Conversation interrupted — press Enter to continue"
+                adapter.changed()
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                self.assertEqual(raw_writes, [])
+                self.assertEqual(pasted_texts, [])
+
+                # 3. Full interrupted-banner TUI frame (composer + status footer) finishes drawing:
+                # adapter recovers automatically with a single bare CR, then pastes the backlog.
+                screen = (
+                    "■ Conversation interrupted — press Enter to continue\n"
+                    "› \n"
+                    "  gpt-5.4 · 95% left · ? for shortcuts"
+                )
                 adapter.changed()
                 self.assertTrue(await asyncio.wait_for(delivery, 5.0))
                 self.assertEqual(raw_writes, [b"\r"])
@@ -325,18 +338,29 @@ class ResumeArgvBudgetAndReceiptsTest(unittest.IsolatedAsyncioTestCase):
             "The build was interrupted yesterday, I fixed it.\n› \n  gpt-5.4 · 92% left"
         ))
 
-        # Banner still visible above a `>` selection menu must NEVER receive Enter.
+        # Redraw sequence: banner-only first (before foreground menu draws), then the menu.
+        # Neither frame may receive Enter!
+        banner_only = "■ Conversation interrupted"
         banner_with_menu = (
             "■ Conversation interrupted\n"
             "Choose an action:\n"
             "> 1. Approve\n"
             "  2. Deny"
         )
+        self.assertFalse(codex_interrupted_banner(banner_only))
         self.assertFalse(codex_interrupted_banner(banner_with_menu))
         self.assertFalse(codex_composer_ready(banner_with_menu))
-        adapter.screen_text = lambda: banner_with_menu
+        screen = banner_only
+        adapter.screen_text = lambda: screen
 
         delivery = track_continuation(runtime, adapter, "codex-blk", [msg], timeout=5.0)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        adapter.send_keys.assert_not_awaited()
+        adapter._write_all.assert_not_awaited()
+
+        screen = banner_with_menu
+        adapter.changed()
         for _ in range(5):
             await asyncio.sleep(0)
         adapter.send_keys.assert_not_awaited()

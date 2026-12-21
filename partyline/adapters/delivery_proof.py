@@ -26,8 +26,9 @@ _SECURITY_OR_MENU_DIALOG = re.compile(
     re.IGNORECASE,
 )
 _SELECTION_LINE = re.compile(r"^(?:[>❯]\s*\S|\d+[.)]\s+\S)")
-_STATUS_FOOTER_LINE = re.compile(
-    r"^(?:›(?:\s*)$|.*(?:\?\s*for\s+shortcuts|\d+%\s+left|context\s+left).*)$",
+_EMPTY_COMPOSER_LINE = re.compile(r"^›\s*$")
+_CODEX_STATUS_FOOTER = re.compile(
+    r"(?:\?\s*for\s+shortcuts|\d+%\s+left|context\s+left)",
     re.IGNORECASE,
 )
 _ABOVE_CHROME_BLOCKER = re.compile(
@@ -68,8 +69,19 @@ def codex_interrupted_banner(screen: str) -> bool:
             banner_idx = idx
     if banner_idx is None:
         return False
-    # Positive focus check: only an empty `›` composer or Codex status footer may follow.
-    return all(_STATUS_FOOTER_LINE.match(line) for line in tail[banner_idx + 1:])
+    # Affirmative focus check: the complete bottom widget frame (both an empty `›`
+    # composer and Codex's status footer, with no other widget rows) must be drawn
+    # below the banner so a partial redraw before a menu never receives Enter.
+    after = tail[banner_idx + 1:]
+    if not after:
+        return False
+    has_composer = any(_EMPTY_COMPOSER_LINE.match(line) for line in after)
+    has_footer = any(_CODEX_STATUS_FOOTER.search(line) for line in after)
+    only_frame_chrome = all(
+        _EMPTY_COMPOSER_LINE.match(line) or _CODEX_STATUS_FOOTER.search(line)
+        for line in after
+    )
+    return has_composer and has_footer and only_frame_chrome
 
 
 def codex_composer_ready(screen: str) -> bool:
