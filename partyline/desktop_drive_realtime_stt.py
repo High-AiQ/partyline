@@ -39,9 +39,8 @@ class RealtimeTranscriptionStream:
                  max_idle_audio_s: float = DEFAULT_MAX_IDLE_AUDIO_S,
                  handshake_timeout: float = 10.0, openai_url: str = OPENAI_REALTIME_URL, call_later=None):
         self.meter = SpeechMeter(settings.realtime_stt_model, on_usage)
-        self.settings, self.on_partial = settings, on_partial
-        self.on_final, self.on_error = on_final, on_error
-        self.silence_duration_s, self.silence_rms = silence_duration_s, silence_rms
+        self.settings, self.on_partial, self.on_final = settings, on_partial, on_final
+        self.on_error, self.silence_duration_s, self.silence_rms = on_error, silence_duration_s, silence_rms
         self.transcript_idle_s, self.max_idle_audio_s = transcript_idle_s, max_idle_audio_s
         self.handshake_timeout, self.openai_url, self._call_later = handshake_timeout, openai_url, call_later
         self.provider, _, self.model = settings.realtime_stt_model.partition(":")
@@ -49,7 +48,8 @@ class RealtimeTranscriptionStream:
         self.vad = AdaptiveEndpoint(silence_duration_s=silence_duration_s, base_rms=silence_rms,
                                     max_idle_audio_s=max_idle_audio_s)
         self.ws = self.recv_task = self.commit_task = self.silence_timer = self.transcript_idle_timer = None
-        self.closed, self.partial, self._tail, self._deferred_pcm = False, "", None, deque(maxlen=64)
+        self.closed, self.partial, self._tail = False, "", None
+        self._deferred_pcm, self._send_lock = deque(maxlen=64), asyncio.Lock()
         self._has_audio = self._generation_open = False
         self._awaiting_done = self._flushing = self._deferred_final = False
 
@@ -70,13 +70,11 @@ class RealtimeTranscriptionStream:
             self.ws = await websockets.connect(uri, additional_headers=headers or None,
                                                open_timeout=self.handshake_timeout, close_timeout=5)
             if self.provider == "openai":
-                await self._send_json({"type": "session.update", "session": {
-                    "type": "transcription", "audio": {"input": {
-                        "format": {"type": "audio/pcm", "rate": OPENAI_SAMPLE_RATE},
-                        "transcription": {"model": self.model},
-                        "turn_detection": {"type": "server_vad", "silence_duration_ms": 450},
-                    }},
-                }})
+                audio = {"format": {"type": "audio/pcm", "rate": OPENAI_SAMPLE_RATE},
+                         "transcription": {"model": self.model},
+                         "turn_detection": {"type": "server_vad", "silence_duration_ms": 450}}
+                await self._send_json({"type": "session.update",
+                                       "session": {"type": "transcription", "audio": {"input": audio}}})
             else:
                 await self._await_session_created()
                 await self._send_json({"type": "session.update", "model": self.model})
@@ -137,37 +135,43 @@ class RealtimeTranscriptionStream:
         return self._has_audio
 
     async def commit(self) -> None:
-        self._cancel_timers()
-        if not self._has_audio or self.closed:
-            return
-        self._has_audio = False
-        self.vad.reset_utterance()
-        self.meter.commit()
-        payload: dict = {"type": "input_audio_buffer.commit"}
-        if self.provider != "openai":
-            self._generation_open, self._awaiting_done = False, True
-            payload["final"] = True
-        await self._send_json(payload)
+        async with self._send_lock:
+            self._cancel_timers()
+            if not self._has_audio or self.closed:
+                return
+            self._has_audio = False
+            self.vad.reset_utterance()
+            self.meter.commit()
+            payload: dict = {"type": "input_audio_buffer.commit"}
+            if self.provider != "openai":
+                self._generation_open, self._awaiting_done = False, True
+                payload["final"] = True
+            await self._send_json(payload)
 
     async def _append_pcm(self, pcm: bytes) -> None:
-        if self.provider != "openai" and not self._generation_open:
-            await self._send_json({"type": "input_audio_buffer.commit"})
-            self._generation_open = True
-        self._has_audio = True
-        await self._send_json({"type": "input_audio_buffer.append",
-                               "audio": base64.b64encode(pcm).decode("ascii")})
-        self.meter.seconds += len(pcm) / (2 * self.target_rate)
-        if self.provider != "openai":
-            self._track_silence(pcm)
+        async with self._send_lock:
+            if self.closed:
+                return
+            if self.provider != "openai" and self._awaiting_done:
+                self._deferred_pcm.append(pcm)
+                return
+            if self.provider != "openai" and not self._generation_open:
+                await self._send_json({"type": "input_audio_buffer.commit"})
+                self._generation_open = True
+            self._has_audio = True
+            await self._send_json({"type": "input_audio_buffer.append",
+                                   "audio": base64.b64encode(pcm).decode("ascii")})
+            self.meter.seconds += len(pcm) / (2 * self.target_rate)
+            if self.provider != "openai":
+                self._track_silence(pcm)
 
     async def send_audio(self, data: bytes, sample_rate: int, channels: int, *, final: bool = False) -> None:
         if self.closed or self.ws is None:
             return
-        defer = self.provider != "openai" and (self._awaiting_done or self._flushing)
         if data:
             pcm, self._tail = resample_pcm16(data, sample_rate, self.target_rate, channels, self._tail)
             if pcm:
-                if defer:
+                if self.provider != "openai" and (self._awaiting_done or self._flushing):
                     self._deferred_pcm.append(pcm)
                     self._deferred_final = self._deferred_final or final
                     return
@@ -175,8 +179,8 @@ class RealtimeTranscriptionStream:
         if final:
             if self.provider != "openai" and (self._awaiting_done or self._flushing):
                 self._deferred_final = True
-                return
-            await self.commit()
+            else:
+                await self.commit()
 
     def _track_silence(self, pcm: bytes) -> None:
         has_text = bool(self.partial.strip())
@@ -255,16 +259,12 @@ class RealtimeTranscriptionStream:
     async def _flush_deferred(self) -> None:
         self._awaiting_done, self._flushing = False, True
         try:
-            if not self._deferred_pcm:
-                self._deferred_final = False
-                return
-            await self._send_json({"type": "input_audio_buffer.commit"})
-            self._generation_open = True
             while self._deferred_pcm and not self.closed and not self._awaiting_done:
                 await self._append_pcm(self._deferred_pcm.popleft())
-            if self._deferred_final and not self._awaiting_done:
-                self._deferred_final = False
-                await self.commit()
+            if not self._awaiting_done:
+                deferred_final, self._deferred_final = self._deferred_final, False
+                if deferred_final and self._has_audio:
+                    await self.commit()
         finally:
             self._flushing = False
 

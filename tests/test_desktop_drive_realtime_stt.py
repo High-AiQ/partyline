@@ -605,6 +605,73 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(commits), 2)
         self.assertEqual(finals, ["next command"])
 
+    async def test_transcript_idle_commit_waits_for_inflight_append_accounting(self):
+        wire = []
+        usage_events = []
+        finals = []
+        append2_paused = asyncio.Event()
+        release_drain = asyncio.Event()
+        appends = 0
+
+        class PausingWS:
+            async def send(self, raw: str) -> None:
+                nonlocal appends
+                msg = json.loads(raw)
+                wire.append(msg)
+                if msg["type"] == "input_audio_buffer.append":
+                    appends += 1
+                    if appends == 2:
+                        append2_paused.set()
+                        await release_drain.wait()
+
+            async def close(self) -> None:
+                return None
+
+        async def noop(_text):
+            return None
+
+        async def on_final(text):
+            finals.append(text)
+
+        clock = _FakeTimerClock()
+        settings = DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL)
+        stream = RealtimeTranscriptionStream(
+            settings, on_partial=noop, on_final=on_final,
+            on_usage=lambda **kw: usage_events.append(kw),
+            silence_duration_s=5.0, transcript_idle_s=1.0, call_later=clock.call_later,
+        )
+        stream.ws = PausingWS()
+        stream._generation_open = True
+
+        chunk = _tone_pcm16(1280, 600)  # 80 ms at 16 kHz
+        await stream.send_audio(chunk, 16000, 1)
+        await stream._handle_event({"type": "transcription.delta", "delta": "open"})
+
+        # Pause append #2 mid-send (written to wire, awaiting drain), then fire the 1.0 s idle timer.
+        append2_task = asyncio.create_task(stream.send_audio(chunk, 16000, 1))
+        await asyncio.wait_for(append2_paused.wait(), 2.0)
+        clock.advance(1.0)
+        await asyncio.sleep(0)
+        # Timer-driven commit must wait for append #2 accounting instead of committing only 0.08 s.
+        self.assertIsNotNone(stream.commit_task)
+        self.assertFalse(stream.commit_task.done())
+        self.assertEqual([m["type"] for m in wire],
+                         ["input_audio_buffer.append", "input_audio_buffer.append"])
+
+        release_drain.set()
+        await asyncio.wait_for(append2_task, 2.0)
+        await asyncio.wait_for(stream.commit_task, 2.0)
+        self.assertEqual([m["type"] for m in wire], [
+            "input_audio_buffer.append", "input_audio_buffer.append", "input_audio_buffer.commit",
+        ])
+        self.assertTrue(wire[-1].get("final"))
+
+        await stream._handle_event({"type": "transcription.done", "text": "open"})
+        await stream.close()
+        self.assertEqual(finals, ["open"])
+        self.assertEqual(len(usage_events), 1)
+        self.assertAlmostEqual(usage_events[0]["audio_seconds"], 0.16, places=6)
+
     def test_adaptive_endpoint_preserves_speech_and_floor_adaptation(self):
         # 1. Immediate speech at 1200 RMS (240 ms) followed by 560 ms at 0 RMS must commit at 0.55 s.
         vad1 = AdaptiveEndpoint(silence_duration_s=0.55, base_rms=300.0)
