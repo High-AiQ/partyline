@@ -162,8 +162,9 @@ async def _plan(client, session, settings, instruction, result):
                 await _act(session, result, verb, args)
                 actions += 1
         if ask_prompt is not None:
-            if not overlay_used:
-                await session.set_overlay(text=_clip_overlay(ask_prompt))
+            clipped = _clip_overlay(ask_prompt)
+            if not (overlay_used and last_overlay_text and _clip_overlay(last_overlay_text) == clipped):
+                await session.set_overlay(text=clipped)
             session.awaiting_input = True
             session.record_chat("assistant", ask_prompt, "question")
             await session.hud("needs_input", ask_prompt)
@@ -247,10 +248,7 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False)
             if shortcut := (None if answering else instant(text)):
                 failure = "Desktop command failed"
                 await _act(session, result, *shortcut)
-                summary = "Done"
-                session.record_chat("assistant", summary, "reply")
-                await session.hud("idle", summary)
-                needs_input = False
+                summary, needs_input = await _finish_step(session, "Done")
             else:
                 planner_vendor = settings.planner_model.split(":", 1)[0]
                 failure = "Could not complete the directive. Check the screen and planner settings."

@@ -195,6 +195,9 @@ class Routes(DesktopFixture):
                 ws.send_json({"type": "drive_cmd_ack", "session_id": sid, "cmd_id": cmd["cmd_id"],
                               "ok": True})
                 self.assertTrue(future.result().json()["ok"])
+                overlay = ws.receive_json()
+                self.assertEqual((overlay["type"], overlay["action"], overlay["text"]),
+                                 ("drive_overlay", "set", "Done"))
                 self.assertEqual(ws.receive_json()["status"], "idle")
             self.assertTrue(self.client.post(LINE + "/release", headers=self.agent).json()["ok"])
             self.stop(ws)

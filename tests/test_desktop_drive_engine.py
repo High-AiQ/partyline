@@ -1280,17 +1280,18 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
         self.assertEqual([m["text"] for m in overlays], ["Submitting form now"])
 
-        # 5. Timeout and step-limit errors replace stale overlay text with amber error overlay.
+        # 5. Simulated timeout and step-limit errors replace stale overlay text with amber overlay.
         self.hub.runtime.db.get_setting.return_value = None
         await self.session.set_overlay(text="Stale text before timeout")
         self.sent.clear()
 
-        async def slow_plan(*args):
-            await asyncio.sleep(5)
-            yield 'done "Never"\n'
+        async def timed_out_plan(*args):
+            if False:
+                yield ""
+            raise TimeoutError
 
-        with patch("partyline.desktop_drive_loop.stream_plan", slow_plan):
-            res = await self.session.run(text="wait forever", timeout=0.05)
+        with patch("partyline.desktop_drive_loop.stream_plan", timed_out_plan):
+            res = await self.session.run(text="wait forever")
         self.assertEqual(res.status, "timeout")
         overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
         self.assertEqual([(m["text"], m["color"]) for m in overlays], [
@@ -1312,3 +1313,39 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             "Reached the step limit before finishing — let me know how you want to continue.",
             "amber",
         )])
+
+        # 6. Instant shortcut clears stale overlay with "Done".
+        await self.session.set_overlay(text="Stale text before shortcut")
+        self.sent.clear()
+        res = await self.session.run(text="enter")
+        self.assertTrue(res.ok)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([m["text"] for m in overlays], ["Done"])
+        self.assertEqual(self.session.active_overlay["text"], "Done")
+
+        # 7. Explicit overlay followed by a different ask shows the question; matching overlay keeps style.
+        self.sent.clear()
+
+        async def overlay_then_different_ask(*args):
+            yield 'overlay {"text": "Earlier note", "color": "amber"}\n'
+            yield 'ask "Should I continue?"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", overlay_then_different_ask):
+            res = await self.session.run(text="check and confirm")
+        self.assertTrue(res.needs_input)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([m["text"] for m in overlays], ["Earlier note", "Should I continue?"])
+        self.assertEqual(self.session.active_overlay["text"], "Should I continue?")
+
+        self.session.awaiting_input = False
+        self.sent.clear()
+
+        async def overlay_then_matching_ask(*args):
+            yield 'overlay {"text": "Should I continue?", "color": "amber"}\n'
+            yield 'ask "Should I continue?"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", overlay_then_matching_ask):
+            res = await self.session.run(text="confirm styled")
+        self.assertTrue(res.needs_input)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual([(m["text"], m["color"]) for m in overlays], [("Should I continue?", "amber")])
