@@ -98,8 +98,10 @@ class ProtocolTests(unittest.TestCase):
                      'overlay {"text": "ok", "x": NaN}',
                      'overlay {"text": "ok", "y": Infinity}',
                      'overlay {"text": "ok", "unknown": 1}',
-                     "press ;rm -rf", "click bad coords", "wait -0.5", "wait 5000.5",
-                     "scroll 1 1 0 100.5"):
+                     "press ;rm -rf", "click bad coords", "click\tbad coords",
+                     "wait -0.5", "wait 5000.5", "scroll 1 1 0 100.5",
+                     'type "unterminated', "type 'unterminated",
+                     'type "a" then click', "type 'a' 'b'", "say 'don't'"):
             with self.assertRaises(ValueError):
                 parse_command(line, 10, 10)
 
@@ -151,6 +153,22 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(
             parse_command('overlay {"x": null}', 1280, 720, active_overlay=active),
             ("overlay", {**active, "x": None}),
+        )
+        # Restating the active overlay text preserves omitted position/size/theme.
+        styled = {
+            "text": "Yes, I can hear you", "x": 120, "y": 80,
+            "color": "white", "size": "lg", "theme": "light",
+        }
+        self.assertEqual(
+            parse_command('overlay {"text": "Yes, I can hear you", "color": "red"}',
+                          1280, 720, active_overlay=styled),
+            ("overlay", {**styled, "color": "red"}),
+        )
+        # Huge JSON integers clamp instead of overflowing float conversion.
+        huge = "1" + "0" * 310
+        self.assertEqual(
+            parse_command(f'overlay {{"text": "Hi", "x": {huge}, "y": -{huge}}}', 1280, 720),
+            ("overlay", {"text": "Hi", "x": 1279, "y": 0, "color": "white", "size": "md", "theme": "dark"}),
         )
 
 
@@ -1123,8 +1141,8 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.actions, [])
         self.assertEqual(res.summary, "Yes, I can hear you clearly.")
         self.assertEqual(self.session.active_overlay["text"], "Yes, I can hear you clearly.")
-        self.assertTrue(any("verb='Yes,'" in line for line in logs.output))
-        self.assertFalse(any("clearly" in line for line in logs.output))
+        self.assertTrue(any("verb='<unknown>'" in line for line in logs.output))
+        self.assertFalse(any("Yes" in line or "clearly" in line for line in logs.output))
 
         # Resilient search turn with float coords, uppercase verb, unquoted type, quoted key, spaced combo.
         async def search_turn(*args):
@@ -1145,9 +1163,11 @@ class EngineTests(unittest.IsolatedAsyncioTestCase):
             {"verb": "press", "args": {"key": "enter"}},
         ])
 
-        # Invalid action syntax and mixed prose+commands still fail closed.
+        # Invalid action syntax (including tab-separated and malformed quotes) and mixed prose fail closed.
         for bad_turn in (
             "click bad coords\n",
+            "click\tbad coords\n",
+            'type "unterminated\n',
             'overlay {"color": "notacolor"}\n',
             "press ;rm -rf\n",
             '{"color": "red"}\n',

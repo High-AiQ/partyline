@@ -13,6 +13,7 @@ from .desktop_drive_commands import (
     MAX_OVERLAY_TEXT,
     MAX_TURNS,
     command_lines,
+    diagnostic_verb,
     is_plain_text_line,
     parse_command,
 )
@@ -107,7 +108,7 @@ async def _plan(client, session, settings, instruction, result):
                         line, frame.width, frame.height, active_overlay=session.active_overlay,
                     )
                 except ValueError as exc:
-                    logger.warning("desktop drive unparsed planner line verb=%r", line.split(" ", 1)[0][:32])
+                    logger.warning("desktop drive unparsed planner line verb=%r", diagnostic_verb(line))
                     if actions or overlay_used or last_said is not None or not is_plain_text_line(line):
                         raise _SafeFailure(_UNPARSED) from exc
                     plain_lines.append(line)
