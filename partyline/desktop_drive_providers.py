@@ -14,6 +14,8 @@ from .desktop_drive_tools import ToolCall, tools_for_vendor
 OPENAI_RESPONSE_ERRORS = {"error", "response.failed", "response.incomplete", "response.refusal.done"}
 _CHAT_TOOL_FINISH = frozenset({"tool_calls", "stop", "function_call"})
 _CHAT_BAD_FINISH = frozenset({"length", "content_filter"})
+_ANTHROPIC_GOOD_STOP = frozenset({"tool_use", "end_turn", "stop_sequence"})
+_ANTHROPIC_BAD_STOP = frozenset({"max_tokens", "refusal"})
 _GEMINI_BAD_FINISH = frozenset({"MAX_TOKENS", "SAFETY", "RECITATION", "MALFORMED_FUNCTION_CALL"})
 MAX_TOOL_ARG_CHARS = 32768
 
@@ -105,7 +107,8 @@ def _append_chunk(entry: dict, part) -> None:
 
 class _StreamParser:
     def __init__(self, vendor: str):
-        self.vendor, self.blocks, self.chat_tools, self.emitted, self.usage = vendor, {}, {}, set(), {}
+        self.vendor, self.blocks, self.chat_tools = vendor, {}, {}
+        self.emitted, self.ready, self.usage = set(), [], {}
 
     def _note_usage(self, **fields):
         self.usage.update({k: v for k, v in fields.items() if v is not None})
@@ -113,10 +116,9 @@ class _StreamParser:
     def usage_dict(self) -> dict | None:
         if not self.usage:
             return None
-        return {"input_tokens": self.usage.get("input_tokens", 0),
-                "cached_tokens": self.usage.get("cached_tokens", 0),
-                "output_tokens": self.usage.get("output_tokens", 0),
-                "provider_cost_usd": self.usage.get("provider_cost_usd")}
+        u = self.usage
+        return {"input_tokens": u.get("input_tokens", 0), "cached_tokens": u.get("cached_tokens", 0),
+                "output_tokens": u.get("output_tokens", 0), "provider_cost_usd": u.get("provider_cost_usd")}
 
     def flush_chat_tools(self) -> list[ToolCall]:
         out = [ToolCall(self.chat_tools[i]["name"], _parse_args("".join(self.chat_tools[i]["chunks"])))
@@ -125,7 +127,7 @@ class _StreamParser:
         return out
 
     def has_pending_tools(self) -> bool:
-        return bool(self.chat_tools or self.blocks)
+        return bool(self.chat_tools or self.blocks or self.ready)
 
     def _emit_openai_fn(self, item, fallback_key: str) -> ToolCall | None:
         if not isinstance(item, dict) or item.get("type") != "function_call":
@@ -155,18 +157,18 @@ class _StreamParser:
                 items.append(delta)
         elif kind == "response.output_item.done":
             if tool := self._emit_openai_fn(event.get("item"), str(len(self.emitted))):
-                items.append(tool)
+                self.ready.append(tool)
         elif kind == "response.completed":
             resp = event.get("response") or {}
             for pos, item in enumerate(resp.get("output") or ()):
                 if tool := self._emit_openai_fn(item, f"out-{pos}"):
-                    items.append(tool)
+                    self.ready.append(tool)
+            items.extend(self.ready)
+            self.ready.clear()
             if isinstance(u := resp.get("usage"), dict):
-                self._note_usage(
-                    input_tokens=_num(u.get("input_tokens")),
-                    cached_tokens=_num((u.get("input_tokens_details") or {}).get("cached_tokens")),
-                    output_tokens=_num(u.get("output_tokens")),
-                )
+                cached = (u.get("input_tokens_details") or {}).get("cached_tokens")
+                self._note_usage(input_tokens=_num(u.get("input_tokens")), cached_tokens=_num(cached),
+                                 output_tokens=_num(u.get("output_tokens")))
             return items, True
         return items, False
 
@@ -174,14 +176,17 @@ class _StreamParser:
         kind = event.get("type") or event_name
         items: list[str | ToolCall] = []
         if kind in ("message_start", "message_delta"):
-            delta = event.get("delta") or {}
-            if kind == "message_delta" and delta.get("stop_reason") in ("max_tokens", "refusal"):
-                raise ValueError("planner stream failed")
             u = (event.get("message") or {}).get("usage") if kind == "message_start" else event.get("usage")
             if isinstance(u, dict):
                 self._note_usage(input_tokens=_num(u.get("input_tokens")),
                                  cached_tokens=_num(u.get("cache_read_input_tokens")),
                                  output_tokens=_num(u.get("output_tokens")))
+            if kind == "message_delta" and (reason := (event.get("delta") or {}).get("stop_reason")):
+                if reason in _ANTHROPIC_BAD_STOP or (self.ready and reason not in _ANTHROPIC_GOOD_STOP):
+                    raise ValueError("planner stream failed")
+                if reason in _ANTHROPIC_GOOD_STOP and self.ready:
+                    items.extend(self.ready)
+                    self.ready.clear()
         elif kind == "content_block_start":
             block = event.get("content_block") or {}
             if block.get("type") == "tool_use":
@@ -192,7 +197,7 @@ class _StreamParser:
             if block := self.blocks.pop(int(event.get("index", 0)), None):
                 raw = "".join(block["chunks"])
                 arg_src = raw if raw.strip() else (block["initial"] or {})
-                items.append(ToolCall(block["name"], _parse_args(arg_src)))
+                self.ready.append(ToolCall(block["name"], _parse_args(arg_src)))
         else:
             delta = event.get("delta") or {}
             if delta.get("type") == "input_json_delta":
@@ -243,8 +248,7 @@ class _StreamParser:
             if reason := choice.get("finish_reason"):
                 if reason in _CHAT_BAD_FINISH or (self.chat_tools and reason not in _CHAT_TOOL_FINISH):
                     raise ValueError("planner stream failed")
-                if self.chat_tools:
-                    items.extend(self.flush_chat_tools())
+                items.extend(self.flush_chat_tools())
         return items, False
 
 
@@ -277,21 +281,17 @@ async def stream_plan(client, settings, prompt, jpeg, *, zoom_jpeg=None, zoom_re
                 elif line.startswith("event:"):
                     event_name = line[6:].strip()
                 elif line.startswith("data:"):
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        if parser.has_pending_tools():
-                            raise ValueError("planner stream truncated")
-                        _emit_usage(on_usage, parser)
-                        return
-                    if not data:
+                    if not (data := line[5:].strip()):
                         continue
+                    if data == "[DONE]":
+                        completed = True
+                        break
                     items, done = parser.feed(json.loads(data), event_name)
                     for item in items:
                         yield item
                     if done:
                         completed = True
-                        _emit_usage(on_usage, parser)
-                        return
+                        break
         if parser.has_pending_tools() or (vendor == "openai" and not completed):
             raise ValueError("planner stream truncated")
         _emit_usage(on_usage, parser)

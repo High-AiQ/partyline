@@ -103,7 +103,7 @@ async def _plan(client, session, settings, instruction, result):
         prompt = build_turn_prompt(session, frame, instruction, result.actions, notes, active_zoom, nudge)
         nudge, actions, meta_steps = None, 0, 0
         done_summary = ask_prompt = last_overlay_text = last_said = None
-        overlay_used = used_tools = False
+        overlay_used = overlay_cmd = used_tools = False
         said_before, plain_lines = len(result.said), []
         stream_ctx = open_plan_stream(
             stream_plan, client, settings, prompt, jpeg, on_usage=on_usage,
@@ -131,10 +131,12 @@ async def _plan(client, session, settings, instruction, result):
                 elif verb == "ask":
                     ask_prompt = args["text"]
                 elif verb == "overlay":
-                    overlay_used, last_overlay_text = True, args["text"]
+                    overlay_used = overlay_cmd = True
+                    last_overlay_text = args["text"]
                     await session.set_overlay(**args)
                 elif verb == "clear":
-                    overlay_used, last_overlay_text = True, None
+                    overlay_used = overlay_cmd = True
+                    last_overlay_text = None
                     await session.clear_overlay()
                 elif verb == "note":
                     notes.append(args["text"].strip())
@@ -192,20 +194,22 @@ async def _plan(client, session, settings, instruction, result):
             idle_turns, say_nudged, wait_frame = 0, False, True
             continue
         wait_frame = False
-        if not say_nudged and meta_steps and not overlay_used:
-            idle_turns += 1
+        idle_turns += 1
+        if not say_nudged and not overlay_cmd and meta_steps:
             if idle_turns < _MAX_IDLE_META_TURNS:
                 continue
             if len(result.said) > said_before:
                 return await _idle_said(session, result)
             raise _SafeFailure(_STEP_LIMIT)
-        if len(result.said) > said_before and not overlay_used:
-            if not say_nudged and turn + 1 < MAX_TURNS:
+        if len(result.said) > said_before and not overlay_cmd:
+            if not say_nudged and idle_turns < _MAX_IDLE_META_TURNS and turn + 1 < MAX_TURNS:
                 say_nudged, nudge = True, CONTINUATION_NUDGE
                 continue
             return await _idle_said(session, result)
         if overlay_used:
             return await _finish_step(session, last_overlay_text or "Cleared overlay", overlay_used=True)
+        if overlay_cmd and len(result.said) > said_before:
+            return await _idle_said(session, result)
         if plain_lines and (summary := "\n".join(plain_lines).strip()) and len(summary) <= 4096:
             result.said.append(summary)
             return await _finish_step(session, summary)
