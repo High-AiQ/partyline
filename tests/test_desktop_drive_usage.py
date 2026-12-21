@@ -19,7 +19,8 @@ from partyline.desktop_drive_settings import DriveSettings, LOCAL_NEMOTRON_MODEL
 from partyline.desktop_drive_stt import transcribe
 from partyline.desktop_drive_tools import ToolCall, usage_hook
 from partyline.desktop_drive_usage import (
-    RateTable, extract_provider_usage, record_usage, save_rates, session_usage, usage_summary,
+    RateTable, backfill_default_rates, extract_provider_usage, record_usage, save_rates,
+    session_usage, usage_summary,
 )
 from partyline.desktop_drive_usage_schema import MIGRATIONS
 from tests.test_desktop_drive_routes import DesktopFixture
@@ -142,6 +143,67 @@ class UsageTests(DesktopFixture):
         totals = session_usage(self.db, 1, "s")
         self.assertEqual((totals["cost_usd"], totals["cached_tokens"], totals["audio_seconds"]), (1, 5, 0))
         record_usage(None, 1, "s", role="stt", vendor="local", model="local")
+
+    def test_latest_preset_default_rates(self):
+        expected = {
+            ("openai", "gpt-6-luna"): .555,
+            ("openai", "gpt-6.1-terra"): 5.525,
+            ("openai", "gpt-6.2-sol"): 11.05,
+            ("openai", "gpt-6.3-astra"): 44.20,
+            ("anthropic", "claude-haiku-5-5"): .5525,
+            ("gemini", "gemini-4-hydrogen"): 8.2875,
+            ("gemini", "gemini-helium"): 8.2875,
+            ("gemini", "gemini-4-neon"): 16.575,
+        }
+        for (vendor, model), cost in expected.items():
+            sid = f"{vendor}:{model}"
+            record_usage(self.db, 1, sid, role="planner", vendor=vendor, model=model,
+                         input_tokens=1_000_000, cached_tokens=500_000, output_tokens=1_000_000)
+            totals = session_usage(self.db, 1, sid)
+            self.assertEqual((totals["priced_calls"], totals["unpriced_calls"]), (1, 0))
+            self.assertAlmostEqual(totals["cost_usd"], cost)
+        record_usage(self.db, 1, "unknown", role="planner", vendor="openai", model="custom-unpriced-model",
+                     input_tokens=1_000_000, cached_tokens=500_000, output_tokens=1_000_000)
+        unknown = session_usage(self.db, 1, "unknown")
+        self.assertEqual(
+            (unknown["priced_calls"], unknown["unpriced_calls"], unknown["cost_usd"]), (0, 1, 0.0)
+        )
+
+    def test_retroactive_backfill_default_rates(self):
+        now = time.time()
+        rows = [
+            (now, 1, "legacy", "planner", "openai", "gpt-6-luna",
+             1_000_000, 500_000, 1_000_000, 0.0, None, 0, None),
+            (now, 1, "legacy", "planner", "openai", "gpt-6-luna", 0, 0, 0, 0.0, None, 0, None),
+            (now, 1, "legacy", "planner", "openai", "custom-unpriced-model",
+             1_000_000, 0, 0, 0.0, None, 0, None),
+            (now, 1, "legacy", "decision", "gemini", "gemini-helium", 1_000_000, 0, 0, 0.0, 9.0, 1, None),
+            (now, 1, "other-legacy", "planner", "openai", "gpt-6-luna",
+             1_000_000, 500_000, 1_000_000, 0.0, None, 0, None),
+        ]
+        for row in rows:
+            self.db._exec(
+                "INSERT INTO desktop_drive_usage(ts, owner_id, session_id, role, vendor, model,"
+                " input_tokens, cached_tokens, output_tokens, audio_seconds, cost_usd, priced, base_cost_usd)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                row,
+            )
+        scoped = session_usage(self.db, 1, "legacy")
+        self.assertEqual((scoped["priced_calls"], scoped["unpriced_calls"]), (2, 2))
+        self.assertAlmostEqual(scoped["cost_usd"], .555 + 9.0)
+        other_priced = [r["priced"] for r in self.db._exec(
+            "SELECT priced FROM desktop_drive_usage WHERE session_id='other-legacy'"
+        )]
+        self.assertEqual(other_priced, [0])
+        first = usage_summary(self.db, 1)
+        backfill_default_rates(self.db, 1)
+        self.assertEqual((first["totals"]["priced_calls"], first["totals"]["unpriced_calls"]), (3, 2))
+        self.assertAlmostEqual(first["totals"]["cost_usd"], .555 + .555 + 9.0)
+        # Removing a custom override falls back to the backfilled built-in default rate.
+        save_rates(self.db, 1, RateTable(rates={"gemini:gemini-helium": {"input_per_1m": 9}}))
+        save_rates(self.db, 1, RateTable(rates={}))
+        after = usage_summary(self.db, 1)
+        self.assertAlmostEqual(after["totals"]["cost_usd"], .555 + .555 + 1.50)
 
 
 class CaptureTests(unittest.IsolatedAsyncioTestCase):
