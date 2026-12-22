@@ -266,6 +266,42 @@ class PriorityTests(unittest.TestCase):
         self.assertIn("Find", names)
         self.assertNotIn("tab29", names)
 
+    def test_native_focus_does_not_displace_the_breadth_first_prefix(self):
+        items, truncated = tree(node(name="first"), node(name="second", focused=True), max_elements=1)
+        self.assertEqual([i["name"] for i in items], ["first"])
+        self.assertTrue(truncated)
+
+    def test_focused_chrome_comes_before_ordinary_chrome(self):
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=tuple(
+            node(name=f"tab{n}", rect=(5 + n * 11, 5, 15 + n * 11, 25), focused=n == 9) for n in range(12)))
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(
+            row(CHECK, n, top=100) for n in range(6)))
+        names = [i["name"] for i in tree(bar, page)[0]]
+        self.assertEqual(names[7], "tab9")
+        self.assertEqual(names[8:11], ["tab0", "tab1", "tab2"])
+
+    def test_the_address_bar_is_the_edit_showing_the_page_url_even_when_another_edit_is_wider(self):
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            node(EDIT, name="Search tabs", rect=(100, 5, 900, 25)),
+            *[node(name=f"tab{n}", rect=(5 + n * 11, 30, 15 + n * 11, 50)) for n in range(30)],
+            node(EDIT, name="Address", rect=(300, 50, 400, 58), value="example.test/page")))
+        page = node(DOC, name="Title", rect=(0, 60, 1000, 500), value="https://www.example.test/page/",
+                    children=tuple(row(CHECK, n, top=100) for n in range(10)))
+        names = [i["name"] for i in tree(bar, page, max_elements=40)[0]]
+        self.assertEqual(names[11], "Address")
+
+    def test_the_address_bar_survives_an_earlier_chrome_item_failing_the_byte_cap(self):
+        def fat(n, top):
+            return node(CHECK, name="x" * 200, value="y" * 200, automation_id="z" * 200,
+                        rect=(10, top + n * 2, 50, top + n * 2 + 2))
+        page = node(DOC, name="u", rect=(0, 60, 1000, 500), children=tuple(fat(n, 60) for n in range(98)))
+        chrome = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            *[fat(n, 300) for n in range(10)], node(EDIT, name="Address", rect=(300, 5, 700, 25))))
+        items, truncated = tree(page, chrome, max_elements=250)
+        self.assertTrue(truncated)
+        self.assertEqual(items[-1]["name"], "Address")
+        self.assertLess(sum(1 for i in items if i["name"] == "x" * 200), 108)
+
     def test_native_app_without_a_document_keeps_plain_breadth_first_order(self):
         buttons = [node(name=f"b{n}", rect=(10, 10 + n * 8, 50, 14 + n * 8)) for n in range(40)]
         inside = node(CHECK, name="in", rect=(10, 10, 40, 30))

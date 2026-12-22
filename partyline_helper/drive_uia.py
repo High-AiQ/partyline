@@ -146,35 +146,54 @@ def collect(root, geometry, crop, deadline):
     return found, document, truncated
 
 
+def bare(url):
+    url = str(url or "").strip().lower()
+    for prefix in ("https://", "http://"):
+        url = url.removeprefix(prefix)
+    return url.removeprefix("www.").rstrip("/")
+
+
+def address_bar(chrome, page):
+    """The chrome Edit showing the page's address, else the widest chrome Edit; None without one."""
+    edits = [n for n, i in enumerate(chrome) if i["role"] == "Edit"]
+    urls = {bare(i.get(k)) for i in page if i["role"] == "Document" for k in ("value", "name")} - {""}
+    shown = [n for n in edits if bare(chrome[n].get("value")) in urls]
+    if shown or not edits:
+        return shown[0] if shown else None
+    return max(edits, key=lambda n: chrome[n]["w"])
+
+
 def prioritise(found, limit):
-    """For a browser (a Document exists): dialogs, then page content, then a capped slice of the
-    chrome around it. The focused control and the address bar (the widest chrome Edit) are always
-    kept. Returns (items, dropped_by_cap)."""
+    """For a browser (a Document exists): dialogs, then page content, then the focused control and the
+    address bar, then a capped slice of the rest of the chrome. Returns (items, protected, dropped_by_cap)."""
     dialog = [i for i, d, _ in found if d]
     page = [i for i, d, p in found if p and not d]
     chrome = [i for i, d, p in found if not (d or p)]
     room = max(0, limit - len(dialog) - len(page))
     controls = sum(1 for i in page if i["role"] in INTERACTIVE and i["role"] != "Document")
     allowed = room if controls < MIN_PAGE else min(room, MAX_CHROME, max(MIN_CHROME, limit // 4))
-    keep = {n for n, i in enumerate(chrome) if i["focused"]}
-    edits = [n for n, i in enumerate(chrome) if i["role"] == "Edit"]
-    if edits and allowed > 0:
-        keep.add(max(edits, key=lambda n: chrome[n]["w"]))
+    must = {n for n, i in enumerate(chrome) if i["focused"]}
+    bar = address_bar(chrome, page)
+    if bar is not None and allowed > 0:
+        must.add(bar)
+    keep = set(must)
     for n in range(len(chrome)):
         if len(keep) >= allowed:
             break
         keep.add(n)
-    return dialog + page + [c for n, c in enumerate(chrome) if n in keep], len(keep) < len(chrome)
+    ordered = [chrome[n] for n in sorted(must)] + [c for n, c in enumerate(chrome) if n in keep - must]
+    kept = {id(i) for i in dialog + page + ordered if i["focused"]} | {id(chrome[n]) for n in must}
+    return dialog + page + ordered, kept, len(keep) < len(chrome)
 
 
-def budget(items, limit):
-    """Keep items in order under the element and byte caps; a focused item is never displaced."""
+def budget(items, limit, protected=frozenset()):
+    """Keep items in order under the element and byte caps; protected items are never displaced."""
     cost = [len(json.dumps(dict(i, id=999))) + 2 for i in items]
-    left_n = sum(1 for i in items if i["focused"])
-    left_b = sum(c for c, i in zip(cost, items, strict=True) if i["focused"])
+    left_n = sum(1 for i in items if id(i) in protected)
+    left_b = sum(c for c, i in zip(cost, items, strict=True) if id(i) in protected)
     kept, size, full, cap = [], 2, False, MAX_BYTES - ENVELOPE
     for item, c in zip(items, cost, strict=True):
-        if item["focused"]:
+        if id(item) in protected:
             left_n, left_b = left_n - 1, left_b - c
             ok = len(kept) < limit and size + c <= cap
         else:
@@ -192,8 +211,11 @@ def snapshot(root, geometry, *, max_elements=120, crop=None, deadline=None):
     """Viewport-clipped, page-first element list under node, time and byte caps: (elements, truncated)."""
     limit = max(1, min(250, max_elements)) if type(max_elements) is int else 120
     found, document, truncated = collect(root, geometry, crop_rect(crop, geometry), deadline)
-    items, capped = prioritise(found, limit) if document else ([i for i, _, _ in found], False)
-    elements, dropped = budget(items, limit)
+    if document:
+        items, protected, capped = prioritise(found, limit)
+    else:  # native apps: plain breadth-first prefix
+        items, protected, capped = [i for i, _, _ in found], frozenset(), False
+    elements, dropped = budget(items, limit, protected)
     return elements, truncated or capped or dropped
 
 
