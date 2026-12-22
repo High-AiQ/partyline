@@ -75,8 +75,8 @@ class FilterTests(unittest.TestCase):
         items, _ = tree(
             node(PANE, name=""), node(GROUP, name="", value=""), node(TEXT, name=""),
             node(TEXT, name="Total"), node(TEXT, name="", value="42"), node(EDIT, name="", enabled=False),
-            node(GROUP, name="", focused=True))
-        self.assertEqual([i["role"] for i in items], ["Text", "Text", "Edit", "Group"])
+            node(GROUP, name="", focused=True), node(PANE, name="", focusable=True))
+        self.assertEqual([i["role"] for i in items], ["Text", "Text", "Edit", "Group", "Pane"])
         self.assertEqual(items[1]["value"], "42")
         self.assertFalse(items[2]["enabled"])
         self.assertTrue(items[3]["focused"])
@@ -119,6 +119,21 @@ class CropAndBudgetTests(unittest.TestCase):
         items, _ = tree(near, edge, far, crop=dict(crop, width=162))
         self.assertEqual([i["name"] for i in items], ["near", "edge"])
 
+    def test_crop_at_the_frame_edge_matches_the_servers_clamped_region(self):
+        # The server shifts a box centred near an edge inward: x=0, width=160 returns pixels 0..159.
+        inside = node(name="inside", rect=(100, 250, 150, 270))
+        outside = node(name="outside", rect=(161, 250, 200, 270))
+        items, _ = tree(inside, outside, crop={"x": 0, "y": 250, "width": 160, "height": 100})
+        self.assertEqual([i["name"] for i in items], ["inside"])
+        far = node(name="far", rect=(900, 450, 990, 490))
+        items, _ = tree(far, crop={"x": 999, "y": 499, "width": 160, "height": 120})
+        self.assertEqual([i["name"] for i in items], ["far"])
+
+    def test_small_crop_is_widened_to_the_servers_minimum(self):
+        wide = node(name="wide", rect=(560, 250, 570, 260))  # 60px right of centre, inside 160x120
+        items, _ = tree(wide, crop={"x": 500, "y": 255, "width": 10, "height": 10})
+        self.assertEqual([i["name"] for i in items], ["wide"])
+
     def test_max_elements_truncates_and_clamps(self):
         kids = [node(name=f"b{i}") for i in range(300)]
         items, truncated = tree(*kids, max_elements=3)
@@ -138,6 +153,14 @@ class CropAndBudgetTests(unittest.TestCase):
         self.assertTrue(truncated)
         self.assertLess(len(items), 200)
         self.assertLessEqual(len(json.dumps(items)), 64 * 1024)
+
+    def test_whole_reply_stays_inside_the_budget_with_worst_case_envelope(self):
+        kids = [node(EDIT, name="é" * 200, value="é" * 200, automation_id="é" * 200) for _ in range(200)]
+        root = Node(control_type=PANE, children=tuple(kids))
+        result = read_foreground_elements(GEO, max_elements=250, provider=provider_for(root, title="é" * 500))
+        wire = dict(type="drive_uia_result", session_id="s" * 64, req_id="r" * 128, **result)
+        self.assertTrue(result["truncated"])
+        self.assertLessEqual(len(json.dumps(wire)), 64 * 1024)
 
     def test_node_cap_and_deadline_truncate(self):
         wide = [node(name=f"b{i}") for i in range(drive_uia.MAX_NODES + 10)]
@@ -171,6 +194,63 @@ class ReaderTests(unittest.TestCase):
     def test_without_provider_other_platforms_get_a_clean_error(self):
         with patch.object(drive_uia.sys, "platform", "linux"):
             self.assertEqual(read_foreground_elements(GEO), {"ok": False, "error": NOT_WINDOWS})
+
+
+class Array:
+    def __init__(self, items):
+        self.items, self.fetched, self.Length = items, 0, len(items)
+
+    def GetElement(self, index):
+        self.fetched += 1
+        return self.items[index]
+
+
+class Element:
+    """A cached COM element: properties are attributes, unsupported patterns return a sentinel."""
+    def __init__(self, kids=None, patterns=None, **props):
+        self.props, self.patterns, self.kids = props, patterns or {}, Array(kids or [])
+
+    def __getattr__(self, name):
+        if name.startswith("Cached") and name[6:] in self.props:
+            return self.props[name[6:]]
+        raise AttributeError(name)
+
+    def GetCachedChildren(self):
+        return self.kids
+
+    def GetCachedPropertyValueEx(self, ident, ignore_default):
+        assert ignore_default is True
+        return self.patterns.get(ident, object())
+
+
+class ConvertTests(unittest.TestCase):
+    def leaf(self, **props):
+        return Element(ControlType=BUTTON, Name="b", IsPassword=False, **props)
+
+    def test_wide_child_list_stops_at_the_node_cap(self):
+        kids = [self.leaf() for _ in range(4000)]
+        top = Element(kids, ControlType=PANE, Name="w", IsPassword=False)
+        root = drive_uia.convert(top, deadline=float("inf"))
+        self.assertLessEqual(top.kids.fetched, drive_uia.MAX_NODES + 1)
+        self.assertTrue(root.cut)
+
+    def test_deadline_stops_the_fetch(self):
+        top = Element([self.leaf() for _ in range(50)], ControlType=PANE, Name="w", IsPassword=False)
+        root = drive_uia.convert(top, deadline=0.0)
+        self.assertEqual((top.kids.fetched, root.cut), (0, True))
+
+    def test_unreadable_password_flag_never_leaks_a_value(self):
+        edit = Element(ControlType=EDIT, Name="x", patterns={30045: "hunter2"})  # no IsPassword property
+        node_ = drive_uia.convert(edit, deadline=float("inf"))
+        self.assertTrue(node_.password)
+        self.assertEqual(node_.value, "")
+
+    def test_unsupported_patterns_are_not_invented_and_supported_ones_pass(self):
+        plain = drive_uia.convert(self.leaf(), deadline=float("inf"))
+        self.assertEqual((plain.toggle, plain.selected, plain.expand, plain.value), (None, None, None, ""))
+        box_ = drive_uia.convert(self.leaf(patterns={30086: 1, 30079: True, 30070: 2, 30045: "v"}),
+                                 deadline=float("inf"))
+        self.assertEqual((box_.toggle, box_.selected, box_.expand, box_.value), (1, True, 2, "v"))
 
 
 def make_session():

@@ -22,8 +22,10 @@ INTERACTIVE = {"Button", "Edit", "ComboBox", "CheckBox", "RadioButton", "Hyperli
 LABELS = {"Text", "Header", "TitleBar"}
 CONTAINERS = {"Pane", "Group", "Custom"}
 # UIA property ids fetched for the whole subtree in one cross-process call.
-CACHED = (30001, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30045, 30070, 30079, 30086)
+CACHED = (30001, 30003, 30005, 30008, 30009, 30010, 30011, 30019, 30022, 30045, 30070, 30079, 30086)
 SUBTREE, MAX_NODES, MAX_TEXT, MAX_BYTES = 7, 2500, 200, 64 * 1024
+ENVELOPE = 4096  # reply fields around the elements: window title, ids and keys, worst-case escaped
+MIN_CROP = (160, 120)  # the server widens smaller zoom boxes to this, then clamps to the frame
 EXPAND = {0: "collapsed", 1: "expanded", 2: "partial", 3: "leaf"}
 TOGGLE = {0: "off", 1: "on", 2: "indeterminate"}
 
@@ -36,6 +38,7 @@ class Node:
     rect: tuple = (0, 0, 0, 0)  # physical screen pixels: left, top, right, bottom
     enabled: bool = True
     focused: bool = False
+    focusable: bool = False
     offscreen: bool = False
     password: bool = False
     automation_id: str = ""
@@ -60,11 +63,19 @@ def box(geometry, rect):
     return x0, y0, max(1, x1 - x0 + 1), max(1, y1 - y0 + 1), cx, cy
 
 
-def in_crop(crop, x, y, w, h):
+def crop_rect(crop, geometry):
+    """The region the server's zoom returns: widened to the minimum, then clamped inside the frame."""
     if not crop:
-        return True
-    left, top = crop["x"] - crop["width"] // 2, crop["y"] - crop["height"] // 2
-    return x < left + crop["width"] and x + w > left and y < top + crop["height"] and y + h > top
+        return None
+    w = max(min(MIN_CROP[0], geometry.width), min(crop["width"], geometry.width))
+    h = max(min(MIN_CROP[1], geometry.height), min(crop["height"], geometry.height))
+    cx, cy = max(0, min(crop["x"], geometry.width - 1)), max(0, min(crop["y"], geometry.height - 1))
+    left, top = max(0, min(cx - w // 2, geometry.width - w)), max(0, min(cy - h // 2, geometry.height - h))
+    return left, top, left + w, top + h
+
+
+def in_crop(rect, x, y, w, h):
+    return not rect or (x < rect[2] and x + w > rect[0] and y < rect[3] and y + h > rect[1])
 
 
 def element(node, role, geometry, crop):
@@ -73,9 +84,9 @@ def element(node, role, geometry, crop):
         return None
     name = (node.name or "")[:MAX_TEXT]
     value = None if node.password else (str(node.value or "")[:MAX_TEXT] or None)
-    # Interactive controls, labelled text, and focused containers; empty decorative containers are dropped.
+    # Interactive controls, labelled text and focusable containers; empty decorative containers are dropped.
     labelled = role in LABELS and (name or value)
-    if not (role in INTERACTIVE or labelled or (role in CONTAINERS and node.focused)):
+    if not (role in INTERACTIVE or labelled or (role in CONTAINERS and (node.focusable or node.focused))):
         return None
     x, y, w, h, cx, cy = mapped
     item = {"role": role, "name": name, "cx": cx, "cy": cy, "x": x, "y": y, "w": w, "h": h,
@@ -98,6 +109,7 @@ def element(node, role, geometry, crop):
 def snapshot(root, geometry, *, max_elements=120, crop=None, deadline=None):
     """Breadth-first walk with node and time caps. Returns (elements, truncated)."""
     limit = max(1, min(250, max_elements)) if type(max_elements) is int else 120
+    crop = crop_rect(crop, geometry)
     elements, size = [], 2
     queue, seen = deque([root]), 0
     truncated = root.cut
@@ -114,7 +126,7 @@ def snapshot(root, geometry, *, max_elements=120, crop=None, deadline=None):
             continue
         item["id"] = len(elements) + 1
         cost = len(json.dumps(item)) + 2
-        if len(elements) >= limit or size + cost > MAX_BYTES:
+        if len(elements) >= limit or size + cost > MAX_BYTES - ENVELOPE:
             return elements, True
         elements.append(item)
         size += cost
@@ -151,7 +163,7 @@ async def reply(grant, message):
         result = {"ok": False, "error": READ_FAILED}
     if grant.drive.active is grant:
         await grant.drive.session.send("drive_uia_result", session_id=grant.id,
-                                       req_id=str(message.get("req_id", "")), **result)
+                                       req_id=str(message.get("req_id", ""))[:128], **result)
 
 
 def windows_provider(own_pid, deadline):  # pragma: no cover - needs a Windows desktop
@@ -193,19 +205,20 @@ def convert(top, deadline):  # pragma: no cover - needs a Windows desktop
         return default if value is None else value
 
     def pattern(el, ident, kind):
-        try:
-            value = el.GetCachedPropertyValue(ident)
+        try:  # ignoreDefault: an unsupported pattern yields a COM sentinel, not a made-up Off/0
+            value = el.GetCachedPropertyValueEx(ident, True)
         except Exception:
             return None
-        return value if isinstance(value, kind) else None  # unsupported patterns yield a COM sentinel
+        return value if type(value) is kind else None
 
     def make(el):
-        secret = bool(cached(el, "IsPassword", False))
+        secret = bool(cached(el, "IsPassword", True))  # an unreadable flag is treated as a password
         rect = cached(el, "BoundingRectangle", None)
         return Node(control_type=cached(el, "ControlType", 0), name=cached(el, "Name", ""),
                     rect=(rect.left, rect.top, rect.right, rect.bottom) if rect else (0, 0, 0, 0),
                     enabled=bool(cached(el, "IsEnabled", True)),
                     focused=bool(cached(el, "HasKeyboardFocus", False)),
+                    focusable=bool(cached(el, "IsKeyboardFocusable", False)),
                     offscreen=bool(cached(el, "IsOffscreen", False)), password=secret,
                     automation_id=cached(el, "AutomationId", ""),
                     value="" if secret else pattern(el, 30045, str) or "",
@@ -227,6 +240,9 @@ def convert(top, deadline):  # pragma: no cover - needs a Windows desktop
             continue
         children = []
         for i in range(count):
+            if visited > MAX_NODES or time.monotonic() > deadline:
+                node.cut = True
+                break
             child_el = kids.GetElement(i)
             child = make(child_el)
             children.append(child)
