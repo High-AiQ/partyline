@@ -175,10 +175,10 @@ async def _plan(client, session, settings, instruction, result):
                                 and (await session.frame_for_turn(turn + 1))[0].seq > frame.seq):
                 idle_turns, say_nudged, wait_frame = 0, False, trip is None
                 continue
-            if not stagnant_nudged and turn + 1 < MAX_TURNS:
+            if trip == "stagnant" and not stagnant_nudged and turn + 1 < MAX_TURNS:
                 stagnant_nudged, nudge = True, STAGNANT_NUDGE
                 guard.reset()
-                idle_turns, say_nudged, wait_frame = 0, False, trip != "stagnant"
+                idle_turns, say_nudged, wait_frame = 0, False, False
                 continue
             ask_prompt, overlay_used = _STAGNANT_ASK, False
         if ask_prompt is not None:

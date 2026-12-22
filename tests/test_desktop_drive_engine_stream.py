@@ -196,7 +196,7 @@ class EngineStreamTests(EngineTestCase):
                 yield 'note "section"\nscroll 50 25 0 -10\n'
 
         with patch("partyline.desktop_drive_loop.stream_plan", recover_after_nudge), \
-                patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
+                patch.object(self.session, "frame_for_turn", return_value=self.session.latest) as f_turn:
             recovered = await self.session.run(text="read the article")
         self.assertTrue(recovered.ok)
         self.assertEqual(recovered.status, "done")
@@ -204,8 +204,10 @@ class EngineStreamTests(EngineTestCase):
         self.assertEqual(recovered.summary, "Summarized from notes")
         self.assertEqual(len(nudge_prompts), 4)
         self.assertNotIn("continuation_nudge", nudge_prompts[2])
+        self.assertIs(nudge_prompts[3]["screen_changed"], False)
         self.assertEqual(nudge_prompts[3]["continuation_nudge"], STAGNANT_NUDGE)
         self.assertEqual(nudge_prompts[3]["notes"], ["section", "section", "section"])
+        self.assertEqual([c.args[0] for c in f_turn.await_args_list], [0, 1, 2, 3, 0])
 
         # 1b. Ignoring STAGNANT_NUDGE and repeating again still pauses cleanly via _STAGNANT_ASK.
         repeat_prompts = []
@@ -363,10 +365,10 @@ class EngineStreamTests(EngineTestCase):
         with patch("partyline.desktop_drive_loop.stream_plan", hover_jitter), \
                 patch.object(self.session, "frame_for_turn", latest):
             res = await self.session.run(text="click the button")
-        self.assertEqual((res.status, res.needs_input, len(prompts)), ("needs_input", True, 10))
+        self.assertEqual((res.status, res.needs_input, len(prompts)), ("needs_input", True, 5))
         self.assertEqual(res.summary, _STAGNANT_ASK)
-        self.assertEqual(prompts[5].get("continuation_nudge"), STAGNANT_NUDGE)
-        self.assertEqual(len(res.actions), 10)
+        self.assertFalse(any(p.get("continuation_nudge") == STAGNANT_NUDGE for p in prompts))
+        self.assertEqual(len(res.actions), 5)
 
         # Pointer actions further apart than 24px, or a different button, never count as repeats.
         turns = 0
