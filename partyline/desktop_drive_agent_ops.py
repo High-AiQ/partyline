@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from .desktop_drive_loop import Result
 from .desktop_drive_motor import clip_overlay
 from .desktop_drive_session import SOCKET_ERRORS
-from .desktop_drive_uia import request_uia, uia_supported
+from .desktop_drive_uia import budget_snapshot, request_uia, uia_supported
 from .desktop_drive_tools import crop_roi_jpeg, validate_tool_call
 from .media_formats import MediaError
 from .screen_frame_store import store_frame
@@ -116,6 +116,8 @@ async def snapshot(session, store, frame, jpeg, *, crop=None, include_image=True
             out.update(uia)
     if (file := await _persist(session, store, jpeg)) is not None:
         out["file"] = file
+    if max_image is not None:
+        budget_snapshot(out)
     if include_image:
         if max_image is None or len(jpeg) <= max_image:
             out["image_b64"] = base64.b64encode(jpeg).decode("ascii")
@@ -236,4 +238,9 @@ async def act(session, store, body, receive=None):
             out = {**seen, **out}  # the batch outcome wins over the session's own status
         except HTTPException as exc:  # the actions already ran: report them, not a bare error
             out["look_error"] = exc.detail
+    if body.max_image_bytes is not None:
+        image = out.pop("image_b64", None)
+        budget_snapshot(out)
+        if image is not None:
+            out["image_b64"] = image
     return out

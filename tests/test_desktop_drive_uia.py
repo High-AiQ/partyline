@@ -57,6 +57,57 @@ class UIATests(AgentOpsCase):
         self.assertEqual((out["seq"], out["elements"][0]["cx"]), (2, 12))
         self.assertIn("image_b64", out)
 
+    async def test_real_mcp_client_accepts_bounded_server_snapshots(self):
+        import json
+        import threading
+
+        from partyline.desktop_drive_protocol import decode_binary
+        from partyline.mcp.client import PartylineClient
+        from partyline.mcp.tools_desktop import call
+        from tests.test_desktop_drive_engine import frame
+        from tests.test_mcp import Connection, Response
+
+        image = b"a" * 1_300_000
+        self.session.latest = decode_binary(frame(self.session.id, 1))[0], image
+
+        async def next_frame(turn):
+            return decode_binary(frame(self.session.id, 2 if turn else 1))[0], image
+
+        self.session.frame_for_turn = next_frame
+        original = self.session._send_raw
+
+        async def send(wire):
+            if wire["type"] == "drive_uia_request":
+                resolve_uia(self.session, {"req_id": wire["req_id"], "ok": True,
+                            "elements": [{"cx": i, "cy": 1, "name": "x" * 2000} for i in range(250)]})
+            else:
+                await original(wire)
+
+        with patch.object(self.session, "_send_raw", side_effect=send), patch.object(
+                ops, "_persist", AsyncMock(return_value={"id": "m"})):
+            for op in ("desktop_look", "desktop_act"):
+                if op == "desktop_look":
+                    snapshot = await ops.look(self.session, "store", ops.LookIn(max_image_bytes=1_300_000))
+                    args = {}
+                else:
+                    snapshot = await ops.act(self.session, "store", act_body(
+                        ("wait", {"ms": 1}), max_image_bytes=1_300_000))
+                    args = {"actions": [{"name": "wait"}]}
+                raw = json.dumps(snapshot).encode()
+                self.assertLess(len(raw), 2_097_152)
+                client = PartylineClient.__new__(PartylineClient)
+                client.connection = {"conversation_id": "home", "token": "test"}
+                client._active_lock = threading.Lock()
+                client._active_connections = set()
+                client._interrupted = False
+                connection = Connection(Response(raw))
+                with patch.object(client, "_origin", return_value=connection):
+                    result = call(client, op, args)
+                self.assertTrue(result["elements"])
+                self.assertTrue(result["elements_truncated"])
+                self.assertEqual(result["file"]["id"], "m")
+                self.assertEqual(len(result["_mcp_image"]["data"]), 1_733_336)
+
     async def test_action_and_failure(self):
         self.newer_frame()
         original = self.session._send_raw

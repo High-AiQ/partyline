@@ -1,7 +1,8 @@
 """Fixed home-line desktop operations."""
 
-import json
 from urllib.parse import quote
+
+from ..desktop_drive_uia import budget_snapshot
 
 OPERATIONS = {"desktop_request": "request", "desktop_drive": "drive", "desktop_look": "look",
               "desktop_act": "act", "desktop_release": "release"}
@@ -57,36 +58,12 @@ def call(client, name, args):
     return client.request("POST", path, args)
 
 
-def _budget_text(value):
-    """Keep room for the image and JSON-RPC framing, including escaped JSON text."""
-    def size():
-        return len(json.dumps(json.dumps(value, ensure_ascii=True), ensure_ascii=True))
-
-    elements = value.get("elements")
-    if isinstance(elements, list) and size() > 19_000:
-        value["elements"] = []
-        value["elements_truncated"] = True
-        for element in elements:
-            value["elements"].append(element)
-            if size() > 19_000:
-                value["elements"].pop()
-                break
-    if size() > 19_000 and "window" in value:
-        value["window"] = None
-        value["elements_truncated"] = True
-    for key in ("conversation", "user_clicks", "active_overlay", "executed", "held", "summary"):
-        if size() <= 19_000:
-            break
-        if key in value:
-            value.pop(key)
-            value["response_truncated"] = True
-
 
 def with_image(value):
     """Hand the JPEG to the MCP server as an image block, keeping base64 out of the JSON text."""
     if isinstance(value, dict):
         image = value.pop("image_b64", None)
-        _budget_text(value)
+        budget_snapshot(value)
         if isinstance(image, str) and image:
             value["_mcp_image"] = {"data": image, "mimeType": "image/jpeg"}
     return value

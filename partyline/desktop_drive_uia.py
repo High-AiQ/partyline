@@ -1,6 +1,7 @@
 """Request structured controls from a capable desktop helper."""
 
 import asyncio
+import json
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -78,3 +79,28 @@ def cancel_uia(session):
     for future in pending.values():
         future.cancel()
     pending.clear()
+
+
+def budget_snapshot(value):
+    """Keep room for the image and JSON-RPC framing, including escaped JSON text."""
+    def size():
+        return len(json.dumps(json.dumps(value, ensure_ascii=True), ensure_ascii=True))
+
+    elements = value.get("elements")
+    if isinstance(elements, list) and size() > 19_000:
+        value["elements"] = []
+        value["elements_truncated"] = True
+        for element in elements:
+            value["elements"].append(element)
+            if size() > 19_000:
+                value["elements"].pop()
+                break
+    if size() > 19_000 and "window" in value:
+        value["window"] = None
+        value["elements_truncated"] = True
+    for key in ("conversation", "user_clicks", "active_overlay", "executed", "held", "summary"):
+        if size() <= 19_000:
+            break
+        if key in value:
+            value.pop(key)
+            value["response_truncated"] = True
