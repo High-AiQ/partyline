@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import asyncio
 import base64
 import json
@@ -14,6 +15,9 @@ from websockets.protocol import State
 from .desktop_drive_stream_parser import StreamParser
 
 OPENAI_RESPONSES_WS_URL = "wss://api.openai.com/v1/responses"
+
+
+logger = logging.getLogger(__name__)
 
 
 class OpenAIWebSocketError(RuntimeError):
@@ -192,7 +196,8 @@ class MotorSocket:
                     async for item in turn:
                         yield item
                 return
-            except OpenAIWebSocketError:
+            except OpenAIWebSocketError as exc:
+                logger.warning("desktop drive motor ws fallback to https: %s", exc.__cause__ or exc)
                 self.disabled = True
                 await self.close()
             finally:

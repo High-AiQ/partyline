@@ -16,7 +16,7 @@ from .desktop_drive_commands import (
     diagnostic_verb, is_plain_text_line, parse_command, validate_key, validate_overlay_payload,
 )
 from .desktop_drive_realtime_grammar import (
-    REALTIME_TOOL_NAMES, REALTIME_TOOL_SPECS, REALTIME_TOOL_TO_VERB,
+    REALTIME_MOTOR_TOOL_SPECS, REALTIME_TOOL_NAMES, REALTIME_TOOL_SPECS, REALTIME_TOOL_TO_VERB,
     format_tools_for_vendor, realtime_dispatch_ready, validate_realtime_tool,
 )
 
@@ -81,7 +81,8 @@ _TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
     *REALTIME_TOOL_SPECS,
 )
 _CORE_SPECS = tuple(spec for spec in _TOOL_SPECS if spec[0] not in REALTIME_TOOL_TO_VERB)
-_REALTIME_SPECS = tuple(spec for spec in _TOOL_SPECS if spec[0] in REALTIME_TOOL_NAMES)
+_REALTIME_SPECS = (
+    *[spec for spec in _TOOL_SPECS if spec[0] in REALTIME_TOOL_NAMES], *REALTIME_MOTOR_TOOL_SPECS)
 
 
 def openai_tools(*, include_realtime: bool = True) -> list[dict]:

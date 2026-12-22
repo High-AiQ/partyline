@@ -2,17 +2,15 @@
 
 import asyncio
 import inspect
-import io
 import json
 import logging
 import time
 from contextlib import aclosing, suppress
 
-from PIL import Image
-
 from . import desktop_drive_tools as _tools
 from .desktop_drive_commands import MAX_OVERLAY_TEXT
 from .desktop_drive_openai_ws import MotorSocket
+from .desktop_drive_motor_state import MotorTracker, resolve_motor_settings, _shrink
 from .desktop_drive_protocol import MAX_CHAT_ENTRY_CHARS
 from .desktop_drive_providers import stream_plan
 from .op_timing import pushed
@@ -40,19 +38,15 @@ _HUD_EVERY_S, _MAX_TICK_ACTIONS, _MAX_BAD_TICKS = 1.5, 8, 5
 _POINTER = frozenset({"click", "double", "move"})
 _SCALED = {"x": 0, "x1": 0, "x2": 0, "y": 1, "y1": 1, "y2": 1}
 
-
 class SafeFailure(RuntimeError):
     pass
-
 
 def clip_overlay(text: str) -> str:
     s = text.strip()
     return s if len(s) <= MAX_OVERLAY_TEXT else s[:MAX_OVERLAY_TEXT - 1].rstrip() + "…"
 
-
 def same_reply(said: list[str], text: str, nudged: bool) -> bool:
     return bool(said and (said[-1] == text or (nudged and said[-1].strip() == text.strip())))
-
 
 async def finish_step(session, summary: str, *, overlay_used=False, last_said=None, record=True):
     kept = last_said is not None and (
@@ -64,7 +58,6 @@ async def finish_step(session, summary: str, *, overlay_used=False, last_said=No
     await session.hud("idle", summary)
     return summary, False
 
-
 async def pause_for_input(session, prompt: str, shown: str | None = None):
     clipped = clip_overlay(prompt)
     if not (shown and clip_overlay(shown) == clipped):
@@ -73,7 +66,6 @@ async def pause_for_input(session, prompt: str, shown: str | None = None):
     session.record_chat("assistant", prompt, "question")
     await session.hud("needs_input", prompt)
     return prompt, True
-
 
 def near_same(a: tuple, b: tuple) -> bool:
     """Equal actions, or pointer actions of one verb/button within a few pixels."""
@@ -84,7 +76,6 @@ def near_same(a: tuple, b: tuple) -> bool:
         return True
     return (va in _POINTER and xa.get("button") == xb.get("button")
             and all(abs(xa.get(k, 0) - xb.get(k, 0)) <= _NEAR_PX for k in ("x", "y")))
-
 
 class RepeatGuard:
     """Counts turns repeating near-identical actions; trips on a stagnant or a changing screen."""
@@ -104,7 +95,6 @@ class RepeatGuard:
         if self.repeats >= MAX_REPEAT_ANY:
             return "repeat"  # the hard cap outranks the fresh-frame allowance of a stagnant trip
         return "stagnant" if self.stagnant >= MAX_STAGNANT_REPEATS else None
-
 
 class RealtimeMixin:
     """DriveSession's realtime surface: raw sends, capture profile and live steering."""
@@ -134,14 +124,11 @@ class RealtimeMixin:
         self._steer.clear()
         return steering
 
-
 def rt_keys(verb: str, args: dict) -> set | None:
     return set(args["keys"]) if verb in ("set_keys", "game_tick") and "keys" in args else None
 
-
 def rt_wire(session_id: str, cmd_id: str, verb: str, args: dict) -> dict:
     return {"type": "drive_cmd", "session_id": session_id, "cmd_id": cmd_id, "verb": verb, "args": args}
-
 
 def fallback_steps(held: set, verb: str, args: dict) -> list[tuple[str, dict]]:
     """Plain hold/release/wait steps for a helper without direct realtime input."""
@@ -159,25 +146,10 @@ def fallback_steps(held: set, verb: str, args: dict) -> list[tuple[str, dict]]:
             + [("release", {"key": k}) for k in fresh])
 
 
-def _shrink(jpeg: bytes, width: int, height: int) -> tuple[bytes, int, int]:
-    if max(width, height) <= RT_PROFILE["max_long_edge"]:
-        return jpeg, width, height
-    try:
-        with Image.open(io.BytesIO(jpeg)) as opened:
-            img = opened.convert("RGB")
-        img.thumbnail((RT_PROFILE["max_long_edge"],) * 2)
-        out = io.BytesIO()
-        img.save(out, format="JPEG", quality=RT_PROFILE["jpeg_quality"])
-    except Exception:
-        return jpeg, width, height
-    return out.getvalue(), *img.size
-
-
 def _unscale(verb: str, args: dict, fx: float, fy: float) -> dict:
     if verb not in _POINTER | {"drag", "scroll"} or (fx == 1 and fy == 1):
         return args
     return {k: round(v * (fx, fy)[_SCALED[k]]) if k in _SCALED else v for k, v in args.items()}
-
 
 def _open(client, settings, prompt, jpeg, on_usage, vendor, ws=None):
     pick = getattr(_tools, "realtime_tools_for_vendor", _tools.tools_for_vendor)
@@ -196,7 +168,6 @@ def _open(client, settings, prompt, jpeg, on_usage, vendor, ws=None):
     return ws.stream(settings, prompt, jpeg, https, instructions=REALTIME_GRAMMAR, tools=tools,
                      on_usage=on_usage)
 
-
 async def _next_frame(session, last_seq: int):
     if session.latest is None:
         return await session.frame_for_turn(0)
@@ -206,12 +177,12 @@ async def _next_frame(session, last_seq: int):
     session.changed.clear()
     return session.latest
 
-
-async def _tick(client, session, settings, objective, result, frame, jpeg, steer, last, on_usage, ws=None):
+async def _tick(client, session, settings, objective, result, frame, jpeg, steer, last, on_usage,
+                ws=None, feedback=None):
     """One plan call. Returns (outcome, actions): outcome is None, ('done'|'ask', text) or 'planner'."""
     jpeg, sw, sh = await asyncio.to_thread(_shrink, jpeg, frame.width, frame.height)
     prompt = json.dumps({"objective": objective, "steer": steer, "held": sorted(session.held),
-                         "last": last, "w": sw, "h": sh})
+                         "last": last, "w": sw, "h": sh, **(feedback or {})})
     vendor, actions, plain, used_tools, outcome = settings.planner_model.split(":", 1)[0], [], [], False, None
     async with aclosing(_open(client, settings, prompt, jpeg, on_usage, vendor, ws)) as stream, \
             aclosing(_tools.iter_plan_items(stream)) as items:
@@ -228,8 +199,9 @@ async def _tick(client, session, settings, objective, result, frame, jpeg, steer
             if parsed is None:
                 continue
             verb, args = parsed
-            if verb in ("done", "ask") or (verb == "realtime_mode" and not args.get("enabled")):
-                outcome = (verb, args["text"]) if verb != "realtime_mode" else "planner"
+            if verb in ("done", "ask", "exit_realtime_mode") or (
+                    verb == "realtime_mode" and not args.get("enabled")):
+                outcome = (verb, args["text"]) if verb in ("done", "ask") else "planner"
                 break  # closing the stream drops the provider tail instead of waiting on it
             if verb == "say":
                 session.record_chat("assistant", args["text"], "reply")
@@ -248,23 +220,35 @@ async def _tick(client, session, settings, objective, result, frame, jpeg, steer
         raise SafeFailure(_UNPARSED)  # prose-only replies must not spin the loop
     return outcome, actions
 
-
 async def run_realtime_motor(client, session, settings, objective, result, *,
                              on_usage=None, max_ticks=0) -> tuple[str, bool]:
     """Plan and act every tick with no evaluation round-trip; held keys persist between ticks."""
     session.realtime_active = True
     ticks, last_seq, last, spent, bad = 0, -1, [], 0.0, 0
     started = hud_at = time.monotonic()
+    settings = resolve_motor_settings(settings)
+    if getattr(session, "record_usage", None) and getattr(settings, "motor_model", "same") != "same":
+        on_usage = _tools.usage_hook(session, settings)
+    tracker, lease = MotorTracker(), None
+    supervisor = getattr(getattr(session, "hub", None), "realtime_supervisor", None)
     ws = MotorSocket.for_run(settings, stream_plan)  # One persistent socket per OpenAI run.
+    logger.info("desktop drive motor start model=%s transport=%s",
+                settings.planner_model, "ws" if ws else "https")
     try:
+        if supervisor and settings.planner_model.startswith("openai-compatible:"):
+            async def status(_text):
+                await session.hud("driving", "Loading vision model…")
+            lease = await supervisor.acquire(settings.planner_model, settings.planner_base_url,
+                                             on_status=status)
         await session.set_capture_profile(**RT_PROFILE)
         await session.hud("driving", objective)
         while not max_ticks or ticks < max_ticks:
             frame, jpeg = await _next_frame(session, last_seq)
             last_seq, began = frame.seq, time.monotonic()
+            feedback = await asyncio.to_thread(tracker.observe, jpeg, frame.seq, last)
             try:
                 outcome, actions = await _tick(client, session, settings, objective, result, frame, jpeg,
-                                               session.drain_steering(), last, on_usage, ws)
+                                               session.drain_steering(), last, on_usage, ws, feedback)
             except SafeFailure:
                 bad += 1
                 if bad >= _MAX_BAD_TICKS:
@@ -275,9 +259,12 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
             del result.actions[:-200]
             ticks, now = ticks + 1, time.monotonic()
             spent += now - began
-            if ticks % 10 == 0:
-                logger.info("desktop drive motor ticks=%d avg_ms=%d hz=%.1f", ticks, spent * 1000 / ticks,
-                            ticks / max(now - started, 1e-6))
+            if ticks == 1 or ticks % 5 == 0 or tracker.stagnant >= 2 or outcome is not None:
+                logger.info("desktop drive motor tick=%d ms=%d hz=%.1f frame_age_ms=%d "
+                            "changed=%s diff=%.2f actions=%s",
+                            ticks, (now - began) * 1000, ticks / max(now - started, 1e-6),
+                            max(0, (time.time() - getattr(frame, "ts", time.time())) * 1000),
+                            feedback["changed"], feedback["diff_pct"] or 0, last)
             if outcome == "planner":
                 return RESUME_PLANNER, False
             if outcome is not None:
@@ -290,6 +277,11 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
                 await session.hud("driving", objective)
         return RESUME_PLANNER, False
     finally:
+        logger.info("desktop drive motor summary ticks=%d elapsed_ms=%d",
+                    ticks, (time.monotonic() - started) * 1000)
+        if lease is not None:
+            with suppress(Exception):
+                await supervisor.release(lease)
         session.realtime_active = False
         if ws is not None:
             await ws.close()

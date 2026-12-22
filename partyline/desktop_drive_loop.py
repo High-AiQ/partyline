@@ -103,6 +103,8 @@ async def _plan(client, session, settings, instruction, result):
                     elif verb == "ask":
                         ask_prompt = args["text"]
                     elif verb == "realtime_mode":
+                        turn_verbs.append(verb)
+                        handoff_objective = args.get("objective") or instruction
                         handoff = bool(args.get("enabled"))
                         meta_steps += 1
                         if handoff:
@@ -160,7 +162,7 @@ async def _plan(client, session, settings, instruction, result):
         prev_had_actions = bool(turn_actions)
         if handoff and done_summary is None and ask_prompt is None:
             summary, needs_input = await run_realtime_motor(
-                client, session, settings, instruction, result, on_usage=on_usage)
+                client, session, settings, handoff_objective, result, on_usage=on_usage)
             if summary or needs_input:
                 return summary, needs_input
             guard.reset()

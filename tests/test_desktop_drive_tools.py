@@ -39,7 +39,7 @@ def make_test_jpeg(width: int = 800, height: int = 600, color=(40, 80, 120)) -> 
 
 class ToolSchemaAndValidationTests(unittest.TestCase):
     def test_provider_tool_schemas_cover_all_canonical_tools(self):
-        expected = set(TOOL_TO_VERB)
+        expected = set(TOOL_TO_VERB) - {"exit_realtime_mode"}
         self.assertEqual(len(expected), 21)
         self.assertTrue({"move_relative", "key_burst", "set_keys", "realtime_mode"}.issubset(KNOWN_VERBS))
 
@@ -224,9 +224,10 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
     def test_realtime_subset_schemas_and_grammars(self):
         expected_rt = {
             "set_keys", "move_relative", "key_burst", "click",
-            "press_key", "say", "realtime_mode", "done",
+            "press_key", "say", "done",
         }
         self.assertEqual(REALTIME_TOOL_NAMES, expected_rt)
+        expected_rt.add("exit_realtime_mode")
         self.assertEqual({t["name"] for t in realtime_tools_for_vendor("openai")}, expected_rt)
         self.assertEqual({t["name"] for t in realtime_tools_for_vendor("anthropic")}, expected_rt)
         gm_rt = realtime_tools_for_vendor("gemini")
@@ -238,7 +239,7 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
         )
         self.assertEqual(grammar_realtime_tools("openai"), realtime_tools_for_vendor("openai"))
 
-        for token in ("set_keys", "move_relative", "key_burst", "realtime_mode", "done"):
+        for token in ("set_keys", "move_relative", "key_burst", "exit_realtime_mode", "done"):
             self.assertIn(token, REALTIME_GRAMMAR)
         self.assertLess(len(REALTIME_GRAMMAR.split()), 220)
         self.assertIn("ctrl+t", GRAMMAR)
