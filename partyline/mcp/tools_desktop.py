@@ -3,7 +3,7 @@
 from urllib.parse import quote
 
 from ..desktop_drive_uia import budget_snapshot, compact_snapshot
-from .desktop_format import default_formatter
+from .desktop_format import default_formatter, extract_raw_document_url
 
 OPERATIONS = {"desktop_request": "request", "desktop_drive": "drive", "desktop_look": "look",
               "desktop_act": "act", "desktop_find": "find", "desktop_release": "release"}
@@ -127,7 +127,10 @@ def call(client, name, args):
             explicit_elements=args.get("include_elements") is True,
             cropped=bool(args.get("crop")),
         )
-    return client.request("POST", path, args)
+    result = client.request("POST", path, args)
+    if name in ("desktop_request", "desktop_release"):
+        default_formatter.clear_active_session()
+    return result
 
 
 def _has_rich_uia(value):
@@ -142,6 +145,7 @@ def with_image(value, *, auto_omit_image=False, op=None, explicit_image=False,
     """Hand the JPEG to the MCP server as an image block, keeping base64 out of the JSON text."""
     if isinstance(value, dict):
         image = value.pop("image_b64", None)
+        raw_doc_url = extract_raw_document_url(value)
         compact_snapshot(value)
         default_formatter.trim_noise(value, op=op)
         budget_snapshot(value)
@@ -152,6 +156,7 @@ def with_image(value, *, auto_omit_image=False, op=None, explicit_image=False,
             explicit_image=explicit_image,
             explicit_elements=explicit_elements,
             cropped=cropped,
+            document_url=raw_doc_url,
         )
         if auto_omit_image and rich_uia:
             value["image_omitted"] = UIA_IMAGE_OMITTED

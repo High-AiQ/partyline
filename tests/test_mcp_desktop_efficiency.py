@@ -637,6 +637,145 @@ class DesktopMcpDietTests(unittest.TestCase):
         self.assertEqual(json.loads(response["result"]["content"][0]["text"]), reply)
         self.assertEqual(client.requests[-1][2], {"query": "Submit", "compact": True})
 
+    def test_oversized_uia_diff_falls_back_to_full_snapshot_within_mcp_budget(self):
+        short = [f'Button "B{i}" ({i},1)' for i in range(181)]
+        long_a = [f'Edit "OldField_{i:02d}_{"a" * 65}" ({i},20) ="{"v" * 70}"' for i in range(60)]
+        long_b = [f'Edit "NewField_{i:02d}_{"b" * 65}" ({i},20) ="{"w" * 70}"' for i in range(60)]
+        snap1 = {"session_id": "s-cap", "window": {"title": "App"}, "elements": short + long_a}
+        snap2 = {"session_id": "s-cap", "ok": True, "window": {"title": "App"}, "elements": short + long_b}
+        snap3 = {"session_id": "s-cap", "ok": True, "window": {"title": "App"}, "elements": short + long_b}
+        replies = iter([snap1, snap2, snap3])
+        client = StubDesktopClient(lambda *_: dict(next(replies)))
+        output = io.StringIO()
+        server = MCPServer(client, output)
+
+        for req_id, op, args in (
+            (1, "desktop_look", {}),
+            (2, "desktop_act", {"actions": [{"name": "wait"}]}),
+            (3, "desktop_act", {"actions": [{"name": "wait"}]}),
+        ):
+            server.handle({"jsonrpc": "2.0", "id": req_id, "method": "tools/call",
+                           "params": {"name": "extras", "arguments": {"op": op, "args": args}}})
+        lines = [json.loads(line)["result"]["content"][0]["text"] for line in output.getvalue().splitlines()]
+        bodies = [json.loads(text) for text in lines]
+        self.assertEqual(len(bodies[0]["elements"]), 241)
+        self.assertNotIn("elements_diff", bodies[1])
+        self.assertEqual(len(bodies[1]["elements"]), 241)
+        self.assertIs(bodies[2]["elements_unchanged"], True)
+
+    def test_clicks_without_session_id_reuse_active_grant_watermark(self):
+        c1 = {"kind": "click", "x": 10, "y": 20, "ts": 100.0, "age_s": 0.4}
+        c2 = {"kind": "click", "x": 30, "y": 40, "ts": 105.0, "age_s": 0.1}
+        replies = iter([
+            {"session_id": "s-live", "window": {"title": "App"}, "user_clicks": [dict(c1)]},
+            {"ok": True, "status": "idle", "user_clicks": [{**c1, "age_s": 1.2}]},
+            {"ok": False, "paused_by_user": True, "executed": [{"verb": "click"}],
+             "user_clicks": [{**c1, "age_s": 2.0}, dict(c2)]},
+            {"session_id": "s-live", "window": {"title": "App"},
+             "user_clicks": [{**c1, "age_s": 3.0}, {**c2, "age_s": 1.0}]},
+            {"ok": True},
+            {"session_id": "s-next", "window": {"title": "App"}, "user_clicks": [dict(c1)]},
+        ])
+        client = StubDesktopClient(lambda *_: next(replies))
+
+        self.assertEqual(tools_desktop.call(client, "desktop_look", {})["user_clicks"], [c1])
+        no_look = tools_desktop.call(
+            client, "desktop_act", {"actions": [{"name": "wait"}], "look_after": False})
+        self.assertNotIn("user_clicks", no_look)
+        paused = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertEqual(paused["user_clicks"], [c2])
+        self.assertEqual(paused["executed"], [{"verb": "click"}])
+        self.assertNotIn("user_clicks", tools_desktop.call(client, "desktop_look", {}))
+        tools_desktop.call(client, "desktop_release", {})
+        self.assertEqual(tools_desktop.call(client, "desktop_look", {})["user_clicks"], [c1])
+
+    def test_pending_clicks_before_first_session_id_carry_into_session(self):
+        c1 = {"kind": "click", "x": 15, "y": 25, "ts": 200.0, "age_s": 0.2}
+        replies = iter([
+            {"ok": True, "user_clicks": [dict(c1)]},
+            {"ok": True, "user_clicks": [{**c1, "age_s": 1.0}]},
+            {"session_id": "s-late", "window": {"title": "App"}, "user_clicks": [{**c1, "age_s": 2.0}]},
+        ])
+        client = StubDesktopClient(lambda *_: next(replies))
+        self.assertEqual(tools_desktop.call(client, "desktop_act", {
+            "actions": [{"name": "wait"}], "look_after": False})["user_clicks"], [c1])
+        self.assertNotIn("user_clicks", tools_desktop.call(client, "desktop_act", {
+            "actions": [{"name": "wait"}], "look_after": False}))
+        self.assertNotIn("user_clicks", tools_desktop.call(client, "desktop_look", {}))
+
+    def test_long_urls_with_shared_80_char_prefix_never_report_unchanged(self):
+        prefix = "https://example.test/organizations/acme/projects/alpha/deployments/1234567890/"
+        url_a = prefix + "logs?tab=build"
+        url_b = prefix + "logs?tab=runtime"
+
+        # Pre-compacted strings with a clipped 80-char Document URL fall back to full controls.
+        compacted_a = compact_elements(self._page_elements(url=url_a, count=4))
+        compacted_b = compact_elements(self._page_elements(url=url_b, count=4))
+        self.assertEqual(compacted_a, compacted_b)
+        client = StubDesktopClient(lambda *_: {
+            "session_id": "s-clip", "ok": True, "window": {"title": "App"}, "elements": list(compacted_a),
+        })
+        tools_desktop.call(client, "desktop_look", {})
+        act_clipped = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertNotIn("elements_unchanged", act_clipped)
+        self.assertEqual(act_clipped["elements"], compacted_a)
+
+        # Raw dict elements keep full unclipped URL before compaction: full on URL change, diff on same URL.
+        desktop_format.reset_tracker()
+        raw_replies = iter([
+            {"session_id": "s-raw", "window": {"title": "App"},
+             "elements": self._page_elements(url=url_a, count=4)},
+            {"session_id": "s-raw", "ok": True, "window": {"title": "App"},
+             "elements": self._page_elements(url=url_b, count=4)},
+            {"session_id": "s-raw", "ok": True, "window": {"title": "App"},
+             "elements": self._page_elements(url=url_b, count=4)},
+        ])
+        raw_client = StubDesktopClient(lambda *_: next(raw_replies))
+        tools_desktop.call(raw_client, "desktop_look", {})
+        nav = tools_desktop.call(raw_client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertNotIn("elements_unchanged", nav)
+        self.assertEqual(len(nav["elements"]), 5)
+        same = tools_desktop.call(raw_client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertIs(same["elements_unchanged"], True)
+
+    def test_cropped_desktop_look_resets_baseline_for_next_uncropped_act(self):
+        full = self._page_elements(count=6)
+        cropped = _uia_elements(3)
+        replies = iter([
+            {"session_id": "s-clook", "window": {"title": "App"}, "elements": list(full),
+             "image_b64": "QUJD"},
+            {"session_id": "s-clook", "window": {"title": "App"}, "elements": list(cropped),
+             "image_b64": "QUJD"},
+            {"session_id": "s-clook", "ok": True, "window": {"title": "App"}, "elements": list(full),
+             "image_b64": "QUJD"},
+            {"session_id": "s-clook", "ok": True, "window": {"title": "App"}, "elements": list(full),
+             "image_b64": "QUJD"},
+            # Cropped summary-mode look leaves baseline untouched.
+            {"session_id": "s-clook", "window": {"title": "App"}, "elements": list(cropped),
+             "image_b64": "QUJD"},
+            {"session_id": "s-clook", "ok": True, "window": {"title": "App"}, "elements": list(full),
+             "image_b64": "QUJD"},
+        ])
+        client = StubDesktopClient(lambda *_: next(replies))
+
+        tools_desktop.call(client, "desktop_look", {})
+        crop_look = tools_desktop.call(client, "desktop_look", {
+            "crop": {"x": 10, "y": 10, "width": 200, "height": 100}})
+        self.assertEqual(crop_look["elements"], _compact(3))
+
+        after_crop = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertNotIn("elements_unchanged", after_crop)
+        self.assertEqual(len(after_crop["elements"]), 7)
+
+        unchanged = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertIs(unchanged["elements_unchanged"], True)
+
+        crop_sum = tools_desktop.call(client, "desktop_look", {
+            "crop": {"x": 10, "y": 10, "width": 200, "height": 100}, "include_image": True})
+        self.assertEqual(crop_sum["elements_mode"], "summary")
+        still_unchanged = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertIs(still_unchanged["elements_unchanged"], True)
+
 
 if __name__ == "__main__":
     unittest.main()
