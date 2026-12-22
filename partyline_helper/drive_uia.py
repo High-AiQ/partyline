@@ -14,13 +14,18 @@ from dataclasses import dataclass
 NOT_WINDOWS = "UI Automation is only available on Windows"
 READ_FAILED = "Could not read UI elements"
 TYPES = {50000: "Button", 50002: "CheckBox", 50003: "ComboBox", 50004: "Edit", 50005: "Hyperlink",
-         50007: "ListItem", 50011: "MenuItem", 50013: "RadioButton", 50015: "Slider", 50019: "TabItem",
-         50020: "Text", 50024: "TreeItem", 50025: "Custom", 50026: "Group", 50029: "DataItem",
-         50030: "Document", 50033: "Pane", 50034: "Header", 50037: "TitleBar"}
+         50007: "ListItem", 50008: "List", 50011: "MenuItem", 50013: "RadioButton", 50015: "Slider",
+         50019: "TabItem", 50020: "Text", 50023: "Tree", 50024: "TreeItem", 50025: "Custom", 50026: "Group",
+         50028: "DataGrid", 50029: "DataItem", 50030: "Document", 50032: "Window", 50033: "Pane",
+         50034: "Header", 50036: "Table", 50037: "TitleBar"}
 INTERACTIVE = {"Button", "Edit", "ComboBox", "CheckBox", "RadioButton", "Hyperlink", "TabItem", "MenuItem",
                "ListItem", "Slider", "TreeItem", "DataItem", "Document"}
 LABELS = {"Text", "Header", "TitleBar"}
 CONTAINERS = {"Pane", "Group", "Custom"}
+# Scrolling viewports: UIA often reports IsOffscreen=False for children scrolled outside them, so a
+# descendant is clipped to the container's rect (plus any non-root Window, i.e. a dialog).
+CLIP_CONTAINERS = {"Document", "List", "Tree", "DataGrid", "Table"}
+MIN_CHROME, MAX_CHROME, MIN_PAGE = 5, 15, 5  # chrome kept beside page content; below MIN_PAGE it is uncapped
 # UIA property ids fetched for the whole subtree in one cross-process call.
 CACHED = (30001, 30003, 30005, 30008, 30009, 30010, 30011, 30019, 30022, 30045, 30070, 30079, 30086)
 SUBTREE, MAX_NODES, MAX_TEXT, MAX_BYTES = 7, 2500, 200, 64 * 1024
@@ -51,12 +56,20 @@ class Node:
     cut: bool = False  # the reader stopped before fetching everything below this node
 
 
-def box(geometry, rect):
-    """Clip a physical rect to the captured monitor and map it to screenshot pixels, or None."""
-    left, top = max(rect[0], geometry.monitor_left), max(rect[1], geometry.monitor_top)
-    right = min(rect[2], geometry.monitor_left + geometry.monitor_width)
-    bottom = min(rect[3], geometry.monitor_top + geometry.monitor_height)
-    if right <= left or bottom <= top or rect[2] <= rect[0] or rect[3] <= rect[1]:
+def intersect(a, b):
+    return max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+
+
+def monitor_rect(geometry):
+    return (geometry.monitor_left, geometry.monitor_top, geometry.monitor_left + geometry.monitor_width,
+            geometry.monitor_top + geometry.monitor_height)
+
+
+def box(geometry, rect, clip=None):
+    """Clip a physical rect to the viewport (default: the captured monitor) and map it to screenshot
+    pixels. Fully scrolled-out or sliver (< 2px) results are None; the click center is in the visible part."""
+    left, top, right, bottom = intersect(rect, clip or monitor_rect(geometry))
+    if right - left < 2 or bottom - top < 2:
         return None
     x0, y0 = geometry.jpeg(left, top)
     x1, y1 = geometry.jpeg(right - 1, bottom - 1)
@@ -79,8 +92,8 @@ def in_crop(rect, x, y, w, h):
     return not rect or (x < rect[2] and x + w > rect[0] and y < rect[3] and y + h > rect[1])
 
 
-def element(node, role, geometry, crop):
-    mapped = box(geometry, node.rect)
+def element(node, role, geometry, crop, clip=None):
+    mapped = box(geometry, node.rect, clip)
     if node.offscreen or not mapped or not in_crop(crop, *mapped[:4]):
         return None
     name = (node.name or "")[:MAX_TEXT]
@@ -107,31 +120,68 @@ def element(node, role, geometry, crop):
     return item
 
 
-def snapshot(root, geometry, *, max_elements=120, crop=None, deadline=None):
-    """Breadth-first walk with node and time caps. Returns (elements, truncated)."""
-    limit = max(1, min(250, max_elements)) if type(max_elements) is int else 120
-    crop = crop_rect(crop, geometry)
-    elements, size = [], 2
-    queue, seen = deque([root]), 0
-    truncated = root.cut
+def collect(root, geometry, crop, deadline):
+    """Breadth-first walk with node and time caps, carrying each container's viewport down to its
+    descendants. Returns ([(item, in_dialog, in_page)], has_document, truncated)."""
+    queue, seen = deque([(root, monitor_rect(geometry), False, False)]), 0
+    found, document, truncated = [], False, root.cut
     while queue:
-        node = queue.popleft()
+        node, clip, dialog, page = queue.popleft()
         seen += 1
         if seen > MAX_NODES or (deadline is not None and time.monotonic() > deadline):
-            return elements, True
-        queue.extend(node.children)
+            return found, document, True
         truncated = truncated or node.cut
         role = TYPES.get(node.control_type)
-        item = role and element(node, role, geometry, crop)
-        if not item:
-            continue
+        window = role == "Window" and node is not root
+        inner, rect = clip, node.rect
+        # A wrapper with an empty rect must not hide children that do have real rects.
+        if (role in CLIP_CONTAINERS or window) and rect[2] > rect[0] and rect[3] > rect[1]:
+            inner = intersect(clip, rect)
+        document = document or role == "Document"
+        dialog, page = dialog or window, page or role == "Document"
+        queue.extend((child, inner, dialog, page) for child in node.children)
+        item = role and element(node, role, geometry, crop, clip)
+        if item:
+            found.append((item, dialog, page))
+    return found, document, truncated
+
+
+def prioritise(found, limit):
+    """For a browser (a Document exists): dialogs, then page content, then the focused control, then a
+    capped slice of the surrounding chrome (the address bar always kept). Returns (items, dropped)."""
+    dialog = [i for i, d, _ in found if d]
+    page = [i for i, d, p in found if p and not d]
+    focused = [i for i, d, p in found if i["focused"] and not (d or p)]
+    chrome = [i for i, d, p in found if not (d or p or i["focused"])]
+    room = max(0, limit - len(focused))
+    main = (dialog + page)[:room]
+    allowed = room - len(main)
+    if len(page) >= MIN_PAGE:  # a nearly empty page must not starve the chrome
+        allowed = min(allowed, min(MAX_CHROME, max(MIN_CHROME, limit // 4)))
+    edit = next((n for n, i in enumerate(chrome) if i["role"] == "Edit"), None)
+    keep = {edit} if edit is not None and allowed > 0 else set()
+    for n in range(len(chrome)):
+        if len(keep) >= allowed:
+            break
+        keep.add(n)
+    dropped = len(main) < len(dialog) + len(page) or len(keep) < len(chrome)
+    return main + focused + [c for n, c in enumerate(chrome) if n in keep], dropped
+
+
+def snapshot(root, geometry, *, max_elements=120, crop=None, deadline=None):
+    """Viewport-clipped, page-first element list under node, time and byte caps: (elements, truncated)."""
+    limit = max(1, min(250, max_elements)) if type(max_elements) is int else 120
+    found, document, truncated = collect(root, geometry, crop_rect(crop, geometry), deadline)
+    items, dropped = prioritise(found, limit) if document else ([i for i, _, _ in found], False)
+    elements, size = [], 2
+    for item in items:
         item["id"] = len(elements) + 1
         cost = len(json.dumps(item)) + 2
         if len(elements) >= limit or size + cost > MAX_BYTES - ENVELOPE:
             return elements, True
         elements.append(item)
         size += cost
-    return elements, truncated
+    return elements, truncated or dropped
 
 
 def read_foreground_elements(geometry, *, max_elements=120, crop=None, timeout_s=2.0, own_pid=None,
