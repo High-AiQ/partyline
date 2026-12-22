@@ -47,8 +47,8 @@ def realtime_ready(settings) -> bool:
 
 def stream_class(settings):
     """The live multimodal session for live models, otherwise the transcription-only stream."""
-    return LiveMultimodalSession if is_live_multimodal_model(settings.realtime_stt_model) else \
-        RealtimeTranscriptionStream
+    live = is_live_multimodal_model(settings.realtime_stt_model)
+    return LiveMultimodalSession if live else RealtimeTranscriptionStream
 
 
 async def _call(fn, *args):
@@ -72,7 +72,7 @@ class LiveMultimodalSession:
         self.ws = self.recv_task = None
         self.closed, self.has_pending_audio, self.partial = False, False, ""
         self._responding, self._owed, self._ready = False, False, asyncio.Event()
-        self._calls, self._pending = {}, {}
+        self._calls, self._pending, self._voided, self._active = {}, {}, set(), None
         self._tail, self._frame_seq, self._frame_at, self._audio_s = None, -1, float("-inf"), 0.0
 
     def _endpoint(self) -> tuple[str, dict[str, str]]:
@@ -175,7 +175,8 @@ class LiveMultimodalSession:
             kind = event.get("type", "")
             if kind == "input_audio_buffer.speech_started":
                 self.partial = ""
-                self._pending.clear()  # Calls the interrupted response had not yet finished are void.
+                self._voided |= {*self._pending, self._active} - {None}  # Fence the interrupted response.
+                self._pending.clear()
                 self._cancel_tools()
                 await _call(self.on_barge_in)
             elif kind == "conversation.item.input_audio_transcription.delta":
@@ -183,17 +184,20 @@ class LiveMultimodalSession:
             elif kind == "conversation.item.input_audio_transcription.completed":
                 await self._finish_turn(event.get("transcript") or "")
             elif kind == "response.created":
-                self._responding = True
+                self._responding, self._active = True, (event.get("response") or {}).get("id")
             elif kind == "response.done":
                 self._responding = False
                 done = event.get("response") or {}
-                calls = self._pending.pop(done.get("id"), [])
-                for call in () if done.get("status") in ("cancelled", "failed") else calls:
-                    self._spawn_tool(*call)  # Only a finished response may act; a cancelled one never does.
+                calls = self._pending.pop(rid := done.get("id"), [])
+                ok = done.get("status") == "completed" and rid not in self._voided
+                self._voided.discard(rid)
+                for call in calls if ok else ():
+                    self._spawn_tool(*call)  # Only a completed, uninterrupted response may act.
                 await self._respond()
             elif kind == "response.function_call_arguments.done":
-                self._pending.setdefault(event.get("response_id"), []).append(
-                    (event.get("call_id"), event.get("name"), event.get("arguments")))
+                if event.get("response_id") not in self._voided:
+                    self._pending.setdefault(event.get("response_id"), []).append(
+                        (event.get("call_id"), event.get("name"), event.get("arguments")))
             elif kind == "error":  # Not fatal: socket closure alone reports a lost session.
                 log_stt(event="fail", provider=self.provider, model=self.model, reason="server_error")
             return
@@ -282,17 +286,15 @@ def live_callbacks(bridge, settings, gen: int) -> dict:
     async def on_final(text: str) -> None:
         if not bridge._stale(gen):
             await session.set_caption("")
-            if is_stop_command(text) and (session.busy or getattr(session, "held", None)):
+            if text and is_stop_command(text) and (session.busy or getattr(session, "held", None)):
                 await stop_driving(session)
 
     async def on_barge_in() -> None:
-        if not bridge._stale(gen):
-            await session.set_caption("")
+        await on_final("")
 
     async def on_tool_call(name: str, args: dict) -> dict:
-        if bridge._stale(gen):
-            return {"ok": False, "error": "session closed"}
-        return await execute_live_tool(session, name, args)
+        stale = {"ok": False, "error": "session closed"}
+        return stale if bridge._stale(gen) else await execute_live_tool(session, name, args)
 
     return {"on_final": on_final, "on_barge_in": on_barge_in, "on_tool_call": on_tool_call,
             "on_close": lambda: release_live(session), "get_frame": lambda: session.latest}

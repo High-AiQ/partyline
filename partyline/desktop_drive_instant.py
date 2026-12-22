@@ -144,18 +144,27 @@ def _epoch(session) -> int:
 
 
 async def _abort(session, task) -> None:
-    """Cancel a live motor command and tell the helper to stop acting on it."""
+    """Cancel a live motor command and tell the helper to stop acting on it, even if cancelled again."""
     if task is not None and not task.done():
         task.cancel()
         with suppress(Exception, asyncio.CancelledError):
             await task
-        with suppress(Exception):
-            await session.hud("idle", "Stopped", caption="")  # Leaving "driving" halts the helper's action.
+    if task is None or not task.cancelled():
+        return
+    stop = session.__dict__.get("_live_stop")
+    if stop is None or stop.done():  # Leaving "driving" halts the helper; shielded against re-cancel.
+        stop = asyncio.ensure_future(session.hud("idle", "Stopped", caption=""))
+        session.__dict__["_live_stop"] = stop
+    await asyncio.shield(stop)
 
 
 async def release_live(session) -> None:
     """The live stream closed: abort its in-flight motor command and release keys, never a planner run."""
-    await _abort(session, session.__dict__.pop("_live_task", None))
+    with suppress(Exception, asyncio.CancelledError):
+        await _abort(session, session.__dict__.pop("_live_task", None))
+    if (stop := session.__dict__.get("_live_stop")) is not None and not stop.done():
+        with suppress(Exception, asyncio.CancelledError):  # A stuck helper must not hang close.
+            await asyncio.wait_for(asyncio.shield(stop), 5.0)
     if not session.busy and callable(release := getattr(session, "release_keys", None)):
         with suppress(Exception):
             await release()
@@ -165,12 +174,12 @@ async def _primitive(session, verb: str, args: dict) -> dict:
     """Run one motor command as a tracked mini-directive so pause, stop and user input can interrupt it."""
     if session.status != "driving":  # The helper only accepts commands while the HUD says driving.
         await session.hud("driving", verb.capitalize(), args if "x" in args else None)
-    if session.busy:  # A planner directive owns the session: act inside it.
-        await session.command(verb, args)
-        return {"ok": True}
-    from .desktop_drive_loop import Result  # Deferred: the loop imports this module.
-    session.result = result = Result()
-    session.task = session.__dict__["_live_task"] = task = asyncio.create_task(session.command(verb, args))
+    task = session.__dict__["_live_task"] = asyncio.create_task(session.command(verb, args))
+    if session.busy:  # A planner directive owns the session: act inside it, but stay abortable.
+        result = None
+    else:
+        from .desktop_drive_loop import Result  # Deferred: the loop imports this module.
+        session.result, session.task, result = (result := Result()), task, result
     try:
         await asyncio.wait({task})
     except asyncio.CancelledError:
@@ -179,7 +188,8 @@ async def _primitive(session, verb: str, args: dict) -> dict:
     if task.cancelled():
         return {"ok": False, "error": "paused by user"}
     task.result()
-    result.ok, result.status = True, "done"
+    if result is not None:
+        result.ok, result.status = True, "done"
     return {"ok": True}
 
 

@@ -258,6 +258,19 @@ class OpenAILiveTests(unittest.IsolatedAsyncioTestCase):
         self.on_tool.assert_not_awaited()
         self.assertEqual(self.ws.of("conversation.item.create"), [])
 
+    async def test_late_arguments_and_incomplete_responses_never_dispatch(self):
+        self.ws.push({"type": "response.created", "response": {"id": "r1"}})
+        self._call_done("a", "r1")
+        self.ws.push({"type": "input_audio_buffer.speech_started"})
+        self._call_done("late", "r1")  # Arguments for the interrupted response arrive afterwards.
+        self.ws.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+        self.ws.push({"type": "response.created", "response": {"id": "r2"}})
+        self._call_done("b", "r2")
+        self.ws.push({"type": "response.done", "response": {"id": "r2", "status": "incomplete"}})
+        await settle()
+        self.on_tool.assert_not_awaited()
+        self.assertEqual(self.ws.of("conversation.item.create"), [])
+
     async def test_barge_in_cancels_a_running_call_and_close_cancels_it_too(self):
         gate, started = asyncio.Event(), []
 
@@ -614,6 +627,44 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await asyncio.wait_for(first, 1))["ok"])
         self.assertEqual(await asyncio.wait_for(queued, 1), {"ok": False, "error": "stopped by user"})
         self.assertEqual([c["args"]["key"] for c in self.cmds()], ["a"])
+
+    async def test_second_cancel_cannot_skip_the_helper_stop(self):
+        await self.session.hud("listening", "Listening")
+        gate, sent = asyncio.Event(), []
+        real_hud = self.session.hud
+
+        async def slow_hud(status, text, *a, **kw):
+            if status == "idle":
+                await gate.wait()  # The idle send blocks, like a slow helper socket.
+            sent.append(status)
+            await real_hud(status, text, *a, **kw)
+
+        self.session.hud = slow_hud
+        self.stall = True
+        call = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "w"}))
+        await settle()
+        call.cancel()
+        await settle()
+        call.cancel()  # Barge-in cleanup is cancelled again by close.
+        with self.assertRaises(asyncio.CancelledError):
+            await call
+        closing = asyncio.create_task(release_live(self.session))
+        await settle()
+        gate.set()
+        await asyncio.wait_for(closing, 1)
+        self.assertEqual(sent[-1], "idle")  # The stop still reached the helper.
+
+    async def test_tool_call_inside_a_planner_run_is_abortable(self):
+        self.session.task = planner = asyncio.create_task(asyncio.Event().wait())
+        self.assertTrue(self.session.busy)
+        self.stall = True
+        call = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "w"}))
+        await settle()
+        call.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await call
+        self.assertEqual(self.session.status, "idle")
+        planner.cancel()
 
     async def test_stream_close_aborts_command_and_releases_held_keys(self):
         await execute_live_tool(self.session, "hold_key", {"key": "shift"})
