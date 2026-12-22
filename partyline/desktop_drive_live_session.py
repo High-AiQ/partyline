@@ -281,7 +281,7 @@ def live_callbacks(bridge, settings, gen: int) -> dict:
     """Extra stream callbacks wiring a LiveMultimodalSession straight to the Drive session."""
     if not is_live_multimodal_model(settings.realtime_stt_model):
         return {}
-    session = bridge.session
+    session, owner = bridge.session, {}  # Ownership is per stream, so a replacement never shares cleanup.
 
     async def on_final(text: str) -> None:
         if not bridge._stale(gen):
@@ -294,7 +294,7 @@ def live_callbacks(bridge, settings, gen: int) -> dict:
 
     async def on_tool_call(name: str, args: dict) -> dict:
         stale = {"ok": False, "error": "session closed"}
-        return stale if bridge._stale(gen) else await execute_live_tool(session, name, args)
+        return stale if bridge._stale(gen) else await execute_live_tool(session, name, args, owner)
 
     return {"on_final": on_final, "on_barge_in": on_barge_in, "on_tool_call": on_tool_call,
-            "on_close": lambda: release_live(session), "get_frame": lambda: session.latest}
+            "on_close": lambda: release_live(session, owner), "get_frame": lambda: session.latest}

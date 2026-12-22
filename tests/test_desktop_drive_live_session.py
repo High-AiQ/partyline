@@ -670,14 +670,28 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         await settle()
         self.assertEqual([c["args"]["key"] for c in self.cmds()], ["a"])  # "b" never reaches the helper.
 
-    async def test_close_releases_keys_held_by_live_calls_inside_a_planner_run(self):
+    async def test_live_hold_is_refused_during_a_planner_run_and_never_releases_its_keys(self):
         self.session.task = planner = asyncio.create_task(asyncio.Event().wait())
-        await execute_live_tool(self.session, "hold_key", {"key": "shift"})
-        self.assertEqual(self.session.held, {"shift"})
+        self.session.held.add("shift")  # The planner's own key.
+        out = await execute_live_tool(self.session, "hold_key", {"key": "ctrl"})
+        self.assertFalse(out["ok"])
         await release_live(self.session)
-        self.assertEqual(self.session.held, set())
-        self.assertEqual([c["verb"] for c in self.cmds()], ["hold", "release"])
+        self.assertEqual(self.cmds(), [])  # Nothing was sent, no release for the planner's Shift.
+        self.assertEqual(self.session.held, {"shift"})
         planner.cancel()
+
+    async def test_closing_an_old_stream_never_cancels_its_replacements_command(self):
+        old, new = {}, {}
+        await execute_live_tool(self.session, "press_key", {"key": "a"}, old)
+        self.stall = True
+        call = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "b"}, new))
+        await settle()
+        await release_live(self.session, old)  # Old stream's delayed cleanup.
+        self.assertFalse(call.done())
+        self.assertEqual(self.session.status, "driving")
+        self.stall = False
+        call.cancel()
+        await release_live(self.session, new)
 
     async def test_tool_call_inside_a_planner_run_is_abortable(self):
         self.session.task = planner = asyncio.create_task(asyncio.Event().wait())

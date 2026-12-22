@@ -143,7 +143,12 @@ def _epoch(session) -> int:
     return session.__dict__.get("_live_epoch", 0)
 
 
-async def _abort(session, task) -> None:
+def _owner(session, owner):
+    """Per-stream live state (task, held keys, stop future); a replacement stream never shares it."""
+    return owner if owner is not None else session.__dict__.setdefault("_live_default", {})
+
+
+async def _abort(session, task, owner) -> None:
     """Cancel a live motor command and tell the helper to stop acting on it, even if cancelled again."""
     if task is not None and not task.done():
         task.cancel()
@@ -151,36 +156,34 @@ async def _abort(session, task) -> None:
             await task
     if task is None or not task.cancelled():
         return
-    stop = session.__dict__.get("_live_stop")
+    stop = owner.get("stop")
     if stop is None or stop.done():  # Leaving "driving" halts the helper; shielded against re-cancel.
-        stop = asyncio.ensure_future(session.hud("idle", "Stopped", caption=""))
-        session.__dict__["_live_stop"] = stop
+        stop = owner["stop"] = asyncio.ensure_future(session.hud("idle", "Stopped", caption=""))
     await asyncio.shield(stop)
 
 
-async def release_live(session) -> None:
-    """The live stream closed: abort its in-flight motor command and release keys, never a planner run."""
-    session.__dict__["_live_epoch"] = _epoch(session) + 1  # Queued calls must not run after the close.
+async def release_live(session, owner=None) -> None:
+    """One live stream closed: abort its own in-flight command and keys, never a planner or newer stream."""
+    owner = _owner(session, owner)
+    owner["closed"] = True  # Its queued calls must not run after the close.
     with suppress(Exception, asyncio.CancelledError):
-        await _abort(session, session.__dict__.pop("_live_task", None))
-    if (stop := session.__dict__.get("_live_stop")) is not None and not stop.done():
+        await _abort(session, owner.pop("task", None), owner)
+    if (stop := owner.get("stop")) is not None and not stop.done():
         with suppress(Exception, asyncio.CancelledError):  # A stuck helper must not hang close.
             await asyncio.wait_for(asyncio.shield(stop), 5.0)
-    owned = session.__dict__.pop("_live_keys", set()) & set(getattr(session, "held", ()))
-    if not session.busy and callable(release := getattr(session, "release_keys", None)):
+    owned = owner.pop("keys", set()) & set(getattr(session, "held", ()))
+    if owned and not session.busy and callable(release := getattr(session, "release_keys", None)):
         with suppress(Exception):
             await release()
-    elif owned and not session.stopped:  # A planner owns the session: release only live keys.
-        for key in owned:
-            with suppress(Exception):
-                await session.command("release", {"key": key})
 
 
-async def _primitive(session, verb: str, args: dict) -> dict:
+async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
     """Run one motor command as a tracked mini-directive so pause, stop and user input can interrupt it."""
+    if session.busy and verb in ("hold", "release"):  # Never touch the planner's key state.
+        return {"ok": False, "error": "a planner run owns the keyboard; use press instead"}
     if session.status != "driving":  # The helper only accepts commands while the HUD says driving.
         await session.hud("driving", verb.capitalize(), args if "x" in args else None)
-    task = session.__dict__["_live_task"] = asyncio.create_task(session.command(verb, args))
+    task = owner["task"] = asyncio.create_task(session.command(verb, args))
     if session.busy:  # A planner directive owns the session: act inside it, but stay abortable.
         result = None
     else:
@@ -189,22 +192,22 @@ async def _primitive(session, verb: str, args: dict) -> dict:
     try:
         await asyncio.wait({task})
     except asyncio.CancelledError:
-        await _abort(session, task)  # A cancelled tool call must not leave its command running.
+        await _abort(session, task, owner)  # A cancelled tool call must not leave its command running.
         raise
     if task.cancelled():
         return {"ok": False, "error": "paused by user"}
     task.result()
     if verb in ("hold", "release"):
-        keys = session.__dict__.setdefault("_live_keys", set())
+        keys = owner.setdefault("keys", set())
         keys.add(args["key"]) if verb == "hold" else keys.discard(args["key"])
     if result is not None:
         result.ok, result.status = True, "done"
     return {"ok": True}
 
 
-async def execute_live_tool(session, name: str, args: dict) -> dict:
+async def execute_live_tool(session, name: str, args: dict, owner: dict | None = None) -> dict:
     """Run one model tool call against the Drive session with no planner or is_for_me round-trip."""
-    args = args if isinstance(args, dict) else {}
+    args, owner = args if isinstance(args, dict) else {}, _owner(session, owner)
     if name == "realtime_mode":
         if args.get("enabled", True):
             await hand_off(session, str(args.get("goal") or "Continue").strip())
@@ -228,7 +231,7 @@ async def execute_live_tool(session, name: str, args: dict) -> dict:
     elif verb != "note":
         epoch, lock = _epoch(session), session.__dict__.setdefault("_live_lock", asyncio.Lock())
         async with lock:  # Motor commands run strictly in order, and a stop drops the queued ones.
-            if _epoch(session) != epoch:
+            if _epoch(session) != epoch or owner.get("closed"):
                 return {"ok": False, "error": "stopped by user"}
-            return await _primitive(session, verb, checked)
+            return await _primitive(session, verb, checked, owner)
     return {"ok": True}
