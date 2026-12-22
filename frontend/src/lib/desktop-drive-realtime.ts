@@ -23,8 +23,12 @@ export {
 };
 
 export const REALTIME_STT_CUSTOM_VALUE = "__custom__";
-const REALTIME_PROVIDERS = new Set(["openai", "openai-compatible", "fake"]);
+const REALTIME_PROVIDERS = new Set(["openai", "gemini", "openai-compatible", "fake"]);
 const REALTIME_MODEL_PATTERN = /^(?:off|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$/;
+const PROVIDER_LABELS: Readonly<Record<string, string>> = {
+  openai: "OpenAI",
+  gemini: "Gemini",
+};
 
 export interface RealtimeSttOptionGroup {
   provider: string;
@@ -121,7 +125,9 @@ export function formatRealtimeSttLabel(option: DesktopRealtimeSttOption): string
     return "Local Nemotron Realtime (nvidia/nemotron-speech-streaming-en-0.6b)";
   }
   if (option.model.startsWith("openai-compatible:")) return `${option.model} (custom URL)`;
-  return `${option.model} (${option.available ? "API key set" : "OpenAI key not configured"})`;
+  const provider = modelProvider(option.model);
+  const label = PROVIDER_LABELS[provider] ?? provider;
+  return `${option.model} (${option.available ? "API key set" : `${label} key not configured`})`;
 }
 
 function isValidRealtimeUrl(baseUrl: string): boolean {
