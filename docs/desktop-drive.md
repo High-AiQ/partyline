@@ -19,7 +19,7 @@ activation ends the grant. Pending requests and frames live in memory.
   After private approval, `desktop_drive(instruction, timeout_s?)` executes directly.
   Call `desktop_release()` when finished. These specialist MCP operations are also
   available through `extras`. Their HTTP equivalents are POSTs to
-  `/api/conversations/{conv_id}/desktop/{request|drive|look|act|release}`.
+  `/api/conversations/{conv_id}/desktop/{request|drive|look|act|find|release}`.
 * The person can POST a JSON object containing `text` or a raw audio body with
   its `audio/*` content type to `/api/desktop/utterance`. The browser supplies
   `?session_id=<grant>` for both forms. A stale grant returns HTTP 409.
@@ -38,9 +38,9 @@ The live bar’s **Hands-free** switch turns off chat Hands-Free in this tab.
 Speech sends automatically after the configured pause. Hiding the bar or tab
 stops the microphone and discards queued takes.
 
-## Direct eyes and hands (`desktop_look`, `desktop_act`)
+## Direct eyes and hands (`desktop_look`, `desktop_act`, `desktop_find`)
 
-A process holding the approved grant can inspect and act without the planner. Both use the
+A process holding the approved grant can inspect, search, and act without the planner. All use the
 same exclusive grant check as `desktop_drive` (HTTP 403/409 for anyone else).
 
 **`desktop_look(crop?, include_image?)`** is read-only: it works while the session is idle and never
@@ -57,12 +57,14 @@ changes who owns it. It waits for the latest helper frame (HTTP 504 if none has 
   reply budget may send `max_image_bytes`; MCP sends 1.3 MB because its client caps a response at 2 MiB, and a larger
   JPEG is replaced by `image_omitted` (use `crop` or fetch `file`).
 
-**`desktop_act(actions, look_after?, include_image?, timeout_s?)`** runs 1 to 12 steps
+**`desktop_act(actions, look_after?, include_image?, crop?, timeout_s?)`** runs 1 to 12 steps
 (`{name, args}`; `timeout_s` above 0 up to 300, default 60). Names are the planner's tool names (`double`, `type`,
 `press`, `hold`, `release` and `clear` are accepted for `double_click`, `type_text`, `press_key`, `hold_key`,
-`release_key` and `clear_overlay`): `click`, `double_click`, `move`, `drag`, `scroll`, `type_text`,
+`release_key` and `clear_overlay`): `click_element`, `wait_for`, `click`, `double_click`, `move`, `drag`, `scroll`, `type_text`,
 `press_key`, `hold_key`, `release_key`, `wait`, `key_burst`, `set_keys`, `move_relative`, `overlay`,
-`clear_overlay`, `say`. Planner-only steps (`done`, `ask`, `zoom`, `note`, `realtime_mode`,
+`clear_overlay`, `say`. Prefer `click_element` (`{name, role?, index?, exact?, button?, double?, crop?}`) over
+raw `(x, y)` coordinates on dynamic pages and `wait_for` (`{text?, gone?, url_contains?, role?, timeout_ms?}`)
+over blind `wait` chains. Optional `crop` (`{x, y, width, height}`) crops the post-action look. Planner-only steps (`done`, `ask`, `zoom`, `note`, `realtime_mode`,
 `exit_realtime_mode`) are refused.
 
 * Every step is validated against the current frame **before any is sent**; the first bad one is
@@ -77,8 +79,26 @@ changes who owns it. It waits for the latest helper frame (HTTP 504 if none has 
   `screen_changed` (a newer frame arrived after the actions) and the new `image_b64`/`file`.
   If that look fails (for example the media cap) the reply keeps the result and adds `look_error`.
 
+**`desktop_find(query, role?, exact?, crop?, limit?)`** searches visible accessibility controls by
+text and optional role/crop without taking a screenshot or dumping every control, returning
+`window`, `matches` (with exact `(cx, cy)` click coordinates), `total_matches`, and
+`elements_truncated` (MCP passes `compact: true`).
+
 Over MCP the JPEG is returned as a native `image` content block next to the compact JSON text, never as
-base64 inside the text or telemetry.
+base64 inside the text or telemetry. MCP also applies a per-session response diet:
+
+* **Click watermarking:** `user_clicks` events are tracked per `session_id` (bounded to recent
+  sessions) so each human click is delivered once and omitted when unchanged.
+* **Noise stripping:** successful non-paused `desktop_act` omits `executed`, and `file` is trimmed to
+  `{"id": ...}`.
+* **Smart image + UIA pairing:** explicitly passing `include_image: true` without explicit
+  `include_elements: true` summarizes `elements` to high-signal items (`Document`, `[focused]`, and
+  alert/dialog/error lines, capped at 10) with `elements_mode: "summary"`, leaving the diff baseline
+  untouched.
+* **UIA diffs:** on consecutive uncropped `desktop_act` calls within the same `(session_id, window
+  title, Document URL)`, unchanged controls become `elements_unchanged: true` and small updates
+  become `elements_diff: {added, removed}`. Navigation or `desktop_look` emits full controls and
+  refreshes the baseline.
 
 ## Planner, decision, and voice models
 
@@ -263,8 +283,8 @@ ends the session if cleanup fails. Release held keys on stop or socket loss.
 `desktop_look` and `desktop_act` accept `include_elements` (default true) and
 `max_elements` (1–250, default 120). When the helper supports Windows UI Automation,
 the look includes `window`, `elements`, and `elements_truncated`; elements contain
-visible control text and full-screen click coordinates `cx` and `cy`. A crop limits
-the requested controls. If controls cannot be retrieved, `elements_error` describes
+visible control text and full-screen click coordinates `cx` and `cy`, clipped to the
+visible viewport (or requested `crop`) so off-screen elements are excluded. If controls cannot be retrieved, `elements_error` describes
 the problem and the screenshot remains available. Older helpers return the screenshot
 without these fields. Set `include_elements` to false to skip the request.
 MCP may return fewer controls to keep its response within the client size limit;

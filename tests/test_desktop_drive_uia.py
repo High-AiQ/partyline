@@ -39,6 +39,7 @@ class UIATests(AgentOpsCase):
         import threading
 
         from partyline.mcp.client import PartylineClient
+        from partyline.mcp.desktop_format import reset_tracker
         from partyline.mcp.tools_desktop import call
         from tests.test_mcp import Connection, Response
 
@@ -56,6 +57,7 @@ class UIATests(AgentOpsCase):
             acted = await ops.act(self.session, None, act_body(("wait", {"ms": 1})))
         for op, snapshot, args in (("desktop_look", looked, {}),
                                    ("desktop_act", acted, {"actions": [{"name": "wait"}]})):
+            reset_tracker()
             self.assertIs(snapshot["elements_truncated"], True)
             client = PartylineClient.__new__(PartylineClient)
             client.connection = {"conversation_id": "home", "token": "test"}
@@ -141,6 +143,7 @@ class UIATests(AgentOpsCase):
 
         from partyline.desktop_drive_protocol import decode_binary
         from partyline.mcp.client import PartylineClient
+        from partyline.mcp.desktop_format import reset_tracker
         from partyline.mcp.tools_desktop import call
         from tests.test_desktop_drive_engine import frame
         from tests.test_mcp import Connection, Response
@@ -164,13 +167,14 @@ class UIATests(AgentOpsCase):
         with patch.object(self.session, "_send_raw", side_effect=send), patch.object(
                 ops, "_persist", AsyncMock(return_value={"id": "m"})):
             for op in ("desktop_look", "desktop_act"):
+                reset_tracker()
                 if op == "desktop_look":
                     snapshot = await ops.look(self.session, "store", ops.LookIn(max_image_bytes=1_300_000))
                     args = {}
                 else:
                     snapshot = await ops.act(self.session, "store", act_body(
                         ("wait", {"ms": 1}), max_image_bytes=1_300_000))
-                    args = {"actions": [{"name": "wait"}], "include_image": True}
+                    args = {"actions": [{"name": "wait"}], "include_image": True, "include_elements": True}
                 raw = json.dumps(snapshot).encode()
                 self.assertLess(len(raw), 2_097_152)
                 client = PartylineClient.__new__(PartylineClient)
@@ -198,6 +202,51 @@ class UIATests(AgentOpsCase):
         with patch.object(self.session, "_send_raw", side_effect=send):
             out = await ops.act(self.session, None, act_body(("wait", {"ms": 1})))
         self.assertEqual(out["elements_error"], "unavailable")
+
+    async def test_failed_batch_with_five_4096_char_type_steps_keeps_bounded_executed_over_mcp(self):
+        import json
+        import threading
+
+        from partyline.mcp.client import PartylineClient
+        from partyline.mcp.desktop_format import reset_tracker
+        from partyline.mcp.tools_desktop import call
+        from tests.test_mcp import Connection, Response
+
+        reset_tracker()
+        calls = 0
+
+        async def fake_command(verb, args):
+            nonlocal calls
+            calls += 1
+            if calls == 6:
+                raise RuntimeError("step 6 failed")
+
+        steps = [("type_text", {"text": f"p{i}-" + "z" * 4093}) for i in range(6)]
+        with patch.object(self.session, "command", side_effect=fake_command):
+            snapshot = await ops.act(
+                self.session, None, act_body(*steps, max_image_bytes=1_300_000, compact=True))
+        self.assertIs(snapshot["ok"], False)
+        self.assertIs(snapshot["response_truncated"], True)
+        self.assertEqual(len(snapshot["executed"]), 5)
+
+        client = PartylineClient.__new__(PartylineClient)
+        client.connection = {"conversation_id": "home", "token": "test"}
+        client._active_lock = threading.Lock()
+        client._active_connections = set()
+        client._interrupted = False
+        raw = json.dumps(snapshot).encode()
+        self.assertLess(len(raw), 19_000)
+        connection = Connection(Response(raw))
+        with patch.object(client, "_origin", return_value=connection):
+            result = call(client, "desktop_act", {"actions": [{"name": n, "args": a} for n, a in steps]})
+        self.assertIs(result["ok"], False)
+        self.assertIs(result["response_truncated"], True)
+        self.assertEqual(len(result["executed"]), 5)
+        for idx, entry in enumerate(result["executed"]):
+            self.assertEqual(entry["verb"], "type")
+            self.assertIs(entry["args_truncated"], True)
+            self.assertTrue(entry["args"]["text"].startswith(f"p{idx}-"))
+            self.assertLessEqual(len(entry["args"]["text"]), 60)
 
 
 class UIARouteTests(RouteTests):

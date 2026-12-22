@@ -14,6 +14,7 @@ from tests.screen_helper_fakes import FakeDesktop, FakeSocket, FakeTerminal
 from partyline_helper.client import Session
 
 BUTTON, EDIT, TEXT, PANE, GROUP = 50000, 50004, 50020, 50033, 50026
+CHECK, DOC, WINDOW, LIST = 50002, 50030, 50032, 50008
 GEO = Geometry(monitor_left=0, monitor_top=0, monitor_width=1000, monitor_height=500, width=1000, height=500)
 
 
@@ -108,6 +109,235 @@ class FilterTests(unittest.TestCase):
         (plain,), _ = tree(node(EDIT, name="User", value="alice"))
         self.assertEqual(plain["value"], "alice")
         self.assertNotIn("password", plain)
+
+
+def row(kind, n, top=0, **fields):
+    """One 20px-tall control per row, stacked from `top`, wide enough to leave room for a click center."""
+    return node(kind, name=fields.pop("name", f"c{n}"), rect=(10, top + n * 6, 50, top + n * 6 + 4), **fields)
+
+
+class ViewportClipTests(unittest.TestCase):
+    def doc(self, *children, rect=(0, 100, 1000, 300), **fields):
+        return node(DOC, name="https://example.test/", rect=rect, children=children, **fields)
+
+    def test_scrolled_out_children_are_dropped_and_visible_ones_keep_exact_centres(self):
+        above = node(CHECK, name="above", rect=(10, 20, 30, 40))  # IsOffscreen=False but outside the page
+        below = node(CHECK, name="below", rect=(10, 400, 30, 420))
+        seen = node(CHECK, name="seen", rect=(50, 150, 70, 170))
+        items, _ = tree(self.doc(above, seen, below))
+        self.assertEqual([i["name"] for i in items], ["https://example.test/", "seen"])
+        self.assertEqual((items[1]["cx"], items[1]["cy"]), (60, 160))
+
+    def test_partly_scrolled_control_is_clicked_inside_the_viewport_and_a_sliver_is_dropped(self):
+        half = node(CHECK, name="half", rect=(10, 280, 30, 320))  # only y 280..300 is visible
+        sliver = node(CHECK, name="sliver", rect=(10, 299, 30, 330))  # 1px visible
+        top = node(CHECK, name="top", rect=(10, 60, 30, 120))  # only y 100..120 is visible
+        items, _ = tree(self.doc(half, sliver, top))
+        by_name = {i["name"]: i for i in items}
+        self.assertNotIn("sliver", by_name)
+        self.assertEqual((by_name["half"]["cx"], by_name["half"]["cy"]), (20, 290))
+        self.assertEqual((by_name["half"]["y"], by_name["half"]["h"]), (280, 20))
+        self.assertEqual((by_name["top"]["cx"], by_name["top"]["cy"]), (20, 110))
+
+    def test_clip_nests_through_lists_tables_and_dialogs_but_not_the_root_window(self):
+        inner = node(LIST, rect=(0, 0, 100, 100), children=(
+            node(name="in", rect=(10, 10, 50, 30)), node(name="out", rect=(10, 120, 50, 140)),
+            node(name="edge", rect=(90, 40, 140, 60))))
+        dialog = node(WINDOW, rect=(200, 100, 400, 300),
+                      children=(node(name="clipped", rect=(350, 250, 500, 350)),))
+        beyond = node(name="beyond", rect=(600, 10, 640, 30))
+        root = node(WINDOW, rect=(0, 0, 500, 500), children=(inner, dialog, beyond))
+        items, _ = drive_uia.snapshot(root, GEO)
+        by_name = {i["name"]: i for i in items}
+        self.assertEqual(sorted(by_name), ["beyond", "clipped", "edge", "in"])
+        self.assertEqual((by_name["edge"]["x"], by_name["edge"]["w"]), (90, 10))
+        self.assertEqual((by_name["clipped"]["cx"], by_name["clipped"]["cy"]), (375, 275))
+
+    def test_empty_rect_wrapper_still_traverses_and_does_not_narrow_the_clip(self):
+        wrapper = node(GROUP, name="", rect=(0, 0, 0, 0), children=(
+            node(LIST, rect=(0, 0, 0, 0), children=(node(CHECK, name="deep", rect=(50, 150, 70, 170)),)),))
+        items, _ = tree(self.doc(wrapper))
+        self.assertEqual([i["name"] for i in items], ["https://example.test/", "deep"])
+
+    def test_box_defaults_to_the_monitor_and_rejects_slivers(self):
+        self.assertIsNone(drive_uia.box(GEO, (10, 10, 11, 50)))
+        self.assertIsNone(drive_uia.box(GEO, (10, 10, 50, 50), (0, 0, 40, 10)))
+        self.assertEqual(drive_uia.box(GEO, (10, 10, 50, 50), (0, 0, 40, 30)), (10, 10, 30, 20, 25, 20))
+        self.assertEqual(drive_uia.box(GEO, (990, 490, 1100, 600))[:4], (990, 490, 10, 10))
+
+
+class PriorityTests(unittest.TestCase):
+    def browser(self, chrome=80, page=50, **options):
+        bar = [node(BUTTON, name=f"tab{n}", rect=(5 + n * 11, 5, 15 + n * 11, 25)) for n in range(chrome)]
+        bar.insert(20, node(EDIT, name="Address", rect=(300, 30, 700, 50)))
+        controls = [node(CHECK if n % 2 else BUTTON, name=f"page{n}", rect=(10, 100 + n * 7, 50, 105 + n * 7))
+                    for n in range(page)]
+        document = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(controls))
+        return tree(node(PANE, name="", rect=(0, 0, 1000, 60), children=tuple(bar)), document, **options)
+
+    def test_document_and_all_page_controls_precede_a_capped_slice_of_chrome(self):
+        items, truncated = self.browser()
+        names = [i["name"] for i in items]
+        self.assertEqual(names[0], "https://example.test/")
+        self.assertEqual(names[1:51], [f"page{n}" for n in range(50)])
+        self.assertEqual(len(items) - 51, 15)
+        self.assertIn("Address", names[51:])  # beyond the first 15 chrome items, still kept
+        self.assertTrue(truncated)  # chrome was left out
+        self.assertEqual([i["id"] for i in items], list(range(1, 67)))
+
+    def test_chrome_cap_scales_with_a_small_limit_and_a_small_page_is_not_starved(self):
+        items, _ = self.browser(max_elements=20)
+        self.assertEqual([i["name"] for i in items[:6]],
+                         ["https://example.test/", *[f"page{n}" for n in range(5)]])
+        self.assertEqual(len(items), 20)
+        small, truncated = self.browser(chrome=30, page=3)  # fewer than 5 page controls: fill normally
+        self.assertEqual(len(small), 1 + 3 + 31)
+        self.assertFalse(truncated)
+
+    def test_page_overflow_is_truncated_without_chrome(self):
+        items, truncated = self.browser(page=50, max_elements=30)
+        self.assertEqual(len(items), 30)
+        self.assertTrue(all(i["name"].startswith("page") or i["role"] == "Document" for i in items))
+        self.assertTrue(truncated)
+
+    def test_modal_dialog_comes_first_and_survives_a_tight_limit(self):
+        dialog = node(WINDOW, name="Confirm", rect=(300, 200, 700, 400), children=(
+            node(name="OK", rect=(320, 350, 380, 380)), node(name="Cancel", rect=(400, 350, 460, 380)),
+            node(EDIT, name="Reason", rect=(320, 250, 600, 280), focused=True)))
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(
+            row(CHECK, n, top=100) for n in range(20)))
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=tuple(
+            node(name=f"tab{n}", rect=(5 + n * 11, 5, 15 + n * 11, 25)) for n in range(30)))
+        items, _ = tree(bar, page, dialog, max_elements=10)
+        names = [i["name"] for i in items]
+        self.assertEqual(names[:3], ["OK", "Cancel", "Reason"])
+        self.assertEqual(names[3], "https://example.test/")
+        self.assertEqual(len(items), 10)
+
+    def test_focused_chrome_control_is_always_kept(self):
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=tuple(
+            node(name=f"tab{n}", rect=(5 + n * 11, 5, 15 + n * 11, 25), focused=n == 29) for n in range(30)))
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(
+            row(CHECK, n, top=100) for n in range(30)))
+        items, _ = tree(bar, page, max_elements=12)
+        self.assertEqual(len(items), 12)
+        self.assertIn("tab29", [i["name"] for i in items])
+        self.assertEqual(items[-1]["name"], "tab29")
+
+    def test_focus_inside_the_page_survives_the_element_limit(self):
+        controls = [row(CHECK, n, top=100, focused=n == 3) for n in range(4)]
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(controls))
+        items, truncated = tree(page, max_elements=3)
+        self.assertEqual([i["name"] for i in items], ["https://example.test/", "c0", "c3"])
+        self.assertEqual([i["id"] for i in items], [1, 2, 3])
+        self.assertTrue(truncated)
+
+    def test_focus_survives_the_byte_budget(self):
+        wide = [node(CHECK, name="x" * 200, value="y" * 200, automation_id="z" * 200,
+                     rect=(10, 60 + n * 2, 50, 62 + n * 2)) for n in range(150)]
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            node(name="tab", rect=(5, 5, 15, 25), focused=True),))
+        items, truncated = tree(bar, node(DOC, name="u", rect=(0, 60, 1000, 500), children=tuple(wide)),
+                                max_elements=250)
+        self.assertTrue(truncated)
+        self.assertEqual(items[-1]["name"], "tab")
+        self.assertEqual([i["id"] for i in items], list(range(1, len(items) + 1)))
+        self.assertLess(sum(len(json.dumps(i)) + 2 for i in items), drive_uia.MAX_BYTES - drive_uia.ENVELOPE)
+
+    def test_a_small_page_counts_controls_not_its_document_node_and_leaves_chrome_uncapped(self):
+        boxes = [row(CHECK, n, top=100) for n in range(4)]
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(boxes))
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=tuple(
+            node(name=f"tab{n}", rect=(5 + n * 11, 5, 15 + n * 11, 25)) for n in range(30)))
+        items, truncated = tree(bar, page)
+        self.assertEqual(len(items), 35)
+        self.assertFalse(truncated)
+
+    def test_the_address_bar_is_the_widest_chrome_edit_even_after_a_find_field(self):
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            node(EDIT, name="Find", rect=(800, 5, 900, 25)),
+            *[node(name=f"tab{n}", rect=(5 + n * 11, 5, 15 + n * 11, 25)) for n in range(30)],
+            node(EDIT, name="Address", rect=(300, 30, 700, 50))))
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(
+            row(CHECK, n, top=100) for n in range(10)))
+        names = [i["name"] for i in tree(bar, page)[0]]
+        self.assertIn("Address", names)
+        self.assertEqual(len(names), 11 + 15)
+        self.assertIn("Find", names)
+        self.assertNotIn("tab29", names)
+
+    def test_native_focus_does_not_displace_the_breadth_first_prefix(self):
+        items, truncated = tree(node(name="first"), node(name="second", focused=True), max_elements=1)
+        self.assertEqual([i["name"] for i in items], ["first"])
+        self.assertTrue(truncated)
+
+    def test_focused_chrome_comes_before_ordinary_chrome(self):
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=tuple(
+            node(name=f"tab{n}", rect=(5 + n * 11, 5, 15 + n * 11, 25), focused=n == 9) for n in range(12)))
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(
+            row(CHECK, n, top=100) for n in range(6)))
+        names = [i["name"] for i in tree(bar, page)[0]]
+        self.assertEqual(names[7], "tab9")
+        self.assertEqual(names[8:11], ["tab0", "tab1", "tab2"])
+
+    def test_the_address_bar_is_the_edit_showing_the_page_url_even_when_another_edit_is_wider(self):
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            node(EDIT, name="Search tabs", rect=(100, 5, 900, 25)),
+            *[node(name=f"tab{n}", rect=(5 + n * 11, 30, 15 + n * 11, 50)) for n in range(30)],
+            node(EDIT, name="Address", rect=(300, 50, 400, 58), value="example.test/page")))
+        page = node(DOC, name="Title", rect=(0, 60, 1000, 500), value="https://www.example.test/page/",
+                    children=tuple(row(CHECK, n, top=100) for n in range(10)))
+        names = [i["name"] for i in tree(bar, page, max_elements=40)[0]]
+        self.assertEqual(names[11], "Address")
+
+    def test_the_address_bar_survives_an_earlier_chrome_item_failing_the_byte_cap(self):
+        def fat(n, top):
+            return node(CHECK, name="x" * 200, value="y" * 200, automation_id="z" * 200,
+                        rect=(10, top + n * 2, 50, top + n * 2 + 2))
+        page = node(DOC, name="u", rect=(0, 60, 1000, 500), children=tuple(fat(n, 60) for n in range(98)))
+        chrome = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            *[fat(n, 300) for n in range(10)], node(EDIT, name="Address", rect=(300, 5, 700, 25))))
+        items, truncated = tree(page, chrome, max_elements=250)
+        self.assertTrue(truncated)
+        self.assertEqual(items[-1]["name"], "Address")
+        self.assertLess(sum(1 for i in items if i["name"] == "x" * 200), 108)
+
+    def test_address_bar_never_displaces_the_page_or_focus_when_one_slot_remains(self):
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            node(EDIT, name="Address", rect=(300, 5, 700, 25)),
+            node(name="tab", rect=(5, 30, 15, 50), focused=True)))
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500))
+        items, truncated = tree(bar, page, max_elements=2)
+        self.assertEqual([i["name"] for i in items], ["https://example.test/", "tab"])
+        self.assertTrue(truncated)
+        roomy, _ = tree(bar, page, max_elements=3)
+        self.assertEqual([i["name"] for i in roomy], ["https://example.test/", "tab", "Address"])
+
+    def test_native_app_without_a_document_keeps_plain_breadth_first_order(self):
+        buttons = [node(name=f"b{n}", rect=(10, 10 + n * 8, 50, 14 + n * 8)) for n in range(40)]
+        inside = node(CHECK, name="in", rect=(10, 10, 40, 30))
+        outside = node(CHECK, name="out", rect=(10, 400, 40, 420))
+        listing = node(LIST, rect=(0, 0, 500, 250), children=(inside, outside))
+        items, truncated = tree(*buttons, listing)
+        self.assertEqual([i["name"] for i in items], [f"b{n}" for n in range(40)] + ["in"])
+        self.assertFalse(truncated)
+        capped, truncated = tree(*buttons, listing, max_elements=25)
+        self.assertEqual([i["id"] for i in capped], list(range(1, 26)))
+        self.assertTrue(truncated)
+
+    def test_crop_and_byte_budget_still_apply_to_the_prioritised_list(self):
+        items, _ = self.browser(crop={"x": 30, "y": 120, "width": 160, "height": 120})
+        names = [i["name"] for i in items]
+        self.assertEqual(names[0], "https://example.test/")
+        self.assertTrue(all(n in ("https://example.test/", "Address") or n.startswith(("page", "tab"))
+                            for n in names))
+        self.assertLess(len(items), 66)
+        wide = [node(CHECK, name="x" * 200, value="y" * 200, automation_id="z" * 200,
+                     rect=(10, 60 + n * 2, 50, 62 + n * 2)) for n in range(150)]
+        fat, truncated = tree(node(DOC, name="u", rect=(0, 60, 1000, 500), children=tuple(wide)),
+                              max_elements=250)
+        self.assertTrue(truncated)
+        self.assertLess(sum(len(json.dumps(i)) + 2 for i in fat), drive_uia.MAX_BYTES - drive_uia.ENVELOPE)
 
 
 class CropAndBudgetTests(unittest.TestCase):

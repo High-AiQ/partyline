@@ -253,7 +253,8 @@ class Grant:
             self.drive.disconnect("Emergency stop", emergency=True)
             return
         moving = event["kind"] == "move"
-        if not moving or self.actions.held or (self.action and not self.action.done()):
+        # Idle clicks never pause (the server keeps idle grants); active turns, held keys, actions do.
+        if (not moving and self.busy) or self.actions.held or (self.action and not self.action.done()):
             self.awaiting_pause = self.busy
             self.paused = True
         self.interrupt()

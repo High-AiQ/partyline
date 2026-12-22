@@ -23,7 +23,8 @@ SESSION_MEDIA_BYTES = 128 * 1024 * 1024  # frames one grant may store; a loop of
 # Direct verbs only: planner meta tools (done, ask, zoom, note, realtime_mode...) are refused.
 ALLOWED = frozenset({
     "click", "double_click", "move", "drag", "scroll", "type_text", "press_key", "hold_key",
-    "release_key", "wait", "key_burst", "set_keys", "move_relative", "overlay", "clear_overlay", "say"})
+    "release_key", "wait", "click_element", "wait_for", "key_burst", "set_keys", "move_relative",
+    "overlay", "clear_overlay", "say"})
 ALIASES = {"double": "double_click", "type": "type_text", "press": "press_key", "hold": "hold_key",
            "release": "release_key", "clear": "clear_overlay"}
 
@@ -51,6 +52,7 @@ class ActionStep(BaseModel):
 
 
 class ActIn(BaseModel):
+    crop: CropBox | None = None
     actions: list[ActionStep] = Field(min_length=1, max_length=12)
     look_after: bool = True
     include_image: bool = True
@@ -147,8 +149,12 @@ def validate_batch(session, frame, steps):
         if name not in ALLOWED:
             raise HTTPException(422, f"actions[{index}]: {step.name!r} is not a direct desktop action")
         try:
-            verb, args = validate_tool_call(name, step.args, frame.width, frame.height,
-                                            active_overlay=overlay)
+            if name in ("click_element", "wait_for"):
+                from .desktop_drive_semantic import validate_semantic_step
+                verb, args = validate_semantic_step(name, step.args, frame.width, frame.height)
+            else:
+                verb, args = validate_tool_call(name, step.args, frame.width, frame.height,
+                                                active_overlay=overlay)
         except (ValueError, TypeError, KeyError, OverflowError) as exc:
             raise HTTPException(422, f"actions[{index}] {step.name}: {exc}") from exc
         if verb == "overlay":
@@ -163,6 +169,12 @@ def validate_batch(session, frame, steps):
 
 
 async def _step(session, result, verb, args):
+    if verb in ("click_element", "wait_for"):
+        from .desktop_drive_semantic import execute_click_element, execute_wait_for
+        details = await (execute_click_element(session, args) if verb == "click_element"
+                         else execute_wait_for(session, args))
+        result.actions.append({"verb": verb, "args": args, **details})
+        return
     if verb == "overlay":
         await session.set_overlay(**args)
     elif verb == "clear":
@@ -180,6 +192,8 @@ async def _step(session, result, verb, args):
 
 
 async def _run(session, steps, result, timeout):
+    from .desktop_drive_semantic import SemanticActionError
+
     failure = "Desktop action failed"
     try:
         async with asyncio.timeout(timeout):
@@ -188,6 +202,8 @@ async def _run(session, steps, result, timeout):
         await session.hud("idle", (session.active_overlay or {}).get("text") or "Ready")
         result.ok, result.status = True, "done"
         result.summary = f"Executed {len(steps)} action{'s' if len(steps) != 1 else ''}"
+    except SemanticActionError as exc:
+        result.status, result.summary = "error", str(exc)
     except TimeoutError:
         result.status, result.summary = "timeout", "Desktop actions timed out"
     except Exception:
@@ -237,13 +253,17 @@ async def _act(session, store, body, receive):
     if (watcher and not watcher.cancelled() and watcher.result() and session.task is task
             and not result.paused_by_user and not session.held and session.audio_meta is None):
         await session.hud("idle", "Request cancelled")
+    if any(verb in ("click_element", "wait_for") for verb, _ in steps):
+        if session.stopped or session.owner is not owner:
+            raise HTTPException(409, "Desktop session ended or was taken over")
     out = {"ok": result.ok, "status": result.status, "summary": result.summary,
            "paused_by_user": result.paused_by_user, "executed": result.actions,
            "user_clicks": result.user_clicks, "held": sorted(session.held)}
     if body.look_after and result.ok and not session.stopped and session.owner is owner:
         try:
             after, jpeg = await current_frame(session, 1)
-            seen = await snapshot(session, store, after, jpeg, include_image=body.include_image,
+            seen = await snapshot(session, store, after, jpeg, crop=body.crop,
+                                  include_image=body.include_image,
                                   max_image=body.max_image_bytes, screen_changed=after.seq > before,
                                   include_elements=body.include_elements, max_elements=body.max_elements,
                                   compact=body.compact)

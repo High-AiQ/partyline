@@ -82,11 +82,53 @@ def cancel_uia(session):
     pending.clear()
 
 
+def _clip_executed_value(value, depth=0):
+    if isinstance(value, str):
+        return (value[:59] + "\u2026", True) if len(value) > 60 else (value, False)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value, False
+    if depth >= 3:
+        return _text(str(value), 60), True
+    if isinstance(value, list):
+        items, cut = [], len(value) > 8
+        for item in value[:8]:
+            short, item_cut = _clip_executed_value(item, depth + 1)
+            items.append(short)
+            cut = cut or item_cut
+        return items, cut
+    if isinstance(value, dict):
+        out, cut = {}, len(value) > 8
+        for k, v in list(value.items())[:8]:
+            key = str(k)
+            short, val_cut = _clip_executed_value(v, depth + 1)
+            out[key[:40]] = short
+            cut = cut or val_cut or len(key) > 40
+        return out, cut
+    return _text(str(value), 60), True
+
+
+def _compact_executed(entries):
+    compacted, changed = [], False
+    for entry in entries:
+        short, cut = _clip_executed_value(entry)
+        if cut and isinstance(short, dict):
+            short["args_truncated"] = True
+        compacted.append(short)
+        changed = changed or cut
+    return compacted, changed
+
+
 def budget_snapshot(value):
     """Keep room for the image and JSON-RPC framing, including escaped JSON text."""
     def size():
         return len(json.dumps(json.dumps(value, ensure_ascii=True), ensure_ascii=True))
 
+    executed = value.get("executed")
+    if isinstance(executed, list) and size() > 19_000:
+        compacted, changed = _compact_executed(executed)
+        if changed:
+            value["executed"] = compacted
+            value["response_truncated"] = True
     elements = value.get("elements")
     if isinstance(elements, list) and size() > 19_000:
         value["elements"] = []

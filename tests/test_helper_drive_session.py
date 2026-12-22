@@ -307,7 +307,31 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(replacement.drive.pending_release)
         self.assertEqual(replacement.drive.active.id, "clean")
 
+    async def test_idle_click_or_key_keeps_the_grant_unpaused_but_a_busy_one_pauses(self):
+        self.assertFalse(self.grant.paused)
+        self.grant.event(dict(kind="click", x=1, y=2, button="left"))
+        self.grant.event({"kind": "key"})
+        self.assertFalse(self.grant.paused)
+        self.assertEqual((await self.socket.next("drive_user_input"))["kind"], "click")
+        await self.send("click", x=0, y=0)
+        await self.ack()
+        hud = dict(type="drive_hud", session_id="s", owner_label="Human", text="Hi", line_name=None)
+        await self.session.dispatch(dict(hud, status="thinking"))
+        self.assertTrue(self.grant.busy)
+        self.grant.event(dict(kind="click", x=1, y=2, button="left"))
+        self.assertTrue(self.grant.paused)
+
+    async def test_idle_click_still_pauses_with_held_keys_and_never_on_idle_move(self):
+        self.grant.event(dict(kind="move", x=1, y=3))
+        self.assertFalse(self.grant.paused)
+        await self.hold()
+        self.grant.event(dict(kind="click", x=1, y=2, button="left"))
+        self.assertTrue(self.grant.paused)
+        self.assertFalse(self.grant.actions.held)
+
     async def test_pause_between_typing_chunks_rejects_next_chunk(self):
+        hud = dict(type="drive_hud", session_id="s", owner_label="Human", text="Hi", line_name=None)
+        await self.session.dispatch(dict(hud, status="driving"))
         self.grant.actions.delay = AsyncMock()
         await self.send("type", text="a"*250)
         await self.ack()
