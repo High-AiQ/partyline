@@ -128,17 +128,34 @@ def live_steer(session):
     return call
 
 
+CORRECTION_WORDS = frozenset((
+    "no nope not that this one wrong other left right up down higher lower shoot fire stop wait back "
+    "forward jump faster slower more less again go turn move").split())
+
+
+def is_correction(text: str) -> bool:
+    """A short steering utterance made only of correction words ("no, left", "not that")."""
+    words = re.sub(r"[.!?,]", " ", (text or "").lower()).split()
+    return 0 < len(words) <= 6 and all(w in CORRECTION_WORDS for w in words)
+
+
 def _epoch(session) -> int:
     return session.__dict__.get("_live_epoch", 0)
 
 
-async def release_live(session) -> None:
-    """The live stream closed: abort its in-flight motor command and release keys, never a planner run."""
-    task = session.__dict__.pop("_live_task", None)
+async def _abort(session, task) -> None:
+    """Cancel a live motor command and tell the helper to stop acting on it."""
     if task is not None and not task.done():
         task.cancel()
         with suppress(Exception, asyncio.CancelledError):
             await task
+        with suppress(Exception):
+            await session.hud("idle", "Stopped", caption="")  # Leaving "driving" halts the helper's action.
+
+
+async def release_live(session) -> None:
+    """The live stream closed: abort its in-flight motor command and release keys, never a planner run."""
+    await _abort(session, session.__dict__.pop("_live_task", None))
     if not session.busy and callable(release := getattr(session, "release_keys", None)):
         with suppress(Exception):
             await release()
@@ -157,7 +174,7 @@ async def _primitive(session, verb: str, args: dict) -> dict:
     try:
         await asyncio.wait({task})
     except asyncio.CancelledError:
-        task.cancel()  # A cancelled tool call must not leave its command running.
+        await _abort(session, task)  # A cancelled tool call must not leave its command running.
         raise
     if task.cancelled():
         return {"ok": False, "error": "paused by user"}

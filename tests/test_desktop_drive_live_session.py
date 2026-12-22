@@ -195,6 +195,7 @@ class OpenAILiveTests(unittest.IsolatedAsyncioTestCase):
     async def test_tool_call_round_trip(self):
         self.ws.push({"type": "response.function_call_arguments.done", "call_id": "call_1",
                       "name": "click", "arguments": json.dumps({"x": 5, "y": 6})})
+        self.ws.push({"type": "response.done", "response": {"id": None, "status": "completed"}})
         await settle()
         self.on_tool.assert_awaited_once_with("click", {"x": 5, "y": 6})
         output = self.ws.of("conversation.item.create")[0]["item"]
@@ -214,52 +215,67 @@ class OpenAILiveTests(unittest.IsolatedAsyncioTestCase):
         self.ws.push({"type": "response.created"})
         for call_id, name in (("a", "press_key"), ("b", "wait")):
             self.ws.push({"type": "response.function_call_arguments.done", "call_id": call_id,
-                          "name": name, "arguments": "{}"})
+                          "response_id": "r1", "name": name, "arguments": "{}"})
+        self.ws.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+        self.ws.push({"type": "response.created"})  # The follow-up response is already running.
         await settle()
         self.assertEqual(len(self.ws.of("conversation.item.create")), 1)  # Output "a" is sent at once.
-        self.ws.push({"type": "response.done"})
+        self.ws.push({"type": "response.done", "response": {"id": "r2", "status": "completed"}})
         await settle()
         self.assertEqual(self.ws.of("response.create"), [])  # Tool "b" is still running.
         gate.set()
         await settle()
         self.assertEqual(len(self.ws.of("conversation.item.create")), 2)
         self.assertEqual(len(self.ws.of("response.create")), 1)
+        self.ws.push({"type": "response.created"})
         self.ws.push({"type": "response.function_call_arguments.done", "call_id": "c",
-                      "name": "press_key", "arguments": "{}"})
+                      "response_id": "r3", "name": "press_key", "arguments": "{}"})
+        self.ws.push({"type": "response.done", "response": {"id": "r3", "status": "completed"}})
         await settle()
-        self.assertEqual(len(self.ws.of("response.create")), 1)  # Held until response.done again.
-        self.ws.push({"type": "response.done"})
-        await settle()
-        self.assertEqual(len(self.ws.of("response.create")), 2)
+        self.assertEqual(len(self.ws.of("response.create")), 2)  # Its response is done: reply at once.
 
-    async def test_cancelled_openai_response_and_speech_drop_pending_tool_calls(self):
-        gate, ran = asyncio.Event(), []
+    def _call_done(self, call_id, response_id):
+        self.ws.push({"type": "response.function_call_arguments.done", "call_id": call_id,
+                      "response_id": response_id, "name": "press_key", "arguments": "{}"})
+
+    async def test_tool_calls_wait_for_a_finished_response_and_never_follow_a_cancelled_one(self):
+        self._call_done("a", "resp_1")
+        self._call_done("b", "resp_2")
+        await settle()
+        self.on_tool.assert_not_awaited()  # Nothing acts before its response completes.
+        self.ws.push({"type": "response.done", "response": {"id": "resp_1", "status": "cancelled"}})
+        self.ws.push({"type": "response.done", "response": {"id": "resp_2", "status": "completed"}})
+        await settle()
+        self.assertEqual(self.on_tool.await_count, 1)
+        self.assertEqual([m["item"]["call_id"] for m in self.ws.of("conversation.item.create")], ["b"])
+
+    async def test_speech_barge_in_before_response_done_voids_the_calls(self):
+        self._call_done("a", "resp_1")
+        await settle()
+        self.ws.push({"type": "input_audio_buffer.speech_started"})  # The user cuts in first.
+        self.ws.push({"type": "response.done", "response": {"id": "resp_1", "status": "completed"}})
+        await settle()
+        self.on_tool.assert_not_awaited()
+        self.assertEqual(self.ws.of("conversation.item.create"), [])
+
+    async def test_barge_in_cancels_a_running_call_and_close_cancels_it_too(self):
+        gate, started = asyncio.Event(), []
 
         async def tool(name, args):
-            ran.append(name)
+            started.append(name)
             await gate.wait()
-            return {"ok": True}
 
         self.on_tool.side_effect = tool
-        for call_id, resp in (("a", "resp_1"), ("b", "resp_2")):
-            self.ws.push({"type": "response.function_call_arguments.done", "call_id": call_id,
-                          "response_id": resp, "name": "press_key", "arguments": "{}"})
+        self._call_done("a", "r1")
+        self.ws.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
         await settle()
-        self.ws.push({"type": "response.done", "response": {"id": "resp_1", "status": "cancelled"}})
+        self.assertEqual(started, ["press_key"])
+        self.ws.push({"type": "input_audio_buffer.speech_started"})
         await settle()
+        self.assertEqual(self.live._calls, {})
         gate.set()
         await settle()
-        outputs = [m["item"]["call_id"] for m in self.ws.of("conversation.item.create")]
-        self.assertEqual(outputs, ["b"])  # Cancelled response's call never answers.
-        self.ws.push({"type": "response.function_call_arguments.done", "call_id": "c",
-                      "response_id": "resp_3", "name": "press_key", "arguments": "{}"})
-        gate.clear()
-        await settle()
-        self.ws.push({"type": "input_audio_buffer.speech_started"})  # The user cuts in.
-        await settle()
-        gate.set()
-        await settle()
-        self.assertNotIn("c", [m["item"]["call_id"] for m in self.ws.of("conversation.item.create")])
+        self.assertEqual(self.ws.of("conversation.item.create"), [])
 
     async def test_close_runs_on_close_callback_and_cancels_calls(self):
         gate, closed = asyncio.Event(), AsyncMock()
@@ -267,6 +283,7 @@ class OpenAILiveTests(unittest.IsolatedAsyncioTestCase):
         await live.start()
         live.ws.push({"type": "response.function_call_arguments.done", "call_id": "z",
                       "name": "click", "arguments": "{}"})
+        live.ws.push({"type": "response.done", "response": {"id": None, "status": "completed"}})
         await settle()
         await live.close()
         closed.assert_awaited_once()
@@ -276,6 +293,7 @@ class OpenAILiveTests(unittest.IsolatedAsyncioTestCase):
         self.on_tool.side_effect = ValueError("bad coordinates")
         self.ws.push({"type": "response.function_call_arguments.done", "call_id": "c2",
                       "name": "click", "arguments": "{}"})
+        self.ws.push({"type": "response.done", "response": {"id": None, "status": "completed"}})
         await settle()
         output = json.loads(self.ws.of("conversation.item.create")[0]["item"]["output"])
         self.assertEqual(output, {"ok": False, "error": "bad coordinates"})
@@ -368,6 +386,7 @@ class GeminiLiveTests(unittest.IsolatedAsyncioTestCase):
         setup = self.ws.sent[0]["setup"]
         self.assertEqual(setup["model"], "models/gemini-live-1")
         self.assertIn("systemInstruction", setup)
+        self.assertEqual(setup["generationConfig"]["responseModalities"], ["AUDIO"])
         names = {d["name"] for d in setup["tools"][0]["functionDeclarations"]}
         self.assertTrue({"click", "steer", "realtime_mode"} <= names)
 
@@ -497,7 +516,8 @@ class BridgeWiringTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsInstance(bridge.stream, LiveMultimodalSession)
             self.assertTrue(ws.of("input_audio_buffer.append"))
             ws.push({"type": "response.function_call_arguments.done", "call_id": "c",
-                     "name": "press_key", "arguments": json.dumps({"key": "enter"})})
+                     "response_id": "r", "name": "press_key", "arguments": json.dumps({"key": "enter"})})
+            ws.push({"type": "response.done", "response": {"id": "r", "status": "completed"}})
             ws.push({"type": "conversation.item.input_audio_transcription.delta", "delta": "enter"})
             ws.push({"type": "conversation.item.input_audio_transcription.completed", "transcript": "enter"})
             await settle()
@@ -507,6 +527,28 @@ class BridgeWiringTests(unittest.IsolatedAsyncioTestCase):
             session.submit_hud.assert_not_awaited()
             await bridge.close()
         self.assertTrue(ws.closed)
+
+    async def test_stream_eof_publishes_idle_error_and_reconnects_when_not_busy(self):
+        ws = FakeWS()
+        session = FakeDriveSession(model="openai:gpt-realtime-2.1")
+        bridge = SessionAudioBridge(session)
+
+        async def connect(uri, **kwargs):
+            return ws
+
+        meta = SimpleNamespace(sample_rate=24000, channels=1, final=False, cancel=False)
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk"}, clear=True), \
+                patch("partyline.desktop_drive_live_session.websockets.connect", connect):
+            await bridge.handle_chunk(meta, pcm())
+            for _ in range(50):
+                if ws.of("input_audio_buffer.append"):
+                    break
+                await asyncio.sleep(0)
+            await ws.close()  # Provider EOF.
+            await settle()
+            session.hud.assert_awaited_once_with("idle", "Live session closed.", caption="")
+            self.assertIsNone(bridge.stream)
+            await bridge.close()
 
     async def test_live_final_stop_pauses_without_a_planner_turn(self):
         session = FakeDriveSession(busy=True, model="openai:gpt-realtime-2.1")
@@ -581,6 +623,7 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         call.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await call
+        self.assertEqual(self.session.status, "idle")  # The helper is told to stop acting.
         self.stall = False
         await release_live(self.session)
         self.assertFalse(self.session.busy)

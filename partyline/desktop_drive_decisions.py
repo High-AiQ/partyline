@@ -14,6 +14,7 @@ from .desktop_drive_decision_json import (
     build_native_request, extract_json_payload,
 )
 from .desktop_drive_decision_local import local_decisions, local_is_for_me
+from .desktop_drive_instant import is_correction
 from .desktop_drive_log import elapsed_ms, log_decision
 from .desktop_drive_settings import KEYS, key_for
 from .desktop_drive_usage_capture import decision_usage
@@ -245,8 +246,7 @@ async def evaluate_addressed(client, settings, *, transcript: str,
 
     def fallback(**extra) -> bool:
         addressed, conf = local_is_for_me(transcript, awaiting_input)
-        if busy and not addressed and len(transcript.split()) <= 6:
-            addressed = True  # Mid-action interjections are corrections, not side talk.
+        addressed = addressed or (busy and is_correction(transcript))  # Mid-action corrections.
         log_decision(event="is_for_me", model=settings.decision_model, addressed=addressed, conf=conf,
                      ms=elapsed_ms(started), fallback=True, **extra)
         return addressed

@@ -2216,11 +2216,16 @@ class HandsFreeInterjectionTests(unittest.IsolatedAsyncioTestCase):
         settings = DriveSettings(decision_model="openai:gpt-6-luna")
         with patch("partyline.desktop_drive_decisions.ask_decisions", fake_ask):
             busy = await evaluate_addressed(
-                None, settings, transcript="no not that one", instruction_context=[],
+                None, settings, transcript="no not that", instruction_context=[],
                 awaiting_input=False, jpeg=b"", busy=True)
             idle = await evaluate_addressed(
-                None, settings, transcript="no not that one", instruction_context=[],
+                None, settings, transcript="no not that", instruction_context=[],
                 awaiting_input=False, jpeg=b"")
         self.assertEqual([p["busy"] for p in prompts], [True, False])
         self.assertTrue(busy)
         self.assertFalse(idle)
+        with patch("partyline.desktop_drive_decisions.ask_decisions", fake_ask):
+            side_talk = await evaluate_addressed(
+                None, settings, transcript="Thanks, Mom", instruction_context=[],
+                awaiting_input=False, jpeg=b"", busy=True)
+        self.assertFalse(side_talk)  # Even a failed judge never turns side talk into steering.

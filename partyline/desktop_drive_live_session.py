@@ -71,7 +71,8 @@ class LiveMultimodalSession:
         self.frame_interval_s = frame_interval_s
         self.ws = self.recv_task = None
         self.closed, self.has_pending_audio, self.partial = False, False, ""
-        self._responding, self._owed, self._ready, self._calls = False, False, asyncio.Event(), {}
+        self._responding, self._owed, self._ready = False, False, asyncio.Event()
+        self._calls, self._pending = {}, {}
         self._tail, self._frame_seq, self._frame_at, self._audio_s = None, -1, float("-inf"), 0.0
 
     def _endpoint(self) -> tuple[str, dict[str, str]]:
@@ -94,7 +95,7 @@ class LiveMultimodalSession:
                     "turn_detection": {"type": "semantic_vad", "eagerness": "high",
                                        "create_response": True, "interrupt_response": True}}}}}
         return {"setup": {
-            "model": f"models/{self.model}", "generationConfig": {"responseModalities": ["TEXT"]},
+            "model": f"models/{self.model}", "generationConfig": {"responseModalities": ["AUDIO"]},
             "systemInstruction": {"parts": [{"text": INSTRUCTIONS}]}, "tools": live_tools("gemini"),
             "inputAudioTranscription": {}}}
 
@@ -157,6 +158,7 @@ class LiveMultimodalSession:
             log_stt(event="fail", provider=self.provider, model=self.model, reason="recv", exc=exc)
             lost = "Live session connection lost."
         if not self.closed:
+            self.recv_task = None  # The error handler closes this session; it must not cancel its own caller.
             await _call(self.on_error, lost)
 
     async def _partial(self, text: str) -> None:
@@ -173,6 +175,7 @@ class LiveMultimodalSession:
             kind = event.get("type", "")
             if kind == "input_audio_buffer.speech_started":
                 self.partial = ""
+                self._pending.clear()  # Calls the interrupted response had not yet finished are void.
                 self._cancel_tools()
                 await _call(self.on_barge_in)
             elif kind == "conversation.item.input_audio_transcription.delta":
@@ -183,12 +186,14 @@ class LiveMultimodalSession:
                 self._responding = True
             elif kind == "response.done":
                 self._responding = False
-                if (done := event.get("response") or {}).get("status") == "cancelled":
-                    self._cancel_tools(response_id=done.get("id"))
+                done = event.get("response") or {}
+                calls = self._pending.pop(done.get("id"), [])
+                for call in () if done.get("status") in ("cancelled", "failed") else calls:
+                    self._spawn_tool(*call)  # Only a finished response may act; a cancelled one never does.
                 await self._respond()
             elif kind == "response.function_call_arguments.done":
-                self._spawn_tool(event.get("call_id"), event.get("name"), event.get("arguments"),
-                                 event.get("response_id"))
+                self._pending.setdefault(event.get("response_id"), []).append(
+                    (event.get("call_id"), event.get("name"), event.get("arguments")))
             elif kind == "error":  # Not fatal: socket closure alone reports a lost session.
                 log_stt(event="fail", provider=self.provider, model=self.model, reason="server_error")
             return
@@ -213,19 +218,19 @@ class LiveMultimodalSession:
         """One response.create, only once no response is active and every tool output is in."""
         current = asyncio.current_task()
         if self._owed and not self._responding and not any(
-                t is not current and not t.done() for t, _ in self._calls.values()):
+                t is not current and not t.done() for t in self._calls.values()):
             self._owed, self._responding = False, True
             await self._send({"type": "response.create"})
 
-    def _spawn_tool(self, call_id, name, args, response_id=None) -> None:
+    def _spawn_tool(self, call_id, name, args) -> None:
         task = asyncio.create_task(self._run_tool(call_id, name, args))
-        self._calls[call_id] = task, response_id
+        self._calls[call_id] = task
         task.add_done_callback(lambda _t: self._calls.pop(call_id, None))
 
-    def _cancel_tools(self, ids=None, response_id=None) -> None:
-        """Cancel running tool calls: all, the given ids, or those of one cancelled response."""
-        for call_id, (task, owner) in list(self._calls.items()):
-            if (ids is None or call_id in ids) and (response_id is None or owner == response_id):
+    def _cancel_tools(self, ids=None) -> None:
+        """Cancel running tool calls: all, or only the given ids."""
+        for call_id, task in list(self._calls.items()):
+            if ids is None or call_id in ids:
                 task.cancel()
 
     async def _run_tool(self, call_id, name, args) -> None:
@@ -252,7 +257,7 @@ class LiveMultimodalSession:
             return
         self.closed = True
         task, ws, self.recv_task, self.ws = self.recv_task, self.ws, None, None
-        for t in (task, *(t for t, _ in self._calls.values())):
+        for t in (task, *self._calls.values()):
             if t is not None and t is not asyncio.current_task() and not t.done():
                 t.cancel()
                 with suppress(Exception, asyncio.CancelledError):
