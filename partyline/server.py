@@ -239,7 +239,7 @@ register_restart_request_routes(
 app.include_router(auth_router(runtime.db, on_handle_change=user_sockets.close_all))
 app.include_router(media_router(runtime, media))
 screen_hub = register_screen_routes(app, runtime, media)
-app.include_router(desktop_router(screen_hub.drive))
+app.include_router(desktop_router(screen_hub.drive, store=media))
 app.include_router(message_router(runtime, media))
 app.include_router(reaction_router(runtime))
 app.include_router(pin_router(runtime))

@@ -2,7 +2,8 @@
 
 from urllib.parse import quote
 
-OPERATIONS = {"desktop_request": "request", "desktop_drive": "drive", "desktop_release": "release"}
+OPERATIONS = {"desktop_request": "request", "desktop_drive": "drive", "desktop_look": "look",
+              "desktop_act": "act", "desktop_release": "release"}
 
 
 def tool_list():
@@ -17,6 +18,22 @@ def tool_list():
         tool("desktop_drive", "Execute one instruction on your approved desktop. A person can interrupt.", {
             "instruction": {"type": "string", "minLength": 1, "maxLength": 4096},
             "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600}}, ["instruction"]),
+        tool("desktop_look", "See your approved desktop now: the current frame (an image), recent human "
+             "clicks and chat. Optionally crop a region centred on x, y. Read-only.", {
+                 "crop": {"type": "object", "properties": {
+                     "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0},
+                     "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}},
+                     "required": ["x", "y", "width", "height"], "additionalProperties": False},
+                 "include_image": {"type": "boolean"}}, []),
+        tool("desktop_act", "Run up to 12 desktop actions in order, then look. All are validated first. "
+             "Names: click, double_click, move, drag, scroll, type_text, press_key, hold_key, "
+             "release_key, wait, key_burst, set_keys, move_relative, overlay, clear_overlay, say. "
+             "A person can interrupt.", {
+                 "actions": {"type": "array", "minItems": 1, "maxItems": 12, "items": {
+                     "type": "object", "properties": {"name": {"type": "string"}, "args": {"type": "object"}},
+                     "required": ["name"], "additionalProperties": False}},
+                 "look_after": {"type": "boolean"}, "include_image": {"type": "boolean"},
+                 "timeout_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 300}}, ["actions"]),
         tool("desktop_release", "Release your exclusive desktop grant.", {}, []),
     ]
 
@@ -25,4 +42,14 @@ def call(client, name, args):
     path = f"/api/conversations/{quote(client.home, safe='')}/desktop/{OPERATIONS[name]}"
     if name == "desktop_drive":
         return client.request("POST", path, args, timeout=args.get("timeout_s", 240) + 10)
-    return client.request("POST", path, args)
+    if name == "desktop_act":
+        return with_image(client.request("POST", path, args, timeout=args.get("timeout_s", 60) + 15))
+    return with_image(client.request("POST", path, args)) if name == "desktop_look" else (
+        client.request("POST", path, args))
+
+
+def with_image(value):
+    """Hand the JPEG to the MCP server as an image block, keeping base64 out of the JSON text."""
+    if isinstance(value, dict) and isinstance(image := value.pop("image_b64", None), str) and image:
+        value["_mcp_image"] = {"data": image, "mimeType": "image/jpeg"}
+    return value

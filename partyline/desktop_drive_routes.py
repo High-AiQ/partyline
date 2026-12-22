@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError
 
 from .auth_guard import request_principal
+from .desktop_drive_agent_ops import ActIn, LookIn, act as agent_act, look as agent_look
 from .desktop_drive_loop import Result
 from .desktop_drive_protocol import Utterance
 from .desktop_drive_settings import DriveSettings, local_realtime_targets
@@ -41,7 +42,7 @@ def agent(request, conv_id):
     return principal
 
 
-def desktop_router(hub):
+def desktop_router(hub, store=None):
     router = APIRouter()
     router.include_router(usage_router(hub, human))
     base = "/api/desktop"
@@ -105,6 +106,16 @@ def desktop_router(hub):
     async def drive(request: Request, conv_id: str, body: Drive):
         session = hub.session(agent(request, conv_id))
         return await session.run(text=body.instruction, timeout=body.timeout_s)
+
+    @router.post(line + "/look")
+    async def look(request: Request, conv_id: str, body: LookIn | None = None):
+        session = hub.session(agent(request, conv_id))
+        return await agent_look(session, store, body or LookIn())
+
+    @router.post(line + "/act")
+    async def act(request: Request, conv_id: str, body: ActIn):
+        session = hub.session(agent(request, conv_id))
+        return await agent_act(session, store, body, request.receive)
 
     @router.post(line + "/release")
     async def release(request: Request, conv_id: str):

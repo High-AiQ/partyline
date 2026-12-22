@@ -19,7 +19,7 @@ activation ends the grant. Pending requests and frames live in memory.
   After private approval, `desktop_drive(instruction, timeout_s?)` executes directly.
   Call `desktop_release()` when finished. These specialist MCP operations are also
   available through `extras`. Their HTTP equivalents are POSTs to
-  `/api/conversations/{conv_id}/desktop/{request|drive|release}`.
+  `/api/conversations/{conv_id}/desktop/{request|drive|look|act|release}`.
 * The person can POST a JSON object containing `text` or a raw audio body with
   its `audio/*` content type to `/api/desktop/utterance`. The browser supplies
   `?session_id=<grant>` for both forms. A stale grant returns HTTP 409.
@@ -32,6 +32,47 @@ activation ends the grant. Pending requests and frames live in memory.
 The live bar’s **Hands-free** switch turns off chat Hands-Free in this tab.
 Speech sends automatically after the configured pause. Hiding the bar or tab
 stops the microphone and discards queued takes.
+
+## Direct eyes and hands (`desktop_look`, `desktop_act`)
+
+A process holding the approved grant can inspect and act without the planner. Both use the
+same exclusive grant check as `desktop_drive` (HTTP 403/409 for anyone else).
+
+**`desktop_look(crop?, include_image?)`** is read-only: it works while the session is idle and never
+changes who owns it. It waits for the latest helper frame (HTTP 504 if none has arrived) and returns
+`session_id`, `width`, `height`, `seq`, `ts`, `status`, `active_overlay`, `held`, `user_clicks`,
+`conversation`, plus:
+
+* `crop_region` when `crop` (`{x, y, width, height}`, centred on `x, y` in full-screen pixels like the
+  planner's zoom) was sent; an unusable crop is HTTP 422.
+* `file`, a private line-scoped media reference to the JPEG (full or cropped), when the server has a
+  media store and the grant belongs to a line. A grant stores at most 128 MiB of frames; past that the
+  call is HTTP 409 and a fresh grant is needed.
+* `image_b64`, the JPEG, unless `include_image` is false. A JPEG too large to inline is replaced by
+  `image_omitted`; use `crop` or fetch `file`.
+
+**`desktop_act(actions, look_after?, include_image?, timeout_s?)`** runs 1 to 12 steps
+(`{name, args}`; `timeout_s` above 0 up to 300, default 60). Names are the planner's tool names (`double`, `type`,
+`press`, `hold`, `release` and `clear` are accepted for `double_click`, `type_text`, `press_key`, `hold_key`,
+`release_key` and `clear_overlay`): `click`, `double_click`, `move`, `drag`, `scroll`, `type_text`,
+`press_key`, `hold_key`, `release_key`, `wait`, `key_burst`, `set_keys`, `move_relative`, `overlay`,
+`clear_overlay`, `say`. Planner-only steps (`done`, `ask`, `zoom`, `note`, `realtime_mode`,
+`exit_realtime_mode`) are refused.
+
+* Every step is validated against the current frame **before any is sent**; the first bad one is
+  HTTP 422 (`actions[i]: ...`) and the helper receives nothing.
+* HTTP 409 while the session is stopped, busy with another directive, or taking audio.
+* The batch is the session's one cancellable directive. A person's click or key, Escape, a voice stop or
+  the caller disconnecting interrupts it, and the result is `ok: false` with `status` (`paused` or
+  `aborted`), `paused_by_user`, `executed` and `user_clicks`.
+* Keys still held when the batch ends, errors or is interrupted are released first, so a lone
+  `hold_key` never ends the grant; `held` in the result is what remains.
+* On success with `look_after` (default), the reply also carries the `desktop_look` fields,
+  `screen_changed` (a newer frame arrived after the actions) and the new `image_b64`/`file`.
+  If that look fails (for example the media cap) the reply keeps the result and adds `look_error`.
+
+Over MCP the JPEG is returned as a native `image` content block next to the compact JSON text, never as
+base64 inside the text or telemetry.
 
 ## Planner, decision, and voice models
 
