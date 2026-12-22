@@ -494,3 +494,18 @@ class VoiceBridgeTests(unittest.IsolatedAsyncioTestCase):
         session.record_chat.assert_called_once_with("user", "stop", "message")
         session.submit_hud.assert_not_awaited()
         self.assertEqual(session.owner.attachment_id, "a")
+
+    async def test_confirmed_stop_does_not_interrupt_after_takeover_before_start(self):
+        from partyline.desktop_drive_voice_bridge import confirmed_voice_stop
+
+        session = self.session()
+        session.busy = True
+        original = session.owner
+        task = confirmed_voice_stop(session, "stop", original)
+        session.owner = SimpleNamespace(attachment_id=None)
+        session.queued = {"text": "human follow-up"}
+        await task
+        self.assertEqual(session.queued, {"text": "human follow-up"})
+        session.interrupt.assert_not_called()
+        session.hud.assert_not_awaited()
+        session.record_chat.assert_not_called()

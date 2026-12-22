@@ -137,6 +137,8 @@ async def utterance_for_agent(session, text):
 def confirmed_voice_stop(session, text, owner):
     """Finish a confirmed stop even if a later utterance replaces its decision worker."""
     async def finish():
+        if not grant_current(session, owner):
+            return
         await stop_for_voice(session)
         if grant_current(session, owner):
             await deliver_voice_to_agent(session, text, stopped=True)
