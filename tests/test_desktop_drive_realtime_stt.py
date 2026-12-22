@@ -17,6 +17,7 @@ import httpx
 import websockets
 
 from partyline.desktop_drive_audio_stream import create_realtime_stream
+from partyline.desktop_drive_batch_stt import transcribe_drive_audio
 from partyline.desktop_drive_decisions import (
     GEMINI_DECISIONS_URL,
     OPENAI_DECISIONS_URL,
@@ -42,8 +43,8 @@ from partyline.desktop_drive_realtime_stt import (
 )
 from partyline.desktop_drive_session import DriveSession
 from partyline.desktop_drive_settings import (
+    LOCAL_MOTOR_VLM_MODEL,
     LOCAL_NEMOTRON_MODEL,
-    LOCAL_VOXTRAL_MODEL,
     DriveSettings,
 )
 from tests.test_desktop_drive_engine import frame, packet
@@ -153,7 +154,7 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("scroll down", partials)
         self.assertEqual(finals, ["scroll down"])
 
-    async def test_local_voxtral_realtime_protocol_never_leaks_keys_and_commits_on_silence(self):
+    async def test_local_nemotron_realtime_protocol_never_leaks_keys_and_commits_on_silence(self):
         received = []
         headers_seen = {}
         path_seen = None
@@ -207,7 +208,7 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
         async with websockets.serve(handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             settings = DriveSettings(
-                realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
                 realtime_stt_base_url=f"http://127.0.0.1:{port}",
             )
             with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-never-send-this"}, clear=True):
@@ -237,7 +238,7 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("openai-beta", headers_seen)
         self.assertEqual(received[0], {
             "type": "session.update",
-            "model": "mistralai/Voxtral-Mini-4B-Realtime-2602",
+            "model": "nvidia/nemotron-speech-streaming-en-0.6b",
         })
         self.assertEqual(received[1], {"type": "input_audio_buffer.commit"})
         appended = base64.b64decode(received[2]["audio"])
@@ -300,7 +301,7 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
         async with websockets.serve(handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             settings = DriveSettings(
-                realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
                 realtime_stt_base_url=f"http://127.0.0.1:{port}",
             )
             stream = RealtimeTranscriptionStream(
@@ -326,7 +327,7 @@ class MockRealtimeServerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unreachable_realtime_server_reports_safe_error(self):
         settings = DriveSettings(
-            realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+            realtime_stt_model=LOCAL_NEMOTRON_MODEL,
             realtime_stt_base_url="http://127.0.0.1:1",
         )
         stream = RealtimeTranscriptionStream(
@@ -1356,7 +1357,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
             port = server.sockets[0].getsockname()[1]
             saved = DriveSettings(
                 decision_model="local",
-                realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
                 realtime_stt_base_url=f"http://127.0.0.1:{port}",
             ).model_dump_json()
             self.hub.runtime.db.get_setting.return_value = saved
@@ -1423,7 +1424,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.hub.runtime.db.get_setting.return_value = saved
 
         # 1. Helper hands-free batch audio take is gated by is_for_me -> ignored cleanly.
-        with patch("partyline.desktop_drive_audio_stream.transcribe", return_value="scroll down"):
+        with patch("partyline.desktop_drive_batch_stt.transcribe", return_value="scroll down"):
             meta, data = decode_binary(packet(
                 2, _tone_pcm16(160), session_id=self.session.id,
                 sample_rate=16000, channels=1, format="pcm16", final=True, hands_free=True,
@@ -1465,7 +1466,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
 
         fake_stream.close = do_close
         self.hub.runtime.db.get_setting.return_value = DriveSettings(
-            realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+            realtime_stt_model=LOCAL_NEMOTRON_MODEL,
             realtime_stt_base_url="http://127.0.0.1:8123",
         ).model_dump_json()
 
@@ -1486,7 +1487,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(m["type"] == "drive_overlay" and m["action"] == "clear" for m in self.sent))
         # Ensure factory function is importable and constructs a stream.
         s = create_realtime_stream(
-            DriveSettings(realtime_stt_model=LOCAL_VOXTRAL_MODEL),
+            DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL),
             on_partial=lambda _t: asyncio.sleep(0),
             on_final=lambda _t: asyncio.sleep(0),
             on_error=lambda _m: asyncio.sleep(0),
@@ -1511,7 +1512,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
         sup.release = fake_release
         self.hub.realtime_supervisor = sup
         self.hub.runtime.db.get_setting.return_value = DriveSettings(
-            realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+            realtime_stt_model=LOCAL_NEMOTRON_MODEL,
             realtime_stt_base_url="http://127.0.0.1:8123",
         ).model_dump_json()
 
@@ -1552,12 +1553,12 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.session.audio_stream.lease_key)
         self.assertTrue(gated.closed)
         self.assertEqual(audio_sent, [])
-        self.assertEqual(acquired, [LOCAL_VOXTRAL_MODEL])
-        self.assertEqual(released, [LOCAL_VOXTRAL_MODEL])
+        self.assertEqual(acquired, [LOCAL_NEMOTRON_MODEL])
+        self.assertEqual(released, [LOCAL_NEMOTRON_MODEL])
 
     async def test_startup_buffer_preserves_strict_fifo_order_under_slow_writes(self):
         self.hub.runtime.db.get_setting.return_value = DriveSettings(
-            realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+            realtime_stt_model=LOCAL_NEMOTRON_MODEL,
             realtime_stt_base_url="http://127.0.0.1:8123",
         ).model_dump_json()
         first_write = asyncio.Event()
@@ -1616,7 +1617,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
             yield 'done "Finished safely"\n'
 
         with patch("partyline.desktop_drive_loop.stream_plan", slow_plan), \
-                patch("partyline.desktop_drive_audio_stream.transcribe", return_value="just thinking aloud"):
+                patch("partyline.desktop_drive_batch_stt.transcribe", return_value="just thinking aloud"):
             run_task = asyncio.create_task(self.session.run(text="check screen"))
             await asyncio.wait_for(in_plan.wait(), 1.0)
 
@@ -1672,7 +1673,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
         # 2. Batch Hands-Free cancel while Decision is pending also prevents key injection.
         gate_entered.clear()
         release_gate.clear()
-        with patch("partyline.desktop_drive_audio_stream.transcribe", return_value="enter"), \
+        with patch("partyline.desktop_drive_batch_stt.transcribe", return_value="enter"), \
                 patch("partyline.desktop_drive_audio_stream.evaluate_addressed", gated_decision):
             meta, data = decode_binary(packet(
                 2, _tone_pcm16(160), session_id=self.session.id,
@@ -1759,7 +1760,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
         async with websockets.serve(closing_handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             self.hub.runtime.db.get_setting.return_value = DriveSettings(
-                realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
                 realtime_stt_base_url=f"http://127.0.0.1:{port}",
             ).model_dump_json()
             meta, data = decode_binary(packet(
@@ -1775,7 +1776,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertIsNone(self.session.audio_stream.stream)
         self.assertIsNone(self.session.audio_stream.lease_key)
-        self.assertEqual(released, [LOCAL_VOXTRAL_MODEL])
+        self.assertEqual(released, [LOCAL_NEMOTRON_MODEL])
         self.assertTrue(any(
             m["type"] == "drive_hud" and "closed" in m["text"].lower() for m in self.sent
         ))
@@ -1810,7 +1811,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
             await release_gate.wait()
             return True
 
-        with patch("partyline.desktop_drive_audio_stream.transcribe", return_value="enter"), \
+        with patch("partyline.desktop_drive_batch_stt.transcribe", return_value="enter"), \
                 patch("partyline.desktop_drive_audio_stream.evaluate_addressed", gated_decision):
             for raw in valid_packets:
                 await self.session.audio_chunk(*decode_binary(raw))
@@ -1946,7 +1947,7 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
         async with websockets.serve(ws_handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             self.hub.runtime.db.get_setting.return_value = DriveSettings(
-                realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+                realtime_stt_model=LOCAL_NEMOTRON_MODEL,
                 realtime_stt_base_url=f"http://127.0.0.1:{port}",
             ).model_dump_json()
             with patch("partyline.desktop_drive_audio_stream.evaluate_addressed", gated_decision):
@@ -2007,12 +2008,15 @@ class LocalRealtimeSupervisorTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.dict(os.environ, {
             "PARTYLINE_NEMOTRON_REALTIME_CMD": "/bin/echo nemotron",
+            "PARTYLINE_LOCAL_VLM_CMD": "/bin/echo env-vlm",
             "PARTYLINE_REALTIME_STT_LAUNCHERS": json.dumps({
-                LOCAL_VOXTRAL_MODEL: ["/bin/echo", "voxtral"],
+                LOCAL_MOTOR_VLM_MODEL: ["/bin/echo", "mapped-vlm"],
             }),
         }, clear=True):
-            self.assertEqual(resolve_launcher(LOCAL_VOXTRAL_MODEL), ["/bin/echo", "voxtral"])
+            self.assertEqual(resolve_launcher(LOCAL_MOTOR_VLM_MODEL), ["/bin/echo", "mapped-vlm"])
             self.assertEqual(resolve_launcher(LOCAL_NEMOTRON_MODEL), ["/bin/echo", "nemotron"])
+        with patch.dict(os.environ, {"PARTYLINE_LOCAL_VLM_CMD": "/bin/echo env-vlm"}, clear=True):
+            self.assertEqual(resolve_launcher(LOCAL_MOTOR_VLM_MODEL), ["/bin/echo", "env-vlm"])
 
     async def test_on_demand_spawn_idle_unload_reuse_and_shutdown(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2079,9 +2083,9 @@ class LocalRealtimeSupervisorTests(unittest.IsolatedAsyncioTestCase):
         url = f"http://127.0.0.1:{port}"
         sup = LocalRealtimeSupervisor(idle_stop_s=0.05, startup_timeout_s=2.0)
         try:
-            states = await sup.refresh_states({LOCAL_VOXTRAL_MODEL: url})
-            self.assertEqual(states[LOCAL_VOXTRAL_MODEL]["state"], "loaded")
-            lease = await sup.acquire(LOCAL_VOXTRAL_MODEL, url)
+            states = await sup.refresh_states({LOCAL_NEMOTRON_MODEL: url})
+            self.assertEqual(states[LOCAL_NEMOTRON_MODEL]["state"], "loaded")
+            lease = await sup.acquire(LOCAL_NEMOTRON_MODEL, url)
             await sup.release(lease)
             await sup.close()
             self.assertTrue(await port_ready("127.0.0.1", port))
@@ -2091,13 +2095,13 @@ class LocalRealtimeSupervisorTests(unittest.IsolatedAsyncioTestCase):
 
         # 2. Failing launcher transitions cleanly to error state and raises RealtimeSTTError.
         bad_port = _free_port()
-        cmd = json.dumps({LOCAL_VOXTRAL_MODEL: [sys.executable, "-c", "import sys; sys.exit(2)"]})
+        cmd = json.dumps({LOCAL_NEMOTRON_MODEL: [sys.executable, "-c", "import sys; sys.exit(2)"]})
         sup2 = LocalRealtimeSupervisor(startup_timeout_s=2.0)
         try:
             with patch.dict(os.environ, {"PARTYLINE_REALTIME_STT_LAUNCHERS": cmd}, clear=True):
                 with self.assertRaises(RealtimeSTTError):
-                    await sup2.acquire(LOCAL_VOXTRAL_MODEL, f"http://127.0.0.1:{bad_port}")
-            state = sup2.state_for(LOCAL_VOXTRAL_MODEL)
+                    await sup2.acquire(LOCAL_NEMOTRON_MODEL, f"http://127.0.0.1:{bad_port}")
+            state = sup2.state_for(LOCAL_NEMOTRON_MODEL)
             self.assertEqual(state["state"], "error")
             self.assertTrue(state["detail"])
         finally:
@@ -2229,3 +2233,122 @@ class HandsFreeInterjectionTests(unittest.IsolatedAsyncioTestCase):
                 None, settings, transcript="Thanks, Mom", instruction_context=[],
                 awaiting_input=False, jpeg=b"", busy=True)
         self.assertFalse(side_talk)  # Even a failed judge never turns side talk into steering.
+
+
+def _wav_bytes(rate: int, seconds: float) -> bytes:
+    import io
+    import wave
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(_tone_pcm16(int(rate * seconds)))
+    return out.getvalue()
+
+
+class BatchSpeechTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_batch_transcribes_once_and_releases_lease(self):
+        received = []
+
+        async def handler(ws):
+            await ws.send(json.dumps({"type": "session.created"}))
+            async for raw in ws:
+                msg = json.loads(raw)
+                received.append(msg)
+                if msg.get("final") is True:
+                    await ws.send(json.dumps({"type": "transcription.delta", "delta": "open "}))
+                    await ws.send(json.dumps({"type": "transcription.done", "text": " open the menu "}))
+
+        usage, acquired, released = [], [], []
+        sup = LocalRealtimeSupervisor(idle_stop_s=10.0)
+
+        async def acquire(model, url, **_kw):
+            acquired.append((model, url))
+            return model
+
+        async def release(key):
+            released.append(key)
+
+        sup.acquire, sup.release = acquire, release
+        async with websockets.serve(handler, "127.0.0.1", 0) as server:
+            url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+            settings = DriveSettings(decision_model="local", realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                                     realtime_stt_base_url=url, realtime_stt_streaming=False)
+            session = SimpleNamespace(db=Mock(), hub=SimpleNamespace(realtime_supervisor=sup),
+                                      record_usage=lambda **kw: usage.append(kw))
+            audio = _wav_bytes(48000, 3.0)  # 288 kB of 16 kHz PCM -> several 32 kB chunks
+            text = await transcribe_drive_audio(session, settings, audio)
+        self.assertEqual(text, "open the menu")
+        self.assertEqual(acquired, [(LOCAL_NEMOTRON_MODEL, url)])
+        self.assertEqual(released, [LOCAL_NEMOTRON_MODEL])
+        self.assertEqual(received[0], {
+            "type": "session.update", "model": "nvidia/nemotron-speech-streaming-en-0.6b"})
+        self.assertEqual(received[1], {"type": "input_audio_buffer.commit"})
+        appends = [m for m in received if m["type"] == "input_audio_buffer.append"]
+        self.assertGreater(len(appends), 1)
+        self.assertEqual(sum(len(base64.b64decode(m["audio"])) for m in appends), 3 * 16000 * 2)
+        self.assertTrue(all(len(base64.b64decode(m["audio"])) <= 32 * 1024 for m in appends))
+        self.assertEqual(received[-1], {"type": "input_audio_buffer.commit", "final": True})
+        self.assertEqual((usage[0]["role"], usage[0]["audio_seconds"]), ("stt", 3.0))
+
+    async def test_local_batch_failure_still_releases_lease(self):
+        released = []
+        sup = LocalRealtimeSupervisor(idle_stop_s=10.0)
+        sup.acquire = AsyncMock(return_value=LOCAL_NEMOTRON_MODEL)
+
+        async def release(key):
+            released.append(key)
+
+        sup.release = release
+        settings = DriveSettings(decision_model="local", realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                                 realtime_stt_base_url=f"http://127.0.0.1:{_free_port()}",
+                                 realtime_stt_streaming=False)
+        session = SimpleNamespace(db=Mock(), hub=SimpleNamespace(realtime_supervisor=sup),
+                                  record_usage=None)
+        with self.assertRaises(RealtimeSTTError):
+            await transcribe_drive_audio(session, settings, _wav_bytes(16000, 0.2))
+        self.assertEqual(released, [LOCAL_NEMOTRON_MODEL])
+
+    async def test_other_modes_use_the_voice_preset(self):
+        session = SimpleNamespace(db=Mock(), hub=SimpleNamespace(), record_usage=None)
+        for kwargs in ({}, {"realtime_stt_model": LOCAL_NEMOTRON_MODEL},
+                       {"realtime_stt_model": LOCAL_NEMOTRON_MODEL, "realtime_stt_streaming": False,
+                        "realtime_stt_base_url": None},
+                       {"realtime_stt_model": "openai:gpt-4o-transcribe", "realtime_stt_streaming": False}):
+            settings = DriveSettings(decision_model="local", **kwargs)
+            if kwargs.get("realtime_stt_model") == LOCAL_NEMOTRON_MODEL:
+                settings = settings.model_copy(update={"realtime_stt_base_url": None})
+            fake = AsyncMock(return_value="voice")
+            with patch("partyline.desktop_drive_batch_stt.transcribe", fake):
+                self.assertEqual(await transcribe_drive_audio(session, settings, b"wav"), "voice")
+            fake.assert_awaited_once()
+
+    async def test_negotiated_batch_mode_survives_a_saved_streaming_preference(self):
+        settings = DriveSettings(decision_model="local", realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                                 realtime_stt_streaming=True)
+        session = SimpleNamespace(db=Mock(), hub=SimpleNamespace(), record_usage=None, live_audio=False)
+        voice = AsyncMock(return_value="voice")
+        with patch("partyline.desktop_drive_batch_stt._transcribe_local", AsyncMock(return_value=" hi ")), \
+                patch("partyline.desktop_drive_batch_stt.transcribe", voice):
+            self.assertEqual(await transcribe_drive_audio(session, settings, _wav_bytes(16000, 0.2)), "hi")
+            session.live_audio = True
+            self.assertEqual(await transcribe_drive_audio(session, settings, b"wav"), "voice")
+        voice.assert_awaited_once()
+
+    async def test_send_when_done_start_disables_live_audio(self):
+        hub, sent = Mock(), []
+
+        async def send_json(msg):
+            sent.append(msg)
+
+        session = DriveSession(hub, {"socket": SimpleNamespace(send_json=send_json), "owner_id": 1},
+                               Owner(owner_label="Me", device_id="d", user_id=1), None)
+        for streaming, live in ((True, True), (False, False)):
+            hub.runtime.db.get_setting.return_value = DriveSettings(
+                decision_model="local", realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                realtime_stt_streaming=streaming).model_dump_json()
+            await session.start()
+            self.assertEqual([m["live_audio"] for m in sent if m["type"] == "drive_start"][-1], live)
+            self.assertEqual((session.realtime_stt_streaming, session.live_audio), (streaming, live))

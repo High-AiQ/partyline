@@ -101,6 +101,10 @@ def _request_attempts(vendor: str, body: dict, *, fast: bool) -> tuple[dict, ...
         return (fast_body, body)
     if vendor == "openai-compatible":
         fallback = {k: v for k, v in body.items() if k not in ("tools", "tool_choice", "stream_options")}
+        if fast:
+            body = {**body, "temperature": 0.1}
+            fallback = {**fallback, "temperature": 0.1}
+            return ({**body, "tool_choice": "required"}, {**body, "tool_choice": "auto"}, fallback)
         return (body, fallback)
     return (body,)
 

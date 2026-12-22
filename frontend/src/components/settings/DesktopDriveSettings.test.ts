@@ -16,6 +16,17 @@ const baseListing: DesktopDriveSettingsListing = {
   decision_base_url: null,
   realtime_stt_model: "off",
   realtime_stt_base_url: null,
+  realtime_stt_streaming: true,
+  motor_model: "same",
+  motor_base_url: null,
+  motor_options: [
+    { model: "same", available: true },
+    { model: "openai-compatible:Qwen/Qwen3-VL-4B-Instruct", available: true },
+    { model: "openai:gpt-6-luna", available: true },
+    { model: "openai:gpt-5.4-nano", available: true },
+    { model: "gemini:gemini-4-hydrogen", available: true },
+    { model: "openai-compatible:local", available: true },
+  ],
   providers: ["openai", "gemini"],
   available_planners: [
     "openai:gpt-6-luna",
@@ -41,12 +52,11 @@ const baseListing: DesktopDriveSettingsListing = {
     { model: "openai:gpt-transcribe", available: true },
     { model: "gemini:gemini-live-1", available: true },
     { model: "gemini:gemini-4-live", available: true },
-    { model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602", available: true },
     { model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b", available: true },
   ],
   realtime_stt_state: null,
   realtime_stt_states: {
-    "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602": { state: "not_loaded", detail: null },
+    "openai-compatible:Qwen/Qwen3-VL-4B-Instruct": { state: "not_loaded", detail: null },
     "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b": { state: "not_loaded", detail: null },
   },
   voice_preset: {
@@ -139,6 +149,9 @@ describe("DesktopDriveSettings", () => {
         decision_base_url: null,
         realtime_stt_model: "off",
         realtime_stt_base_url: null,
+        realtime_stt_streaming: true,
+        motor_model: "same",
+        motor_base_url: null,
       });
       expect(document.querySelector("[data-save-phase]")?.textContent).toContain("saved ✓");
     } finally {
@@ -204,6 +217,9 @@ describe("DesktopDriveSettings", () => {
         decision_base_url: "https://decisions.example.com/v1",
         realtime_stt_model: "off",
         realtime_stt_base_url: null,
+        realtime_stt_streaming: true,
+        motor_model: "same",
+        motor_base_url: null,
       });
     } finally {
       await unmount(component);
@@ -361,12 +377,12 @@ describe("DesktopDriveSettings", () => {
     }
   });
 
-  it("configures Live transcription for OpenAI Realtime, Local Voxtral default URL, and Custom", async () => {
+  it("configures Live transcription for Local Nemotron, speech mode, and the real-time motor model", async () => {
     vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue(baseListing);
     const save = vi.spyOn(desktopDriveApi, "saveSettings").mockResolvedValue({
       ...baseListing,
-      realtime_stt_model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602",
-      realtime_stt_base_url: "ws://127.0.0.1:8123",
+      realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
+      realtime_stt_base_url: "ws://127.0.0.1:8124",
     });
 
     const component = mount(DesktopDriveSettings, { target: document.body });
@@ -376,26 +392,32 @@ describe("DesktopDriveSettings", () => {
       const form = document.querySelector<HTMLFormElement>("#desktopDriveSettingsForm");
       if (!realtime || !form) throw new Error("missing realtime controls");
       expect(realtime.value).toBe("off");
+      expect(document.querySelector("[data-speech-mode]")).toBeNull();
+      expect(document.body.textContent).not.toContain("Voxtral");
       expect(document.querySelector("#setting-desktop-drive-realtime-stt")?.textContent).toContain(
         "Live transcription",
       );
 
-      // Selecting Local Voxtral auto-fills default http://127.0.0.1:8123 and shows Not loaded badge.
-      realtime.value = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602";
+      // Selecting Local Nemotron auto-fills http://127.0.0.1:8124, shows Not loaded, and reveals Speech mode.
+      realtime.value = "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b";
       realtime.dispatchEvent(new Event("change", { bubbles: true }));
       flushSync();
 
       const urlInput = document.querySelector<HTMLInputElement>("#desktopDriveRealtimeSttBaseUrl");
-      expect(urlInput?.value).toBe("http://127.0.0.1:8123");
+      expect(urlInput?.value).toBe("http://127.0.0.1:8124");
       expect(
         document.querySelector("[data-realtime-stt-state]")?.getAttribute("data-realtime-stt-state"),
       ).toBe("not_loaded");
-
-      // Switching to Local Nemotron swaps default URL to http://127.0.0.1:8124 cleanly.
-      realtime.value = "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b";
-      realtime.dispatchEvent(new Event("change", { bubbles: true }));
-      flushSync();
-      expect(urlInput?.value).toBe("http://127.0.0.1:8124");
+      const modes = document.querySelectorAll<HTMLInputElement>('[data-speech-mode] input[type="radio"]');
+      expect(modes).toHaveLength(2);
+      expect(document.querySelector("[data-speech-mode]")?.textContent).toContain(
+        "Streaming (live captions)",
+      );
+      expect(document.querySelector("[data-speech-mode]")?.textContent).toContain(
+        "Send when done talking (after a brief pause)",
+      );
+      expect(document.querySelector("[data-speech-mode]")?.textContent).toContain("reconnect Desktop Drive");
+      expect(modes[0]?.checked).toBe(true);
 
       // WebSocket state transitions update the Settings badge live with zero polling.
       desktopDrive.applyEvent({
@@ -416,27 +438,31 @@ describe("DesktopDriveSettings", () => {
       ).toBe("loading");
       expect(document.querySelector("[data-realtime-stt-state]")?.textContent).toContain("Loading…");
 
+      // Choose send-when-done-talking and the local VLM motor model; edit the speech URL; save.
+      modes[1]?.click();
+      flushSync();
+      const motor = document.querySelector<HTMLSelectElement>("#desktopDriveMotor");
+      if (!motor || !urlInput) throw new Error("missing motor or URL controls");
+      expect(motor.value).toBe("same");
+      expect(document.querySelector("#desktopDriveMotorBaseUrl")).toBeNull();
+      motor.value = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct";
+      motor.dispatchEvent(new Event("change", { bubbles: true }));
+      flushSync();
+      expect(document.querySelector<HTMLInputElement>("#desktopDriveMotorBaseUrl")?.value).toBe(
+        "http://127.0.0.1:8125",
+      );
       desktopDrive.applyEvent({
         type: "desktop_status",
         devices: [],
         active: null,
         pending: [],
         realtime_stt_states: {
-          "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b": { state: "loaded", detail: null },
+          "openai-compatible:Qwen/Qwen3-VL-4B-Instruct": { state: "loaded", detail: null },
         },
       });
       await settle();
-      expect(
-        document.querySelector("[data-realtime-stt-state]")?.getAttribute("data-realtime-stt-state"),
-      ).toBe("loaded");
-
-      // Switch back to Voxtral, edit URL to ws://127.0.0.1:8123, and save.
-      realtime.value = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602";
-      realtime.dispatchEvent(new Event("change", { bubbles: true }));
-      flushSync();
-      expect(urlInput?.value).toBe("http://127.0.0.1:8123");
-      if (!urlInput) throw new Error("missing realtime URL input");
-      urlInput.value = "ws://127.0.0.1:8123";
+      expect(document.querySelector("[data-motor-state]")?.getAttribute("data-motor-state")).toBe("loaded");
+      urlInput.value = "ws://127.0.0.1:8124";
       urlInput.dispatchEvent(new Event("input", { bubbles: true }));
       flushSync();
 
@@ -447,10 +473,91 @@ describe("DesktopDriveSettings", () => {
         planner_base_url: null,
         decision_model: "openai:gpt-6-luna",
         decision_base_url: null,
-        realtime_stt_model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602",
-        realtime_stt_base_url: "ws://127.0.0.1:8123",
+        realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
+        realtime_stt_base_url: "ws://127.0.0.1:8124",
+        realtime_stt_streaming: false,
+        motor_model: "openai-compatible:Qwen/Qwen3-VL-4B-Instruct",
+        motor_base_url: "http://127.0.0.1:8125",
       });
       expect(document.querySelector("[title]")).toBeNull();
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("keeps a saved openai-compatible:local motor model editable under Custom", async () => {
+    vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue({
+      ...baseListing,
+      motor_model: "openai-compatible:local",
+      motor_base_url: "http://127.0.0.1:9000",
+    });
+    const component = mount(DesktopDriveSettings, { target: document.body });
+    try {
+      await settle();
+      const motor = document.querySelector<HTMLSelectElement>("#desktopDriveMotor");
+      expect(motor?.value).toBe("__custom__");
+      expect(motor?.selectedIndex).toBeGreaterThanOrEqual(0);
+      expect(document.querySelector<HTMLInputElement>("#desktopDriveCustomMotor")?.value).toBe(
+        "openai-compatible:local",
+      );
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("offers fast cloud and custom motor models and rejects invalid motor URLs", async () => {
+    vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue({
+      ...baseListing,
+      motor_options: baseListing.motor_options.map((o) =>
+        o.model === "gemini:gemini-4-hydrogen" ? { ...o, available: false } : o,
+      ),
+    });
+    const save = vi.spyOn(desktopDriveApi, "saveSettings").mockResolvedValue(baseListing);
+    const component = mount(DesktopDriveSettings, { target: document.body });
+    try {
+      await settle();
+      const motor = document.querySelector<HTMLSelectElement>("#desktopDriveMotor");
+      const form = document.querySelector<HTMLFormElement>("#desktopDriveSettingsForm");
+      if (!motor || !form) throw new Error("missing motor controls");
+      const options = new Map([...motor.querySelectorAll("option")].map((opt) => [opt.value, opt]));
+      expect(options.get("same")?.textContent).toBe("Same as planner (default)");
+      expect(options.get("openai-compatible:Qwen/Qwen3-VL-4B-Instruct")?.textContent).toContain(
+        "Local RTX 4090 VLM (Qwen/Qwen3-VL-4B-Instruct)",
+      );
+      expect(options.get("openai:gpt-5.4-nano")?.disabled).toBe(false);
+      expect(options.get("gemini:gemini-4-hydrogen")?.disabled).toBe(true);
+
+      motor.value = "__custom__";
+      motor.dispatchEvent(new Event("change", { bubbles: true }));
+      flushSync();
+      const custom = document.querySelector<HTMLInputElement>("#desktopDriveCustomMotor");
+      if (!custom) throw new Error("missing custom motor input");
+      custom.value = "openai-compatible:my-vlm";
+      custom.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+      const url = document.querySelector<HTMLInputElement>("#desktopDriveMotorBaseUrl");
+      if (!url) throw new Error("missing motor URL input");
+      url.value = "ftp://nope";
+      url.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+      form.requestSubmit();
+      await settle();
+      expect(save).not.toHaveBeenCalled();
+      expect(document.querySelector("#setting-desktop-drive-motor")?.textContent).toContain(
+        "HTTP(S) base URL",
+      );
+
+      url.value = "http://127.0.0.1:9000";
+      url.dispatchEvent(new Event("input", { bubbles: true }));
+      flushSync();
+      form.requestSubmit();
+      await settle();
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          motor_model: "openai-compatible:my-vlm",
+          motor_base_url: "http://127.0.0.1:9000",
+        }),
+      );
     } finally {
       await unmount(component);
     }
@@ -479,7 +586,6 @@ describe("DesktopDriveSettings", () => {
         { model: "openai:gpt-transcribe", available: true },
         { model: "gemini:gemini-live-1", available: false },
         { model: "gemini:gemini-4-live", available: false },
-        { model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602", available: true },
         { model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b", available: true },
       ],
     });
@@ -512,7 +618,6 @@ describe("DesktopDriveSettings", () => {
         { model: "openai:gpt-transcribe", available: false },
         { model: "gemini:gemini-live-1", available: true },
         { model: "gemini:gemini-4-live", available: true },
-        { model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602", available: true },
         { model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b", available: true },
       ],
     };
@@ -548,6 +653,9 @@ describe("DesktopDriveSettings", () => {
         decision_base_url: null,
         realtime_stt_model: "gemini:gemini-4-live",
         realtime_stt_base_url: null,
+        realtime_stt_streaming: true,
+        motor_model: "same",
+        motor_base_url: null,
       });
     } finally {
       await unmount(gemComponent);

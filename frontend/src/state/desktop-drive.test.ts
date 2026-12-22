@@ -69,6 +69,9 @@ describe("desktopDrive reactive store", () => {
         decision_base_url: null,
         realtime_stt_model: "off",
         realtime_stt_base_url: null,
+        realtime_stt_streaming: true,
+        motor_model: "same",
+        motor_base_url: null,
       },
     });
     await loading;
@@ -573,6 +576,9 @@ describe("desktopDrive reactive store", () => {
         decision_base_url: null,
         realtime_stt_model: "off",
         realtime_stt_base_url: null,
+        realtime_stt_streaming: true,
+        motor_model: "same",
+        motor_base_url: null,
       },
     });
     await loading;
@@ -874,7 +880,7 @@ describe("desktopDrive reactive store", () => {
   });
 
   it("syncs realtime_stt_states across desktop_status events and resets cleanly", () => {
-    const model = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602";
+    const model = "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b";
     desktopDrive.applyEvent(
       WireEventSchema.parse({
         type: "desktop_status",

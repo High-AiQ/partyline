@@ -115,6 +115,9 @@ export const DesktopDriveSettingsSchema = z.object({
   decision_base_url: z.string().nullable().default(null),
   realtime_stt_model: z.string().default("off"),
   realtime_stt_base_url: z.string().nullable().default(null),
+  realtime_stt_streaming: z.boolean().default(true),
+  motor_model: z.string().default("same"),
+  motor_base_url: z.string().nullable().default(null),
 });
 export type DesktopDriveSettings = z.infer<typeof DesktopDriveSettingsSchema>;
 
@@ -129,6 +132,12 @@ export const DesktopRealtimeSttOptionSchema = z.object({
   available: z.boolean(),
 });
 export type DesktopRealtimeSttOption = z.infer<typeof DesktopRealtimeSttOptionSchema>;
+
+export const DesktopMotorOptionSchema = z.object({
+  model: z.string(),
+  available: z.boolean(),
+});
+export type DesktopMotorOption = z.infer<typeof DesktopMotorOptionSchema>;
 
 export const DesktopVoicePresetSchema = z.object({
   name: z.string(),
@@ -145,6 +154,7 @@ export const DesktopDriveSettingsListingSchema = DesktopDriveSettingsSchema.exte
   decision_options: z.array(DesktopDecisionOptionSchema).default([]),
   realtime_stt_providers: z.array(z.string()).default([]),
   realtime_stt_options: z.array(DesktopRealtimeSttOptionSchema).default([]),
+  motor_options: z.array(DesktopMotorOptionSchema).default([]),
   realtime_stt_state: DesktopRealtimeSttStateSchema.nullable().optional(),
   realtime_stt_states: z.record(z.string(), DesktopRealtimeSttStateSchema).optional(),
   voice_preset: DesktopVoicePresetSchema,

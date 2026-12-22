@@ -202,6 +202,7 @@ def uvicorn_config(app, host: str, port: int, env: Mapping[str, str] | None = No
     for name in (
         "transcribe_routes", "line_process_routes", "attachment_stop_audit",
         "self_detach", "desktop_drive_log", "desktop_drive_loop",
+        "desktop_drive_motor", "desktop_drive_openai_ws",
     ):
         log_config["loggers"][f"partyline.{name}"] = {
             "handlers": ["default"], "level": "INFO", "propagate": False}

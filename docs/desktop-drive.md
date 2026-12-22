@@ -62,8 +62,7 @@ binary audio packets (`stream: true` on kind-2 `Audio` metadata).
   pure Python, streams `input_audio_buffer.append`, broadcasts live partial words as
   `caption` on `drive_hud` and `desktop_status`, and dispatches finalized utterances on
   `conversation.item.input_audio_transcription.completed`.
-* **Local / OpenAI-compatible Realtime (`openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602`
-  defaulting to `http://127.0.0.1:8123`, `openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b`
+* **Local / OpenAI-compatible Realtime (`openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b`
   defaulting to `http://127.0.0.1:8124`, or custom `openai-compatible:*`):** connects to
   `<ws_base>/v1/realtime` (never sends server OpenAI keys), waits for `session.created`,
   sends `{"type": "session.update", "model": model}` followed by an initial non-final
@@ -74,14 +73,24 @@ binary audio packets (`stream: true` on kind-2 `Audio` metadata).
 * **On-demand local GPU supervision & live state:** for loopback (`127.0.0.1` / `::1`)
   `openai-compatible:` endpoints, `LocalRealtimeSupervisor` first probes whether a
   user-managed server is already listening; if not and a launcher is configured
-  (`PARTYLINE_REALTIME_STT_LAUNCHERS` JSON map, `PARTYLINE_VOXTRAL_REALTIME_CMD`,
-  `PARTYLINE_NEMOTRON_REALTIME_CMD`, or executable `/mnt/ai/run-voxtral-realtime.sh` /
-  `/mnt/ai/run-nemotron-realtime.sh`), it spawns the server on demand (showing
+  (`PARTYLINE_REALTIME_STT_LAUNCHERS` JSON map, `PARTYLINE_NEMOTRON_REALTIME_CMD`,
+  `PARTYLINE_LOCAL_VLM_CMD`, or executable `/mnt/ai/run-nemotron-realtime.sh` /
+  `/mnt/ai/run-local-vlm.sh`), it spawns the server on demand (showing
   `"Loading speech model…"`), tracks active session leases, unloads the managed process
   group after 30 s idle so 0 MB VRAM stays occupied when unused, and cleans up on server
   shutdown. Live model state (`not_loaded`, `loading`, `loaded`, `error`) is returned by
   `GET /api/settings/desktop-drive` and `GET /api/desktop/status` and broadcast over
   `desktop_status` WebSocket events with zero polling.
+* **Speech mode (`realtime_stt_streaming`, default on):** Streaming sends live audio to the
+  Realtime socket for captions. Turning it off tells the helper (`drive_start.live_audio=false`)
+  to record until you stop talking (the helper's native pause detector) and upload one hands-free take; the server then
+  transcribes it once, with the selected local `openai-compatible:` model (acquired on demand
+  and released afterwards) or otherwise the Settings → Voice preset. A change applies when
+  Desktop Drive reconnects; saving it mid-session closes the current audio stream.
+* **Real-time motor model (`motor_model`, `motor_base_url`, default `same`):** optional faster
+  model for real-time actions. `openai-compatible:Qwen/Qwen3-VL-4B-Instruct` defaults to
+  `http://127.0.0.1:8125` and reports the same `not_loaded` / `loading` / `loaded` / `error` state.
+  Saved Voxtral speech settings migrate to `off` on load.
 * Streaming realtime sockets close cleanly on session stop, hands-free toggle off
   (`cancel: true`), or disconnect.
 

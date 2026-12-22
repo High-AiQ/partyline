@@ -1,12 +1,12 @@
 <script lang="ts">
-  /** Live streaming Realtime STT selector (Off, OpenAI Realtime, Local Voxtral/Nemotron, or Custom). */
+  /** Live streaming Realtime STT selector (Off, OpenAI Realtime, Local Nemotron, or Custom). */
   import SettingRow from "./SettingRow.svelte";
   import type {
     DesktopDriveSettingsListing,
     DesktopRealtimeSttState,
   } from "../../lib/desktop-drive-contracts";
   import {
-    DEFAULT_LOCAL_VOXTRAL_URL,
+    DEFAULT_LOCAL_NEMOTRON_URL,
     LOCAL_REALTIME_DEFAULTS,
     REALTIME_STT_CUSTOM_VALUE,
     buildRealtimeSttGroups,
@@ -21,6 +21,7 @@
     choice?: string;
     custom?: string;
     baseUrl?: string;
+    streaming?: boolean;
     needsBaseUrl: boolean;
     busy: boolean;
     modelError?: string | undefined;
@@ -32,6 +33,7 @@
     choice = $bindable("off"),
     custom = $bindable(""),
     baseUrl = $bindable(""),
+    streaming = $bindable(true),
     needsBaseUrl,
     busy,
     modelError,
@@ -40,7 +42,7 @@
 
   const groups = $derived(listing ? buildRealtimeSttGroups(listing) : []);
   const effectiveModel = $derived(choice === REALTIME_STT_CUSTOM_VALUE ? custom.trim() : choice);
-  const urlPlaceholder = $derived(defaultRealtimeUrlFor(effectiveModel) ?? DEFAULT_LOCAL_VOXTRAL_URL);
+  const urlPlaceholder = $derived(defaultRealtimeUrlFor(effectiveModel) ?? DEFAULT_LOCAL_NEMOTRON_URL);
   const knownDefaultUrls = new Set(Object.values(LOCAL_REALTIME_DEFAULTS));
   const liveState = $derived<DesktopRealtimeSttState | null>(
     needsBaseUrl && effectiveModel
@@ -112,6 +114,38 @@
         {/if}
       </div>
 
+      {#if effectiveModel !== "off"}
+        <fieldset class="flex flex-col gap-1.5" data-speech-mode>
+          <legend class="mb-1 text-[11px] text-cream-dim">Speech mode</legend>
+          <label class="flex items-center gap-2 text-[12px]">
+            <input
+              type="radio"
+              name="desktopDriveSpeechMode"
+              value="streaming"
+              checked={streaming}
+              onchange={() => (streaming = true)}
+              disabled={busy}
+            />
+            Streaming (live captions)
+          </label>
+          <label class="flex items-center gap-2 text-[12px]">
+            <input
+              type="radio"
+              name="desktopDriveSpeechMode"
+              value="batch"
+              checked={!streaming}
+              onchange={() => (streaming = false)}
+              disabled={busy}
+            />
+            Send when done talking (after a brief pause)
+          </label>
+          <p class="text-[10.5px] text-cream-faint">
+            Switching applies when you reconnect Desktop Drive. Send when done talking records until you stop
+            talking, then transcribes once (with the selected local model, or Settings → Voice).
+          </p>
+        </fieldset>
+      {/if}
+
       {#if liveState?.state === "error" && liveState.detail}
         <p class="text-[10.5px] text-red" role="alert" data-realtime-stt-state-detail>
           {liveState.detail}
@@ -127,7 +161,7 @@
             id="desktopDriveCustomRealtimeStt"
             type="text"
             class="w-full {modelError ? 'border-red' : ''}"
-            placeholder="openai:gpt-4o-transcribe or openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602"
+            placeholder="openai:gpt-4o-transcribe or openai-compatible:my-speech-model"
             bind:value={custom}
             disabled={busy}
             aria-invalid={Boolean(modelError)}
