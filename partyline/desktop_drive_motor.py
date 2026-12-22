@@ -100,9 +100,9 @@ class RepeatGuard:
         self.last = actions
         self.repeats = self.repeats + 1 if same else 1
         self.stagnant = self.stagnant + 1 if same and screen_changed is False else 1
-        if self.stagnant >= MAX_STAGNANT_REPEATS:
-            return "stagnant"
-        return "repeat" if self.repeats >= MAX_REPEAT_ANY else None
+        if self.repeats >= MAX_REPEAT_ANY:
+            return "repeat"  # the hard cap outranks the fresh-frame allowance of a stagnant trip
+        return "stagnant" if self.stagnant >= MAX_STAGNANT_REPEATS else None
 
 
 class RealtimeMixin:
@@ -205,25 +205,25 @@ async def _tick(client, session, settings, objective, result, frame, jpeg, steer
     prompt = json.dumps({"objective": objective, "steer": steer, "held": sorted(session.held),
                          "last": last, "w": sw, "h": sh})
     vendor, actions, plain, used_tools, outcome = settings.planner_model.split(":", 1)[0], [], [], False, None
-    async with aclosing(_open(client, settings, prompt, jpeg, on_usage, vendor)) as stream:
-        async for kind, item in _tools.iter_plan_items(stream):
-            if outcome is not None:
-                continue
+    async with aclosing(_open(client, settings, prompt, jpeg, on_usage, vendor)) as stream, \
+            aclosing(_tools.iter_plan_items(stream)) as items:
+        async for kind, item in items:
             used_tools = used_tools or kind == "tool"
             try:
                 parsed = _tools.decode_plan_item(
                     kind, item, sw, sh, session.active_overlay, used_tools=used_tools,
                     has_output=bool(actions), plain_lines=plain, logger=logger)
             except ValueError as exc:
+                if actions:
+                    break  # keep what already ran; the next tick sees it in "last"
                 raise SafeFailure(_UNPARSED) from exc
             if parsed is None:
                 continue
             verb, args = parsed
-            if verb in ("done", "ask"):
-                outcome = (verb, args["text"])
-            elif verb == "realtime_mode":
-                outcome = None if args.get("enabled") else "planner"
-            elif verb == "say":
+            if verb in ("done", "ask") or (verb == "realtime_mode" and not args.get("enabled")):
+                outcome = (verb, args["text"]) if verb != "realtime_mode" else "planner"
+                break  # closing the stream drops the provider tail instead of waiting on it
+            if verb == "say":
                 session.record_chat("assistant", args["text"], "reply")
                 result.said.append(args["text"])
                 await session.set_overlay(text=clip_overlay(args["text"]))

@@ -105,6 +105,8 @@ async def _plan(client, session, settings, instruction, result):
                     elif verb == "realtime_mode":
                         handoff = bool(args.get("enabled"))
                         meta_steps += 1
+                        if handoff:
+                            break  # close the stream: do not wait on its tail before the motor starts
                     elif verb == "overlay":
                         overlay_used, overlay_cmd, last_overlay_text = True, True, args["text"]
                         await session.set_overlay(**args)

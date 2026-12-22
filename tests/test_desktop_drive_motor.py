@@ -26,8 +26,8 @@ def decode(kind, item, width, height, overlay, **kw):
 class ScriptedPlanner:
     """Stands in for open_plan_stream; each call plays the next scripted reply."""
 
-    def __init__(self, replies, hook=None):
-        self.replies, self.calls, self.hook = list(replies), [], hook
+    def __init__(self, replies, hook=None, block_tail=False):
+        self.replies, self.calls, self.hook, self.block_tail = list(replies), [], hook, block_tail
 
     def __call__(self, fn, client, settings, prompt, jpeg, **kw):
         self.calls.append({"prompt": json.loads(prompt), "jpeg": jpeg, **kw})
@@ -37,6 +37,8 @@ class ScriptedPlanner:
 
         async def stream():
             yield reply
+            if self.block_tail:
+                await asyncio.Event().wait()  # a provider tail that never ends
 
         return stream()
 
@@ -51,8 +53,8 @@ class MotorTestCase(EngineTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def planner(self, *replies, hook=None):
-        planner = ScriptedPlanner(replies, hook)
+    def planner(self, *replies, hook=None, block_tail=False):
+        planner = ScriptedPlanner(replies, hook, block_tail)
         patcher = patch.object(motor._tools, "open_plan_stream", planner)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -146,6 +148,22 @@ class RealtimeMotorTests(MotorTestCase):
         self.assertEqual(len(planner.calls), 3)
         self.assertEqual(timeouts, [0.025, 0.025])  # first frame is fresh; the two repeats yield briefly
 
+    async def test_terminal_commands_close_the_stream_without_draining_the_tail(self):
+        for reply, expected in (('done "Won"\n', ("Won", False)), ('ask "Retry?"\n', ("Retry?", True)),
+                                ('realtime_mode {"enabled": false}\n', (motor.RESUME_PLANNER, False))):
+            self.planner(reply, block_tail=True)
+            self.assertEqual(await asyncio.wait_for(self.run_motor(), 2), expected)
+            self.session.awaiting_input = False
+
+    async def test_actions_before_a_malformed_item_are_kept(self):
+        planner = self.planner('key_burst {"keys": ["a"]}\nnot a command at all', 'done "ok"')
+        result = Result()
+        summary = await motor.run_realtime_motor(
+            Mock(), self.session, self.settings, "play", result)
+        self.assertEqual(summary, ("ok", False))
+        self.assertEqual(planner.calls[1]["prompt"]["last"], [["key_burst", {"keys": ["a"]}]])
+        self.assertEqual([a["verb"] for a in result.actions], ["key_burst"])
+
     async def test_ask_pauses_for_the_user(self):
         self.planner('ask "Which level?"')
         summary, needs_input = await self.run_motor()
@@ -223,6 +241,12 @@ class MotorHandoffTests(MotorTestCase):
         self.assertEqual(self.session.held, set())
         self.assertFalse(self.session.realtime_active)
 
+    async def test_handoff_does_not_wait_for_the_planner_stream_tail(self):
+        self.planner('realtime_mode {"enabled": true}\n', 'done "Played"\n', block_tail=True)
+        self.session.task = None
+        result = await asyncio.wait_for(self.session.run(text="play"), 3)
+        self.assertEqual((result.status, result.summary), ("done", "Played"))
+
     async def test_motor_done_and_ask_end_the_directive(self):
         self.planner('realtime_mode {"enabled": true}', 'done "Finished playing"')
         self.session.task = None
@@ -249,5 +273,9 @@ class RepeatGuardTests(unittest.TestCase):
         moving = motor.RepeatGuard()
         trips = [moving.update([click(5 + i, 5)], True) for i in range(5)]
         self.assertEqual(trips, [None] * 4 + ["repeat"])
+        capped = motor.RepeatGuard()
+        flags = [None, True, True, False, False]
+        self.assertEqual([capped.update([click(5, 5)], f) for f in flags],
+                         [None, None, None, None, "repeat"])
         moving.reset()
         self.assertIsNone(moving.update([click(5, 5)], True))
