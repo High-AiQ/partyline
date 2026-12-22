@@ -82,3 +82,200 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
         session.device = {"capabilities": []}
         with self.assertRaisesRegex(SemanticActionError, "UI Automation support"):
             await execute_wait_for(session, {"text": "ready"})
+
+    async def test_truncated_snapshot_cannot_prove_uniqueness_or_absence(self):
+        from types import SimpleNamespace
+
+        session = unittest.mock.Mock(device={"capabilities": ["drive_uia"]}, owner=object(), stopped=False)
+        session.hud, session.command = AsyncMock(), AsyncMock()
+        truncated = {"elements": [{"name": "Open", "cx": 1, "cy": 2}], "elements_truncated": True}
+        with patch("partyline.desktop_drive_semantic.request_uia", new=AsyncMock(return_value=truncated)):
+            with self.assertRaisesRegex(SemanticActionError, "truncated"):
+                await execute_click_element(session, {"name": "Open"})
+            session.command.assert_not_awaited()
+            clock = SimpleNamespace(monotonic=unittest.mock.Mock(side_effect=[0, 0, 0, 1]))
+            with patch("partyline.desktop_drive_semantic.time", clock):
+                with self.assertRaisesRegex(SemanticActionError, "Timed out waiting for gone"):
+                    await execute_wait_for(session, {"gone": "Loading", "timeout_ms": 250})
+
+    async def test_probe_is_bounded_and_late_match_is_rejected(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        session = unittest.mock.Mock(device={"capabilities": ["drive_uia"]}, owner=object(), stopped=False)
+        timeout = asyncio.timeout
+        request = AsyncMock()
+
+        async def blocked(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        timer = patch("partyline.desktop_drive_semantic.asyncio.timeout", side_effect=lambda _: timeout(0))
+        with patch("partyline.desktop_drive_semantic.request_uia", new=blocked), timer as bound:
+            with self.assertRaisesRegex(SemanticActionError, "Timed out waiting for text='Ready'"):
+                await execute_wait_for(session, {"text": "Ready", "timeout_ms": 250})
+            self.assertLessEqual(bound.call_args.args[0], 0.25)
+        request.return_value = {"window": {"title": "Ready"}, "elements": []}
+        clock = SimpleNamespace(monotonic=unittest.mock.Mock(side_effect=[0, 0, 1]))
+        with patch("partyline.desktop_drive_semantic.request_uia", new=request), \
+             patch("partyline.desktop_drive_semantic.time", clock):
+            with self.assertRaisesRegex(SemanticActionError, "Timed out waiting"):
+                await execute_wait_for(session, {"text": "Ready", "timeout_ms": 250})
+
+
+from tests.test_desktop_drive_agent_ops import AgentOpsCase, act_body  # noqa: E402
+
+
+class SemanticIntegrationTests(AgentOpsCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.session.device["capabilities"] = ["drive", "drive_uia"]
+
+    async def test_batch_refreshes_coordinates_and_crops_followup(self):
+        import base64
+        import io
+
+        from PIL import Image
+
+        from partyline import desktop_drive_agent_ops as ops
+        from partyline.desktop_drive_uia import resolve_uia
+
+        from tests.test_desktop_drive_agent_ops import jpeg
+
+        async def next_frame(turn):
+            return self.session.latest[0], jpeg(size=(800, 400))
+
+        self.session.frame_for_turn = next_frame
+        original = self.session._send_raw
+        requests = []
+
+        async def send(wire):
+            if wire["type"] == "drive_uia_request":
+                requests.append(wire)
+                x = 10 if len(requests) == 1 else 33
+                resolve_uia(self.session, {"req_id": wire["req_id"], "ok": True,
+                                           "elements": [{"name": "Open", "role": "Button",
+                                                         "cx": x, "cy": 20}]})
+            else:
+                await original(wire)
+
+        crop = ops.CropBox(x=50, y=25, width=40, height=30)
+        with patch.object(self.session, "_send_raw", side_effect=send):
+            result = await ops.act(self.session, None, act_body(
+                ("click_element", {"name": "Open"}), ("click_element", {"name": "Open"}), crop=crop))
+        self.assertTrue(result["ok"])
+        self.assertEqual([args["x"] for verb, args in self.commands() if verb == "click"], [10, 33])
+        self.assertEqual(requests[-1]["crop"], crop.model_dump())
+        self.assertEqual(result["elements"][0]["cx"], 33)
+        image = Image.open(io.BytesIO(base64.b64decode(result["image_b64"])))
+        self.assertEqual(image.size, (result["crop_region"]["width"] * 8,
+                                      result["crop_region"]["height"] * 8))
+        self.assertLess(image.width, 800)
+
+    async def test_wait_polls_until_changed(self):
+        from partyline import desktop_drive_agent_ops as ops
+        from partyline.desktop_drive_uia import resolve_uia
+
+        calls = []
+        original = self.session._send_raw
+
+        async def send(wire):
+            if wire["type"] == "drive_uia_request":
+                calls.append(wire)
+                elements = [{"name": "Loading"}] if len(calls) == 1 else [{"name": "Ready"}]
+                resolve_uia(self.session, {"req_id": wire["req_id"], "ok": True, "elements": elements})
+            else:
+                await original(wire)
+
+        async def instant_sleep(delay):
+            pass
+
+        with patch.object(self.session, "_send_raw", side_effect=send), \
+             patch("partyline.desktop_drive_semantic.asyncio.sleep", instant_sleep):
+            result = await ops.act(self.session, None, act_body(
+                ("wait_for", {"text": "Ready", "gone": "Loading"}), look_after=False))
+        self.assertTrue(result["ok"])
+        self.assertEqual(len(calls), 2)
+
+    async def test_wait_aborts_on_takeover_and_stop(self):
+        import asyncio
+
+        from fastapi import HTTPException
+
+        from partyline import desktop_drive_agent_ops as ops
+        from partyline.desktop_drive_events import Owner
+        from partyline.desktop_drive_protocol import UserInput
+
+        for stop in (False, True):
+            self.session.stopped = False
+            self.session.owner = Owner(owner_label="worker", device_id="d", user_id=1,
+                                       conv_id="line", attachment_id="att")
+            pending = asyncio.Event()
+            original = self.session._send_raw
+
+            async def send(wire, pending=pending, original=original):
+                if wire["type"] == "drive_uia_request":
+                    pending.set()
+                else:
+                    await original(wire)
+
+            with patch.object(self.session, "_send_raw", side_effect=send):
+                task = asyncio.create_task(ops.act(self.session, None, act_body(
+                    ("wait_for", {"text": "Ready"}), look_after=False)))
+                await pending.wait()
+                if stop:
+                    await self.session.stop("Stopped", online=False)
+                else:
+                    event = UserInput(kind="click", session_id=self.session.id, x=1, y=1)
+                    await self.session.user_input(event)
+                with self.assertRaises(HTTPException) as caught:
+                    await task
+                self.assertEqual(caught.exception.status_code, 409)
+
+
+from tests import test_desktop_drive_agent_ops as agent_fixtures  # noqa: E402
+from tests import test_desktop_drive_routes as route_fixtures  # noqa: E402
+
+
+class SemanticRouteTests(route_fixtures.DesktopFixture):
+    grant = agent_fixtures.RouteTests.grant
+
+    def test_find_and_validation_over_http(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        line = route_fixtures.LINE
+        with self.helper() as (ws, _):
+            sid = self.grant(ws)
+            self.assertEqual(self.client.post(line + "/find", headers=self.agent,
+                                              json={"query": "Open"}).status_code, 501)
+            for name, args in (("click_element", {"name": ""}), ("wait_for", {}),
+                               ("wait_for", {"text": "Ready", "timeout_ms": 100})):
+                response = self.client.post(line + "/act", headers=self.agent,
+                                            json={"actions": [{"name": name, "args": args}]})
+                self.assertEqual(response.status_code, 422)
+            self.hub.drive.active.device["capabilities"].append("drive_uia")
+            for compact in (False, True):
+                with ThreadPoolExecutor(1) as pool:
+                    future = pool.submit(self.client.post, line + "/find", headers=self.agent, json={
+                        "query": "open", "role": "Button", "exact": True, "compact": compact,
+                        "crop": {"x": 50, "y": 25, "width": 40, "height": 30}, "limit": 1})
+                    wire = ws.receive_json()
+                    self.assertEqual(wire["crop"]["width"], 40)
+                    elements = [{"name": "Open", "role": "Button", "cx": x, "cy": x + 1}
+                                for x in (1, 3)]
+                    ws.send_json({"type": "drive_uia_result", "session_id": sid, "req_id": wire["req_id"],
+                                  "ok": True, "elements": elements})
+                    response = future.result(timeout=5)
+                self.assertEqual(response.status_code, 200)
+                result = response.json()
+                self.assertEqual(result["total_matches"], 2)
+                self.assertEqual(len(result["matches"]), 1)
+                self.assertIsInstance(result["matches"][0], str if compact else dict)
+            with ThreadPoolExecutor(1) as pool:
+                future = pool.submit(self.client.post, line + "/find", headers=self.agent,
+                                     json={"query": "Open"})
+                wire = ws.receive_json()
+                ws.send_json({"type": "drive_user_input", "session_id": sid, "kind": "click", "x": 1, "y": 1})
+                self.assertEqual(ws.receive_json()["status"], "paused")
+                ws.send_json({"type": "drive_uia_result", "session_id": sid, "req_id": wire["req_id"],
+                              "ok": True, "elements": []})
+                self.assertEqual(future.result(timeout=5).status_code, 409)

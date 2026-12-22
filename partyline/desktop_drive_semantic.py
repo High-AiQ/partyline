@@ -101,7 +101,10 @@ def _elements(uia):
 async def execute_click_element(session, args):
     _supported(session, "click_element")
     uia = await request_uia(session, max_elements=250, crop=args.get("crop"))
-    matches = match_elements(_elements(uia), name=args["name"], role=args.get("role"),
+    elements = _elements(uia)
+    if uia.get("elements_truncated") and "index" not in args:
+        raise SemanticActionError("UI elements truncated; narrow the crop or specify an index")
+    matches = match_elements(elements, name=args["name"], role=args.get("role"),
                              exact=args.get("exact", False), clickable_only=True)
     if not matches:
         raise SemanticActionError(f"No clickable element matching {args['name']!r}")
@@ -130,10 +133,24 @@ async def execute_wait_for(session, args, *, poll_interval=0.35):
     start = time.monotonic()
     deadline = start + args.get("timeout_ms", 8000) / 1000
     owner = session.owner
+    conditions = ", ".join(f"{k}={args[k]!r}" for k in ("text", "gone", "url_contains") if k in args)
+
+    def timed_out():
+        return SemanticActionError(f"Timed out waiting for {conditions}")
+
     while True:
         if session.stopped or session.owner is not owner:
             raise HTTPException(409, "Desktop session ended or was taken over")
-        uia = await request_uia(session, max_elements=250)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise timed_out()
+        try:
+            async with asyncio.timeout(remaining):
+                uia = await request_uia(session, max_elements=250)
+        except TimeoutError:
+            raise timed_out() from None
+        if time.monotonic() >= deadline:
+            raise timed_out()
         elements = _elements(uia)
         selected = [e for e in elements
                     if not args.get("role") or _text(e.get("role")) == _text(args["role"])]
@@ -143,13 +160,13 @@ async def execute_wait_for(session, args, *, poll_interval=0.35):
         def present(term, values):
             return any(_text(term) in value for value in values)
         if (("text" not in args or present(args["text"], texts))
-                and ("gone" not in args or not present(args["gone"], texts))
+                and ("gone" not in args or (not uia.get("elements_truncated")
+                                            and not present(args["gone"], texts)))
                 and ("url_contains" not in args or present(args["url_contains"], urls))):
             return {"matched": True, "elapsed_ms": round((time.monotonic() - start) * 1000)}
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            conditions = ", ".join(f"{k}={args[k]!r}" for k in ("text", "gone", "url_contains") if k in args)
-            raise SemanticActionError(f"Timed out waiting for {conditions}")
+            raise timed_out()
         # no-poll (e): bounded retries of an explicitly requested desktop condition probe.
         await asyncio.sleep(min(poll_interval, remaining))
 
