@@ -1,4 +1,7 @@
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -56,6 +59,32 @@ class RealtimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((encoder.geometry.width, encoder.geometry.height), (40, 20))
         self.assertEqual((encoder.interval, encoder.quality), (.05, 50))
         self.assertIsNotNone(encoder.encode(image, 2))
+
+    def test_reconfigure_waits_for_inflight_encode(self):
+        options = CaptureConfig(session_id="s").model_dump()
+        encoder = Encoder(dict(x=0, y=0, width=100, height=50), options)
+        image = Image.new("RGB", (100, 50))
+        entered, resume = Event(), Event()
+        resize = Image.Image.resize
+
+        def blocked_resize(image, *args, **kwargs):
+            entered.set()
+            if not resume.wait(5):
+                raise TimeoutError("encode did not resume")
+            return resize(image, *args, **kwargs)
+
+        with ThreadPoolExecutor(max_workers=2) as pool, patch.object(Image.Image, "resize", blocked_resize):
+            first = pool.submit(encoder.encode, image, 1)
+            self.assertTrue(entered.wait(5))
+            configured = pool.submit(encoder.reconfigure, {**options, "max_long_edge": 40})
+            try:
+                self.assertFalse(configured.done())
+            finally:
+                resume.set()
+            self.assertIsNotNone(first.result(timeout=5))
+            configured.result(timeout=5)
+            self.assertIsNotNone(encoder.encode(image, 2))
+            self.assertEqual(encoder.last.size, (40, 20))
 
     def test_relative_record(self):
         records = []
