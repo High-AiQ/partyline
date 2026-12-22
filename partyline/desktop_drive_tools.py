@@ -15,6 +15,10 @@ from .desktop_drive_commands import (
     OVERLAY_SIZES, OVERLAY_THEMES, _is_fence, clamp_coord, clamp_zoom_dim,
     diagnostic_verb, is_plain_text_line, parse_command, validate_key, validate_overlay_payload,
 )
+from .desktop_drive_realtime_grammar import (
+    REALTIME_TOOL_NAMES, REALTIME_TOOL_SPECS, REALTIME_TOOL_TO_VERB,
+    format_tools_for_vendor, validate_realtime_tool,
+)
 
 MIN_ROI_IMAGE_SIDE = 16
 MAX_TEXT_LEN = 4096
@@ -31,6 +35,7 @@ TOOL_TO_VERB = {
     "type_text": "type", "press_key": "press", "hold_key": "hold", "release_key": "release",
     "wait": "wait", "zoom": "zoom", "note": "note", "say": "say", "ask": "ask",
     "overlay": "overlay", "clear_overlay": "clear", "done": "done",
+    **REALTIME_TOOL_TO_VERB,
 }
 _PX = {"type": "integer", "description": "Full-screen X pixel coordinate (origin top left)."}
 _PY = {"type": "integer", "description": "Full-screen Y pixel coordinate (origin top left)."}
@@ -73,45 +78,33 @@ _TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
     ("clear_overlay", "Dismiss the floating desktop overlay.", {}, []),
     ("done", "Finish the directive once the requested work is complete or a pure question is answered.",
      {"text": {"type": "string"}}, ["text"]),
+    *REALTIME_TOOL_SPECS,
 )
-
-
-def _schema(properties: dict, required: list[str], *, strict_props: bool = True) -> dict:
-    body: dict = {"type": "object", "properties": properties}
-    if required:
-        body["required"] = required
-    if strict_props:
-        body["additionalProperties"] = False
-    return body
+_REALTIME_SPECS = tuple(spec for spec in _TOOL_SPECS if spec[0] in REALTIME_TOOL_NAMES)
 
 
 def openai_tools() -> list[dict]:
-    return [{"type": "function", "name": n, "description": d, "parameters": _schema(p, r)}
-            for n, d, p, r in _TOOL_SPECS]
+    return format_tools_for_vendor("openai", _TOOL_SPECS)
 
 
 def anthropic_tools() -> list[dict]:
-    return [{"name": n, "description": d, "input_schema": _schema(p, r)}
-            for n, d, p, r in _TOOL_SPECS]
+    return format_tools_for_vendor("anthropic", _TOOL_SPECS)
 
 
 def gemini_tools() -> list[dict]:
-    decls = [
-        {"name": n, "description": d,
-         **({"parameters": _schema(p, r, strict_props=False)} if p else {})}
-        for n, d, p, r in _TOOL_SPECS
-    ]
-    return [{"functionDeclarations": decls}]
+    return format_tools_for_vendor("gemini", _TOOL_SPECS)
 
 
 def chat_completions_tools() -> list[dict]:
-    return [{"type": "function", "function": {"name": n, "description": d, "parameters": _schema(p, r)}}
-            for n, d, p, r in _TOOL_SPECS]
+    return format_tools_for_vendor("chat", _TOOL_SPECS)
 
 
 def tools_for_vendor(vendor: str) -> list[dict]:
-    return {"openai": openai_tools, "anthropic": anthropic_tools,
-            "gemini": gemini_tools}.get(vendor, chat_completions_tools)()
+    return format_tools_for_vendor(vendor, _TOOL_SPECS)
+
+
+def realtime_tools_for_vendor(vendor: str) -> list[dict]:
+    return format_tools_for_vendor(vendor, _REALTIME_SPECS)
 
 
 def _check_keys(args: dict, required: set[str], optional: set[str] = frozenset(),
@@ -200,6 +193,10 @@ def validate_tool_call(
         return "zoom", {"x": clamp_coord(args["x"], width), "y": clamp_coord(args["y"], height),
                         "width": clamp_zoom_dim(raw_w, MIN_ZOOM_W, width),
                         "height": clamp_zoom_dim(raw_h, MIN_ZOOM_H, height)}
+    if (rt := validate_realtime_tool(
+        verb, args, check_keys=_check_keys, finite_number=_finite_number, max_text_len=MAX_TEXT_LEN,
+    )) is not None:
+        return rt
     raise ValueError("unknown tool")
 
 
@@ -233,11 +230,11 @@ def crop_roi_jpeg(
                             "image_width": img_w, "image_height": img_h}
 
 
-def open_plan_stream(fn, client, settings, prompt, jpeg, *, zoom_jpeg, zoom_region, on_usage):
+def open_plan_stream(fn, client, settings, prompt, jpeg, *, zoom_jpeg, zoom_region, on_usage, **kwargs):
     params = inspect.signature(fn).parameters
     varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
     extra = {k: v for k, v in (("zoom_jpeg", zoom_jpeg), ("zoom_region", zoom_region),
-                               ("on_usage", on_usage)) if varkw or k in params}
+                               ("on_usage", on_usage), *kwargs.items()) if varkw or k in params}
     return fn(client, settings, prompt, jpeg, **extra)
 
 

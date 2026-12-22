@@ -119,14 +119,15 @@ class StreamParser:
         elif kind == "response.output_item.done":
             if tool := self._emit_openai_fn(event.get("item"), str(len(self.emitted))):
                 self._mark_tool()
-                self.ready.append(tool)
+                items.append(tool)
         elif kind == "response.completed":
             resp = event.get("response") or {}
             for pos, item in enumerate(resp.get("output") or ()):
                 if tool := self._emit_openai_fn(item, f"out-{pos}"):
                     self._mark_tool()
-                    self.ready.append(tool)
-            items, self.ready = (list(self.ready) if self.saw_tool else self.flush_text()), []
+                    items.append(tool)
+            if not self.saw_tool:
+                items = self.flush_text()
             return items, True
         return items, False
 

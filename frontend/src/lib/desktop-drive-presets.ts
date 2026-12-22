@@ -12,8 +12,8 @@ export const DESKTOP_DRIVE_PROVIDERS: readonly ProviderMeta[] = [
   {
     id: "openai",
     label: "OpenAI",
-    suggestedModel: "openai:gpt-6-luna",
-    models: ["openai:gpt-6-luna", "openai:gpt-6.1-terra", "openai:gpt-6.2-sol", "openai:gpt-6.3-astra"],
+    suggestedModel: "openai:gpt-6.1-terra",
+    models: ["openai:gpt-6.1-terra", "openai:gpt-6-luna", "openai:gpt-6.2-sol", "openai:gpt-6.3-astra"],
     requiresKey: true,
   },
   {
@@ -94,7 +94,13 @@ export const REALTIME_STT_PRESETS = [
     provider: "openai",
     label: "OpenAI Realtime",
     requiresKey: true,
-    models: ["openai:gpt-4o-transcribe", "openai:gpt-transcribe"],
+    models: ["openai:gpt-realtime-2.1", "openai:gpt-4o-transcribe", "openai:gpt-transcribe"],
+  },
+  {
+    provider: "gemini",
+    label: "Gemini Live",
+    requiresKey: true,
+    models: ["gemini:gemini-live-duplex-1", "gemini:gemini-live-1"],
   },
   {
     provider: "openai-compatible",

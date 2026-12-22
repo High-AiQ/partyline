@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import DesktopDriveSettings from "./DesktopDriveSettings.svelte";
 import { desktopDriveApi } from "../../lib/desktop-drive-api";
 import type { DesktopDriveSettingsListing } from "../../lib/desktop-drive-contracts";
+import { DESKTOP_DRIVE_PROVIDERS, REALTIME_STT_PRESETS } from "../../lib/desktop-drive-presets";
 import { desktopDrive } from "../../state/desktop-drive.svelte.js";
 import { pairedDevices } from "../../state/paired-devices.svelte.js";
 import { settingsNav } from "../../state/settings-nav.svelte.js";
@@ -32,11 +33,14 @@ const baseListing: DesktopDriveSettingsListing = {
     { model: "openai-compatible:local", available: true },
     { model: "local", available: true },
   ],
-  realtime_stt_providers: ["openai"],
+  realtime_stt_providers: ["openai", "gemini"],
   realtime_stt_options: [
     { model: "off", available: true },
+    { model: "openai:gpt-realtime-2.1", available: true },
     { model: "openai:gpt-4o-transcribe", available: true },
     { model: "openai:gpt-transcribe", available: true },
+    { model: "gemini:gemini-live-duplex-1", available: true },
+    { model: "gemini:gemini-live-1", available: true },
     { model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602", available: true },
     { model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b", available: true },
   ],
@@ -447,6 +451,32 @@ describe("DesktopDriveSettings", () => {
         realtime_stt_base_url: "ws://127.0.0.1:8123",
       });
       expect(document.querySelector("[title]")).toBeNull();
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("promotes gpt-6.1-terra as suggested OpenAI planner and exposes live multimodal presets", async () => {
+    const openaiMeta = DESKTOP_DRIVE_PROVIDERS.find((p) => p.id === "openai");
+    expect(openaiMeta?.suggestedModel).toBe("openai:gpt-6.1-terra");
+    expect(openaiMeta?.models[0]).toBe("openai:gpt-6.1-terra");
+    const presetModels = REALTIME_STT_PRESETS.flatMap((group) => [...group.models]);
+    expect(presetModels).toContain("openai:gpt-realtime-2.1");
+    expect(presetModels).toContain("gemini:gemini-live-duplex-1");
+    expect(presetModels).toContain("gemini:gemini-live-1");
+
+    vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue({
+      ...baseListing,
+      planner_model: "openai:gpt-6.1-terra",
+    });
+    const component = mount(DesktopDriveSettings, { target: document.body });
+    try {
+      await settle();
+      const realtime = document.querySelector<HTMLSelectElement>("#desktopDriveRealtimeStt");
+      const options = [...(realtime?.querySelectorAll("option") ?? [])].map((opt) => opt.value);
+      expect(options).toContain("openai:gpt-realtime-2.1");
+      expect(options).toContain("gemini:gemini-live-duplex-1");
+      expect(options).toContain("gemini:gemini-live-1");
     } finally {
       await unmount(component);
     }
