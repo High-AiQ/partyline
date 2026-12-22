@@ -19,6 +19,7 @@ from partyline.desktop_drive_protocol import Ack, decode_binary
 from partyline.desktop_drive_session import DriveSession
 from partyline.desktop_drive_realtime_stt import RealtimeTranscriptionStream
 from partyline.desktop_drive_settings import DriveSettings
+from partyline.desktop_drive_tools import validate_tool_call
 from partyline.desktop_drive_stt import RealtimeSTTError
 from tests.test_desktop_drive_engine import frame
 
@@ -915,6 +916,36 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.session.__dict__.get("_live_keys"))
         await self.session.release_keys()
         planner.cancel()
+
+    async def test_planner_starting_during_the_hud_send_still_blocks_set_keys(self):
+        gate, real_hud = asyncio.Event(), self.session.hud
+
+        async def slow_hud(*a, **kw):
+            await gate.wait()
+            await real_hud(*a, **kw)
+
+        self.session.hud = slow_hud
+        call = asyncio.create_task(execute_live_tool(self.session, "set_keys", {"keys": ["w"]}))
+        await settle()
+        self.session.task = planner = asyncio.create_task(asyncio.Event().wait())
+        await self.session.command("hold", {"key": "a"})  # The planner's own key.
+        gate.set()
+        out = await asyncio.wait_for(call, 1)
+        self.assertFalse(out["ok"])
+        self.assertEqual(self.session.held, {"a"})
+        self.assertNotIn("set_keys", [c["verb"] for c in self.cmds()])
+        await self.session.release_keys()
+        planner.cancel()
+
+    def test_game_tick_is_not_a_live_tool_but_is_tracked_like_set_keys(self):
+        from partyline.desktop_drive_live_tools import claim_keys, settle_keys
+        with self.assertRaises(ValueError):
+            validate_tool_call("game_tick", {"keys": ["w"], "dx": 1}, 100, 100)
+        ledger = self.session.__dict__.setdefault("_live_keys", {"z": 1})
+        claim_keys(self.session, 7, "game_tick", {"keys": ["w"], "dx": 1})
+        self.assertEqual(ledger, {"z": 1, "w": 7})
+        settle_keys(self.session, "game_tick", {"keys": ["w"]})
+        self.assertEqual(ledger, {"w": 7})
 
     async def test_stop_after_hold_key_releases_the_key(self):
         await execute_live_tool(self.session, "hold_key", {"key": "shift"})

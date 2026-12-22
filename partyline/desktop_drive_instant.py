@@ -211,14 +211,22 @@ async def release_live(session, owner=None) -> None:
             await _reconcile(session, owner, mine=True)
 
 
-async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
-    """Run one motor command as a tracked mini-directive so pause, stop and user input can interrupt it."""
+def _refusal(session, verb: str) -> dict | None:
     if _failed(session):
         return {"ok": False, "error": "session is shutting down"}
     if _planner_busy(session) and verb in PLANNER_KEY_VERBS:  # Never touch the planner's key state.
         return {"ok": False, "error": "a planner run owns the keyboard; use press instead"}
+    return None
+
+
+async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
+    """Run one motor command as a tracked mini-directive so pause, stop and user input can interrupt it."""
+    if refused := _refusal(session, verb):
+        return refused
     if session.status != "driving":  # The helper only accepts commands while the HUD says driving.
         await session.hud("driving", verb.capitalize(), args if "x" in args else None)
+        if refused := _refusal(session, verb):  # A planner may have started while the HUD send awaited.
+            return refused
     task = asyncio.create_task(session.command(verb, args))
     owner["task"] = session.__dict__["_live_current"] = task
     claim_keys(session, id(owner), verb, args)  # DriveSession marks holds before the ACK.
