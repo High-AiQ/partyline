@@ -592,7 +592,8 @@ class SpeechModeRouteTests(DesktopFixture):
 
         active = SimpleNamespace(
             owner=SimpleNamespace(user_id=1),  # The first person created owns the request.
-            realtime_stt_model="off", realtime_stt_streaming=True, audio_stream=SimpleNamespace(close=close))
+            realtime_stt_model="off", realtime_stt_streaming=True, audio_stream=SimpleNamespace(close=close),
+            view=dict)
         self.hub.drive.active = active
         self.assertEqual(self.client.put(PATH, json={"realtime_stt_model": "off"}).status_code, 200)
         self.assertEqual(closed, [])  # Nothing relevant changed.
@@ -605,6 +606,13 @@ class SpeechModeRouteTests(DesktopFixture):
         self.assertEqual(self.client.put(PATH, json=back).status_code, 200)
         self.assertEqual(closed, [True, True])
         self.assertTrue(active.realtime_stt_streaming)
+
+    def test_out_of_range_motor_port_is_a_422_and_never_persisted(self):
+        bad = {"motor_model": LOCAL_MOTOR_VLM_MODEL, "motor_base_url": "http://127.0.0.1:99999"}
+        self.assertEqual(self.client.put(PATH, json=bad).status_code, 422)
+        self.assertEqual(self.client.get(PATH).status_code, 200)
+        self.assertEqual(self.client.get("/api/desktop/status").status_code, 200)
+        self.assertEqual(self.client.get(PATH).json()["motor_model"], "same")
 
 
 class SpeechModeAndMotorSettingsTests(unittest.TestCase):
@@ -636,3 +644,10 @@ class SpeechModeAndMotorSettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             DriveSettings(decision_model="local", motor_model="openai:gpt-6-luna",
                           motor_base_url="https://user:pass@example.test")
+
+    def test_malformed_base_url_ports_are_rejected_before_saving(self):
+        for key in ("motor_base_url", "realtime_stt_base_url", "planner_base_url"):
+            for url in ("http://127.0.0.1:99999", "http://127.0.0.1:0", "http://127.0.0.1:abc"):
+                with self.assertRaises(ValueError):
+                    DriveSettings(decision_model="local", motor_model="openai:gpt-6-luna",
+                                  realtime_stt_model="off", **{key: url})

@@ -20,9 +20,10 @@ HANDSHAKE_TIMEOUT_S = 10.0
 RESULT_TIMEOUT_S = 15.0
 
 
-def uses_local_batch(settings: DriveSettings) -> bool:
-    model = settings.realtime_stt_model
-    return bool(not settings.realtime_stt_streaming and model.startswith("openai-compatible:")
+def uses_local_batch(session, settings: DriveSettings) -> bool:
+    """Follow the mode negotiated with the helper at connect, not a newer saved preference."""
+    live = getattr(session, "live_audio", settings.realtime_stt_streaming)
+    return bool(not live and settings.realtime_stt_model.startswith("openai-compatible:")
                 and settings.realtime_stt_base_url)
 
 
@@ -96,7 +97,7 @@ async def _transcribe_local(settings: DriveSettings, pcm: bytes) -> str:
 async def transcribe_drive_audio(session, settings: DriveSettings, audio: bytes,
                                  mime: str = "audio/wav") -> str:
     """Transcribe a finished utterance with the selected speech model, else the Voice preset."""
-    if not uses_local_batch(settings):
+    if not uses_local_batch(session, settings):
         return await transcribe(session.db, audio, mime=mime, on_usage=session.record_usage)
     pcm, seconds = decode_wav(audio)
     supervisor = getattr(session.hub, "realtime_supervisor", None)

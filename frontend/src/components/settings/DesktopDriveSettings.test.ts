@@ -414,7 +414,7 @@ describe("DesktopDriveSettings", () => {
         "Streaming (live captions)",
       );
       expect(document.querySelector("[data-speech-mode]")?.textContent).toContain(
-        "Send when done talking (after ~1.4s pause)",
+        "Send when done talking (after a brief pause)",
       );
       expect(document.querySelector("[data-speech-mode]")?.textContent).toContain("reconnect Desktop Drive");
       expect(modes[0]?.checked).toBe(true);
@@ -480,6 +480,26 @@ describe("DesktopDriveSettings", () => {
         motor_base_url: "http://127.0.0.1:8125",
       });
       expect(document.querySelector("[title]")).toBeNull();
+    } finally {
+      await unmount(component);
+    }
+  });
+
+  it("keeps a saved openai-compatible:local motor model editable under Custom", async () => {
+    vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue({
+      ...baseListing,
+      motor_model: "openai-compatible:local",
+      motor_base_url: "http://127.0.0.1:9000",
+    });
+    const component = mount(DesktopDriveSettings, { target: document.body });
+    try {
+      await settle();
+      const motor = document.querySelector<HTMLSelectElement>("#desktopDriveMotor");
+      expect(motor?.value).toBe("__custom__");
+      expect(motor?.selectedIndex).toBeGreaterThanOrEqual(0);
+      expect(document.querySelector<HTMLInputElement>("#desktopDriveCustomMotor")?.value).toBe(
+        "openai-compatible:local",
+      );
     } finally {
       await unmount(component);
     }

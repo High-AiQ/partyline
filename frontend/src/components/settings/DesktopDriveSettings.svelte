@@ -14,8 +14,8 @@
   import type { DesktopDriveSettings, DesktopDriveSettingsListing } from "../../lib/desktop-drive-contracts";
   import {
     DECISION_CUSTOM_VALUE,
-    LOCAL_MOTOR_VLM_MODEL,
     MOTOR_CUSTOM_VALUE,
+    MOTOR_PRESET_MODELS,
     MOTOR_SAME_VALUE,
     PLANNER_CUSTOM_VALUE,
     REALTIME_STT_CUSTOM_VALUE,
@@ -185,8 +185,7 @@
       : [REALTIME_STT_CUSTOM_VALUE, next.realtime_stt_model];
     realtimeBaseUrl = next.realtime_stt_base_url ?? "";
     realtimeStreaming = next.realtime_stt_streaming;
-    const knownMotors = new Set(["same", LOCAL_MOTOR_VLM_MODEL, ...next.motor_options.map((o) => o.model)]);
-    [motorChoice, customMotor] = knownMotors.has(next.motor_model)
+    [motorChoice, customMotor] = MOTOR_PRESET_MODELS.includes(next.motor_model)
       ? [next.motor_model, ""]
       : [MOTOR_CUSTOM_VALUE, next.motor_model];
     motorBaseUrl = next.motor_base_url ?? "";

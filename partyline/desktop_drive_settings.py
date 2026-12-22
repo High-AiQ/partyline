@@ -91,13 +91,20 @@ def default_decision_model() -> str:
     return "local"
 
 
+def _bad_port(url) -> bool:
+    try:
+        return url.port == 0
+    except ValueError:
+        return True
+
+
 def _validate_base_url(value: str | None, *, allow_ws: bool = False) -> None:
     if value is None:
         return
     url = urlsplit(value)
     schemes = ("http", "https", "ws", "wss") if allow_ws else ("http", "https")
     if (url.scheme not in schemes or not url.hostname or url.username is not None
-            or url.password is not None or url.query or url.fragment or "\\" in value):
+            or url.password is not None or url.query or url.fragment or "\\" in value or _bad_port(url)):
         label = "HTTP(S)/WS(S)" if allow_ws else "HTTP(S)"
         raise ValueError(f"use an {label} base URL without credentials, query or fragment")
 

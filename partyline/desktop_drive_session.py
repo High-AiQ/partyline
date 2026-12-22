@@ -25,15 +25,14 @@ MAX_TYPE_CHUNK = 250  # At 15 ms per character, allow 3.75 s of the 8 s ACK wind
 
 class DriveSession(SessionMeter, RealtimeMixin):
     def __init__(self, hub, device, owner, line_name):
-        self.hub = hub
-        self.db = hub.runtime.db
+        self.hub, self.db = hub, hub.runtime.db
         self.device = device
         self.owner = owner
         self.line_name = line_name
         self.id = uuid4().hex
         self.status, self.text, self.caption = "idle", "", ""
         self.active_overlay, self.realtime_stt_model, self.realtime_stt_streaming = None, "off", True
-        self.stopped, self.releasing, self.awaiting_input = False, False, False
+        self.stopped = self.releasing = self.awaiting_input = self.live_audio = False
         self.task = self.result = self.queued = self.latest = self.audio_meta = None
         self.held, self.pending, self.ack_seq, self.realtime_active = set(), {}, -1, False
         self._steer = deque(maxlen=8)
@@ -70,10 +69,11 @@ class DriveSession(SessionMeter, RealtimeMixin):
         await self._send_raw(message.model_dump())
 
     async def start(self):
-        settings = DriveSettings.load(self.db, self.device["owner_id"])
-        self.realtime_stt_model, self.realtime_stt_streaming = (
-            settings.realtime_stt_model, settings.realtime_stt_streaming)
-        await self.send(Start(session_id=self.id, live_audio=realtime_stt_streaming_enabled(settings)))
+        cfg = DriveSettings.load(self.db, self.device["owner_id"])
+        # live_audio is the mode negotiated with the helper; it only changes on reconnect.
+        self.realtime_stt_model, self.realtime_stt_streaming, self.live_audio = (
+            cfg.realtime_stt_model, cfg.realtime_stt_streaming, realtime_stt_streaming_enabled(cfg))
+        await self.send(Start(session_id=self.id, live_audio=self.live_audio))
         await self.hud("idle", "Connected")
 
     async def stop(self, reason, online):

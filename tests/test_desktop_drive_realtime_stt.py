@@ -2325,6 +2325,18 @@ class BatchSpeechTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await transcribe_drive_audio(session, settings, b"wav"), "voice")
             fake.assert_awaited_once()
 
+    async def test_negotiated_batch_mode_survives_a_saved_streaming_preference(self):
+        settings = DriveSettings(decision_model="local", realtime_stt_model=LOCAL_NEMOTRON_MODEL,
+                                 realtime_stt_streaming=True)
+        session = SimpleNamespace(db=Mock(), hub=SimpleNamespace(), record_usage=None, live_audio=False)
+        voice = AsyncMock(return_value="voice")
+        with patch("partyline.desktop_drive_batch_stt._transcribe_local", AsyncMock(return_value=" hi ")), \
+                patch("partyline.desktop_drive_batch_stt.transcribe", voice):
+            self.assertEqual(await transcribe_drive_audio(session, settings, _wav_bytes(16000, 0.2)), "hi")
+            session.live_audio = True
+            self.assertEqual(await transcribe_drive_audio(session, settings, b"wav"), "voice")
+        voice.assert_awaited_once()
+
     async def test_send_when_done_start_disables_live_audio(self):
         hub, sent = Mock(), []
 
@@ -2339,4 +2351,4 @@ class BatchSpeechTests(unittest.IsolatedAsyncioTestCase):
                 realtime_stt_streaming=streaming).model_dump_json()
             await session.start()
             self.assertEqual([m["live_audio"] for m in sent if m["type"] == "drive_start"][-1], live)
-            self.assertEqual(session.realtime_stt_streaming, streaming)
+            self.assertEqual((session.realtime_stt_streaming, session.live_audio), (streaming, live))

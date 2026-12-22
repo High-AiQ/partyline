@@ -137,11 +137,11 @@
               onchange={() => (streaming = false)}
               disabled={busy}
             />
-            Send when done talking (after ~1.4s pause)
+            Send when done talking (after a brief pause)
           </label>
           <p class="text-[10.5px] text-cream-faint">
-            Switching applies when you reconnect Desktop Drive. Send when done talking records until about
-            1.4s of silence, then transcribes once (with the selected local model, or Settings → Voice).
+            Switching applies when you reconnect Desktop Drive. Send when done talking records until you stop
+            talking, then transcribes once (with the selected local model, or Settings → Voice).
           </p>
         </fieldset>
       {/if}

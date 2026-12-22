@@ -83,7 +83,7 @@ binary audio packets (`stream: true` on kind-2 `Audio` metadata).
   `desktop_status` WebSocket events with zero polling.
 * **Speech mode (`realtime_stt_streaming`, default on):** Streaming sends live audio to the
   Realtime socket for captions. Turning it off tells the helper (`drive_start.live_audio=false`)
-  to record until about 1.4 s of silence and upload one hands-free take; the server then
+  to record until you stop talking (the helper's native pause detector) and upload one hands-free take; the server then
   transcribes it once, with the selected local `openai-compatible:` model (acquired on demand
   and released afterwards) or otherwise the Settings → Voice preset. A change applies when
   Desktop Drive reconnects; saving it mid-session closes the current audio stream.

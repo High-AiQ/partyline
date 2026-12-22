@@ -95,6 +95,12 @@ export const MOTOR_CLOUD_MODELS = [
   "openai:gpt-5.4-nano",
   "gemini:gemini-4-hydrogen",
 ] as const;
+/** Models the motor selector renders as options; any other saved model is edited through Custom. */
+export const MOTOR_PRESET_MODELS: readonly string[] = [
+  MOTOR_SAME_VALUE,
+  LOCAL_MOTOR_VLM_MODEL,
+  ...MOTOR_CLOUD_MODELS,
+];
 
 export const REALTIME_STT_PRESETS = [
   { provider: "off", label: "Off (use Settings → Voice)", requiresKey: false, models: ["off"] },
