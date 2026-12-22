@@ -10,7 +10,7 @@ from contextlib import suppress
 import websockets
 
 from . import desktop_drive_settings as _settings
-from .desktop_drive_instant import execute_live_tool, is_stop_command, live_tools, release_live, stop_driving
+from .desktop_drive_instant import execute_live_tool, live_tools, open_live, release_live, stop_on_phrase
 from .desktop_drive_log import log_stt
 from .desktop_drive_realtime_stt import RealtimeTranscriptionStream
 from .desktop_drive_stt import RealtimeSTTError, resample_pcm16
@@ -278,16 +278,15 @@ class LiveMultimodalSession:
 
 
 def live_callbacks(bridge, settings, gen: int) -> dict:
-    """Extra stream callbacks wiring a LiveMultimodalSession straight to the Drive session."""
+    """Stream callbacks wiring a LiveMultimodalSession straight to the Drive session."""
     if not is_live_multimodal_model(settings.realtime_stt_model):
         return {}
-    session, owner = bridge.session, {}  # Ownership is per stream, so a replacement never shares cleanup.
+    session, owner = bridge.session, open_live(bridge.session)  # Per-stream cleanup state.
 
     async def on_final(text: str) -> None:
         if not bridge._stale(gen):
             await session.set_caption("")
-            if text and is_stop_command(text) and (session.busy or getattr(session, "held", None)):
-                await stop_driving(session)
+            await stop_on_phrase(session, text)
 
     async def on_barge_in() -> None:
         await on_final("")

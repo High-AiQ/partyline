@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from partyline.desktop_drive_audio_stream import SessionAudioBridge, create_realtime_stream
 from partyline.desktop_drive_events import Owner
-from partyline.desktop_drive_instant import execute_live_tool, live_steer, release_live, stop_driving
+from partyline.desktop_drive_instant import (
+    execute_live_tool, live_steer, open_live, release_live, stop_driving)
 from partyline.desktop_drive_live_session import (
     LiveMultimodalSession, is_live_multimodal_model, live_callbacks, live_tools, realtime_ready)
 from partyline.desktop_drive_protocol import Ack, decode_binary
@@ -670,33 +671,33 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         await settle()
         self.assertEqual([c["args"]["key"] for c in self.cmds()], ["a"])  # "b" never reaches the helper.
 
-    async def test_old_cleanup_waits_for_the_replacement_and_releases_exactly_its_own_keys(self):
-        old, new = {}, {}
+    async def test_old_close_leaves_keys_to_a_connected_replacement(self):
+        old, new = open_live(self.session), open_live(self.session)
         await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, new)  # Same key, both streams.
+        await release_live(self.session, old)  # Delayed old close, replacement still connected.
+        self.assertEqual(self.session.held, {"shift"})
+        self.assertEqual([c["verb"] for c in self.cmds()], ["hold", "hold"])  # No release was sent.
+        await release_live(self.session, new)  # The last stream out releases everything.
+        self.assertEqual(self.session.held, set())
+
+    async def test_last_close_waits_for_an_in_flight_command_however_long_it_takes(self):
+        old, new = open_live(self.session), open_live(self.session)
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
+        await release_live(self.session, old)
         self.stall = True
-        replacement = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "b"}, new))
+        pending = asyncio.create_task(execute_live_tool(self.session, "hold_key", {"key": "ctrl"}, new))
         await settle()
-        closing = asyncio.create_task(release_live(self.session, old))  # Delayed old close.
+        closing = asyncio.create_task(release_live(self.session, new))
         await settle()
-        self.assertFalse(closing.done())  # Serialized behind the replacement's in-flight command.
+        self.assertFalse(closing.done())  # No deadline abandons the cleanup.
         self.stall = False
         self.session.ack(Ack(**self.cmds()[-1], ok=True))
-        await asyncio.wait_for(asyncio.gather(replacement, closing), 1)
-        self.assertEqual(self.session.held, set())
-        self.assertEqual([c["args"]["key"] for c in self.cmds()], ["shift", "b", "shift"])
-        await release_live(self.session, new)
-
-    async def test_old_cleanup_leaves_the_replacements_acknowledged_hold_alone(self):
-        old, new = {}, {}
-        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
-        await execute_live_tool(self.session, "hold_key", {"key": "ctrl"}, new)
-        await release_live(self.session, old)
-        self.assertEqual(self.session.held, {"ctrl"})
-        await release_live(self.session, new)
+        await asyncio.wait_for(asyncio.gather(pending, closing, return_exceptions=True), 1)
         self.assertEqual(self.session.held, set())
 
     async def test_delayed_old_cleanup_never_recreates_a_stop_over_the_replacement(self):
-        old, new = {}, {}
+        old, new = open_live(self.session), open_live(self.session)
         self.stall = True
         first = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "a"}, old))
         await settle()
@@ -737,7 +738,7 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         planner.cancel()
 
     async def test_closing_an_old_stream_never_cancels_its_replacements_command(self):
-        old, new = {}, {}
+        old, new = open_live(self.session), open_live(self.session)
         await execute_live_tool(self.session, "press_key", {"key": "a"}, old)
         self.stall = True
         call = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "b"}, new))
