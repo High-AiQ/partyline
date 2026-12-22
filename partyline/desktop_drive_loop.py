@@ -171,15 +171,19 @@ async def _plan(client, session, settings, instruction, result):
             continue
         if ask_prompt is None and done_summary is None and turn_actions:
             trip = guard.update(turn_actions, screen_changed)
-            if trip is None or (trip == "stagnant"
-                                and (await session.frame_for_turn(turn + 1))[0].seq > frame.seq):
-                idle_turns, say_nudged, wait_frame = 0, False, trip is None
+            if trip is None:
+                idle_turns, say_nudged, wait_frame = 0, False, True
                 continue
-            if trip == "stagnant" and not stagnant_nudged and turn + 1 < MAX_TURNS:
-                stagnant_nudged, nudge = True, STAGNANT_NUDGE
-                guard.reset()
-                idle_turns, say_nudged, wait_frame = 0, False, False
-                continue
+            if trip == "stagnant" or not stagnant_nudged:
+                fresh = (await session.frame_for_turn(turn + 1))[0].seq > frame.seq
+                if trip == "stagnant" and fresh:
+                    idle_turns, say_nudged, wait_frame = 0, False, False
+                    continue
+                if not fresh and not stagnant_nudged and turn + 1 < MAX_TURNS:
+                    stagnant_nudged, nudge = True, STAGNANT_NUDGE
+                    guard.reset()
+                    idle_turns, say_nudged, wait_frame = 0, False, False
+                    continue
             ask_prompt, overlay_used = _STAGNANT_ASK, False
         if ask_prompt is not None:
             return await pause_for_input(session, ask_prompt, last_overlay_text if overlay_used else None)

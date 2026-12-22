@@ -370,6 +370,38 @@ class EngineStreamTests(EngineTestCase):
         self.assertFalse(any(p.get("continuation_nudge") == STAGNANT_NUDGE for p in prompts))
         self.assertEqual(len(res.actions), 5)
 
+        # Page Down advancing twice then stalling at the bottom hits both thresholds on turn 5 ("repeat"
+        # with an unchanged post-action frame) and still grants the single STAGNANT_NUDGE recovery turn.
+        self.session.awaiting_input = False
+        self.session.latest = None
+        self.session.frame(*decode_binary(frame(self.session.id, 1)))
+        bottom_prompts = []
+
+        async def page_down_to_bottom(_client, _settings, prompt, _jpeg):
+            payload = json.loads(prompt)
+            bottom_prompts.append(payload)
+            if payload.get("continuation_nudge") == STAGNANT_NUDGE:
+                yield 'done "Summarized full article"\n'
+                return
+            turn_idx = len(bottom_prompts)
+            yield f'note "page {turn_idx}"\npress pagedown\n'
+            if turn_idx <= 2:
+                self.session.frame(decode_binary(frame(self.session.id, 1 + turn_idx))[0],
+                                   f"p-{turn_idx}".encode())
+
+        with patch("partyline.desktop_drive_loop.stream_plan", page_down_to_bottom), \
+                patch.object(self.session, "frame_for_turn", side_effect=latest) as f_turn:
+            bottom_res = await self.session.run(text="read and summarize the article")
+        self.assertTrue(bottom_res.ok)
+        self.assertEqual(bottom_res.status, "done")
+        self.assertFalse(bottom_res.needs_input)
+        self.assertEqual(bottom_res.summary, "Summarized full article")
+        self.assertEqual(len(bottom_prompts), 6)
+        self.assertIs(bottom_prompts[5]["screen_changed"], False)
+        self.assertEqual(bottom_prompts[5]["continuation_nudge"], STAGNANT_NUDGE)
+        self.assertEqual(bottom_prompts[5]["notes"], ["page 1", "page 2", "page 3", "page 4", "page 5"])
+        self.assertEqual([c.args[0] for c in f_turn.await_args_list], [0, 1, 2, 3, 4, 5, 0])
+
         # Pointer actions further apart than 24px, or a different button, never count as repeats.
         turns = 0
 
