@@ -9,6 +9,7 @@ from .desktop_drive_events import Approval, BrowserUpdates, DesktopEvent, Owner
 from .desktop_drive_local_realtime import LocalRealtimeSupervisor
 from .desktop_drive_protocol import Ack, Frame, Hud, UserInput, Utterance, decode_binary
 from .desktop_drive_session import SOCKET_ERRORS, DriveSession
+from .desktop_drive_voice_bridge import deliver_voice_to_agent, interrupt_for_voice, is_agent_owned
 from .mention_relay import post_private
 from .op_timing import pushed
 from .screen_device_access import line_devices
@@ -225,4 +226,10 @@ class DesktopDriveHub:
                 else:
                     await session.user_input(event)
             elif kind == "drive_utterance":
-                await session.submit_hud(text=Utterance.model_validate(message).text)
+                text = Utterance.model_validate(message).text
+                if is_agent_owned(session):
+                    if session.busy:
+                        await interrupt_for_voice(session)
+                    await deliver_voice_to_agent(session, text)
+                else:
+                    await session.submit_hud(text=text)
