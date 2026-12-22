@@ -232,7 +232,7 @@ async def _tick(client, session, settings, objective, result, frame, jpeg, steer
                 await session.set_overlay(**args)
             elif verb == "clear":
                 await session.clear_overlay()
-            elif verb not in ("note", "zoom") and len(actions) < _MAX_TICK_ACTIONS:
+            elif verb not in ("note", "zoom", "realtime_mode") and len(actions) < _MAX_TICK_ACTIONS:
                 args = _unscale(verb, args, frame.width / sw, frame.height / sh)
                 await session.command(verb, args)
                 actions.append({"verb": verb, "args": args})

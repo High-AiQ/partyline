@@ -155,6 +155,12 @@ class RealtimeMotorTests(MotorTestCase):
             self.assertEqual(await asyncio.wait_for(self.run_motor(), 2), expected)
             self.session.awaiting_input = False
 
+    async def test_redundant_enable_is_idempotent_and_never_dispatched(self):
+        planner = self.planner('realtime_mode {"enabled": true}\n', 'done "Finished"\n')
+        self.assertEqual(await self.run_motor(), ("Finished", False))
+        self.assertEqual(len(planner.calls), 2)
+        self.assertEqual(self.wire("drive_cmd"), [])
+
     async def test_actions_before_a_malformed_item_are_kept(self):
         planner = self.planner('key_burst {"keys": ["a"]}\nnot a command at all', 'done "ok"')
         result = Result()
