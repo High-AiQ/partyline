@@ -60,8 +60,10 @@
         }}
       >
         <span class="size-[7px] flex-none rounded-full {dotClass}" aria-hidden="true"></span>
-        <span class="font-medium max-[899px]:hidden">{statusLabel}</span>
-        <span class="truncate text-cream-dim max-[899px]:hidden">
+        <span class="font-medium {active.paused_owner_label ? 'hidden' : 'max-[899px]:hidden'}"
+          >{statusLabel}</span
+        >
+        <span class="truncate text-cream-dim {active.paused_owner_label ? 'hidden' : 'max-[899px]:hidden'}">
           {active.owner_label}{#if active.line_name}
             · {active.line_name}{/if}
         </span>
@@ -71,7 +73,7 @@
         <button
           type="button"
           data-desktop-resume
-          class="topbar-action border-copper/60 bg-copper/15 text-cream min-h-[34px] max-w-[200px] truncate px-2 text-[11px] max-[899px]:min-h-[44px] max-[899px]:min-w-[44px]"
+          class="topbar-action border-copper/60 bg-copper/15 text-cream min-h-[34px] max-w-[180px] truncate px-2 text-[11px] max-[899px]:min-h-[44px] max-[899px]:min-w-[44px]"
           aria-label={desktopDrive.resuming ? "Handing back…" : `Hand back to ${active.paused_owner_label}`}
           disabled={desktopDrive.resuming || desktopDrive.disconnecting}
           use:tooltip={{
@@ -82,9 +84,7 @@
             void desktopDrive.resume();
           }}
         >
-          <span class="max-[899px]:hidden"
-            >{desktopDrive.resuming ? "Handing back…" : `Hand back to ${active.paused_owner_label}`}</span
-          ><span class="hidden max-[899px]:inline" aria-hidden="true">↩</span>
+          {desktopDrive.resuming ? "Handing back…" : `Hand back to ${active.paused_owner_label}`}
         </button>
       {/if}
 
@@ -99,9 +99,10 @@
           void desktopDrive.disconnect();
         }}
       >
-        <span class="max-[899px]:hidden">{desktopDrive.disconnecting ? "Stopping…" : "Disconnect"}</span><span
-          class="hidden max-[899px]:inline"
-          aria-hidden="true">×</span
+        <span class={active.paused_owner_label ? "hidden" : "max-[899px]:hidden"}
+          >{desktopDrive.disconnecting ? "Stopping…" : "Disconnect"}</span
+        ><span class={active.paused_owner_label ? "inline" : "hidden max-[899px]:inline"} aria-hidden="true"
+          >×</span
         >
       </button>
     {:else if devices.length === 1 && devices[0]}
@@ -170,3 +171,10 @@
 {#if bar}
   <DesktopDriveLiveBar />
 {/if}
+
+<style>
+  :global(#topbar:has([data-desktop-resume])) {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+</style>

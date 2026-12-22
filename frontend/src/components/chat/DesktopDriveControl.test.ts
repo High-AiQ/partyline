@@ -52,6 +52,10 @@ describe("DesktopDriveControl", () => {
       expect(button?.textContent).toContain("Hand back to agent");
       button?.click();
       expect(resume).toHaveBeenCalledOnce();
+      desktopDrive.resuming = true;
+      await tick();
+      expect(button?.textContent).toContain("Handing back…");
+      expect(button?.disabled).toBe(true);
       desktopDrive.active.paused_owner_label = null;
       await tick();
       expect(document.querySelector("[data-desktop-resume]")).toBeNull();
