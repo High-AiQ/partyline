@@ -398,3 +398,99 @@ class VoiceBridgeTests(unittest.IsolatedAsyncioTestCase):
                 finish.set()
                 await task
             session.hud.assert_not_awaited()
+
+    async def test_stream_final_keeps_grant_of_audio_after_takeover(self):
+        import asyncio
+        from unittest.mock import patch
+
+        from partyline.desktop_drive_audio_stream import SessionAudioBridge
+        from partyline.desktop_drive_protocol import Audio
+
+        session = self.session()
+        session.id, session.device = "sid", {"owner_id": "u"}
+        session.status, session.text, session.caption = "idle", "", ""
+        session.record_usage, session.set_caption = Mock(), AsyncMock()
+        session.submit_hud = AsyncMock()
+        bridge = session.audio_stream = SessionAudioBridge(session)
+        streams, ready = [], asyncio.Event()
+
+        class Stream:
+            closed, has_pending_audio = False, False
+
+            async def start(self):
+                ready.set()
+
+            async def send_audio(self, *args, **kwargs):
+                pass
+
+            async def close(self):
+                self.closed = True
+
+        def factory(settings, **callbacks):
+            stream = Stream()
+            stream.callbacks = callbacks
+            streams.append(stream)
+            return stream
+
+        meta = Audio(session_id="sid", sample_rate=16000, channels=1, format="pcm16",
+                     final=False, stream=True)
+        with patch("partyline.desktop_drive_audio_stream.DriveSettings.load") as load, \
+                patch("partyline.desktop_drive_audio_stream.realtime_ready", return_value=True), \
+                patch("partyline.desktop_drive_audio_stream.live_callbacks", return_value={}), \
+                patch("partyline.desktop_drive_audio_stream.create_realtime_stream", factory):
+            load.return_value.realtime_stt_model = "test"
+            await bridge.handle_chunk(meta, b"audio")
+            await asyncio.wait_for(ready.wait(), 1)
+            session.owner = SimpleNamespace(attachment_id=None)
+            session.busy = True
+            await streams[0].callbacks["on_final"]("open menu")
+            session.interrupt.assert_not_called()
+            session.submit_hud.assert_not_awaited()
+            await bridge.handle_chunk(meta, b"next")
+            reset = bridge._reset_task
+            await asyncio.wait_for(reset, 1)
+            self.assertTrue(streams[0].closed)
+            ready.clear()
+            await bridge.handle_chunk(meta, b"new")
+            await asyncio.wait_for(ready.wait(), 1)
+            self.assertEqual(len(streams), 2)
+            await bridge.close()
+
+    async def test_confirmed_stop_survives_later_chatter(self):
+        import asyncio
+        from unittest.mock import patch
+
+        from partyline.desktop_drive_audio_stream import SessionAudioBridge
+        from partyline.desktop_drive_voice_bridge import confirmed_voice_stop
+
+        session = self.session()
+        session.id, session.device = "sid", {"owner_id": "u"}
+        session.held, session.awaiting_input, session.latest = {"w"}, False, None
+        session.status, session.text, session.caption, session.busy = "driving", "Working", "", True
+        session.conversation_history = Mock(return_value=[])
+        session.record_usage, session.submit_hud = Mock(), AsyncMock()
+        bridge = session.audio_stream = SessionAudioBridge(session)
+        entered, finish, stops = asyncio.Event(), asyncio.Event(), []
+
+        async def release():
+            entered.set()
+            await finish.wait()
+        session.release_keys = release
+
+        def confirm(*args):
+            task = confirmed_voice_stop(*args)
+            stops.append(task)
+            return task
+        with patch("partyline.desktop_drive_audio_stream.DriveSettings.load"), \
+                patch("partyline.desktop_drive_audio_stream.confirmed_voice_stop", confirm), \
+                patch("partyline.desktop_drive_audio_stream.evaluate_addressed",
+                      AsyncMock(return_value=False)):
+            bridge._enqueue_hands_free(text="stop")
+            await asyncio.wait_for(entered.wait(), 1)
+            bridge._enqueue_hands_free(text="side chatter")
+            await bridge._hf_worker
+            finish.set()
+            await asyncio.wait_for(stops[0], 1)
+        session.record_chat.assert_called_once_with("user", "stop", "message")
+        session.submit_hud.assert_not_awaited()
+        self.assertEqual(session.owner.attachment_id, "a")

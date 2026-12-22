@@ -132,3 +132,37 @@ async def utterance_for_agent(session, text):
         await interrupt_for_voice(session)
     if grant_current(session, owner):
         await deliver_voice_to_agent(session, text)
+
+
+def confirmed_voice_stop(session, text, owner):
+    """Finish a confirmed stop even if a later utterance replaces its decision worker."""
+    async def finish():
+        await stop_for_voice(session)
+        if grant_current(session, owner):
+            await deliver_voice_to_agent(session, text, stopped=True)
+
+    task = asyncio.create_task(finish())
+
+    def done(finished):
+        if not finished.cancelled() and (exc := finished.exception()):
+            logging.getLogger(__name__).error("Desktop voice stop failed: %s", type(exc).__name__)
+    task.add_done_callback(done)
+    return task
+
+
+def reset_stale_stream(bridge):
+    """Retire a stream after ownership changes, without blocking the helper reader."""
+    if getattr(bridge, "_reset_task", None) is not None:
+        return True
+    if ((bridge.start_task is None and bridge.stream is None) or
+            not voice_stale(bridge.session, getattr(bridge, "_stream_owner", None))):
+        return False
+
+    async def reset():
+        try:
+            await bridge.close(cancel_hands_free=False)
+        finally:
+            bridge._reset_task = None
+
+    bridge._reset_task = asyncio.create_task(reset())
+    return True

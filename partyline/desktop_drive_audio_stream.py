@@ -1,10 +1,8 @@
 """Bridge between a DriveSession's binary audio packets and batch or Realtime STT."""
-
 import asyncio
 import time
 from collections import deque
 from contextlib import suppress
-
 import httpx
 from fastapi import WebSocketDisconnect
 
@@ -20,15 +18,13 @@ from .desktop_drive_realtime_stt import RealtimeSTTError
 from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import as_wav
 from .desktop_drive_voice_bridge import (
-    deliver_voice_to_agent, grant_current, interrupt_for_voice, is_agent_owned, queue_voice, stop_for_voice,
-    transcribe_for_agent, voice_stale)
+    confirmed_voice_stop, deliver_voice_to_agent, grant_current, interrupt_for_voice, is_agent_owned,
+    queue_voice, reset_stale_stream, transcribe_for_agent, voice_stale)
 from .transcriber import DEFAULT_MAX_BYTES
 _SOCKET_ERRORS = (OSError, RuntimeError, WebSocketDisconnect, TimeoutError)
 MAX_PENDING_CHUNKS = 64
-
 def create_realtime_stream(settings: DriveSettings, **callbacks):
     return stream_class(settings)(settings, **callbacks)
-
 def _take_wav(buf: bytearray, expected, meta, data: bytes) -> bytes | None:
     if (expected.model_dump(exclude={"final"}) != meta.model_dump(exclude={"final"})
             or len(buf) + len(data) > DEFAULT_MAX_BYTES):
@@ -133,10 +129,10 @@ class SessionAudioBridge:
             if is_stop_command(text) and (session.busy or session.held):  # No is_for_me or planner.
                 self._log("hands_free", **stats, addressed=True, barge_in=True, ms=elapsed_ms(started))
                 owned = is_agent_owned(session)
-                await (stop_for_voice(session) if owned else stop_driving(session))
-                if owned and not session.stopped and gen == self._hf_gen and not voice_stale(session, owner):
-                    await deliver_voice_to_agent(session, text, stopped=True)
-                elif (not owned and not session.stopped and gen == self._hf_gen
+                if owned:
+                    return await asyncio.shield(confirmed_voice_stop(session, text, owner))
+                await stop_driving(session)
+                if (not session.stopped and gen == self._hf_gen
                       and not voice_stale(session, owner)):
                     await self._safe_hud("idle", "Stopped", caption="")
                 return
@@ -194,6 +190,8 @@ class SessionAudioBridge:
             if not self.session.busy and self.session.status == "listening":
                 await self.session.hud("idle", "Listening stopped", caption="")
             return
+        if reset_stale_stream(self):
+            return
         self._send_queue.append((data, meta.sample_rate, meta.channels, meta.final))
         self._send_event.set()
         if self.start_task is None or self.start_task.done():
@@ -206,9 +204,11 @@ class SessionAudioBridge:
                         "Live transcription is not configured. Check Settings → Desktop Drive.")
                 return
             self._gen += 1
+            self._stream_owner = getattr(self.session, "owner", None)
             self.start_task = asyncio.create_task(self._run_stream(self._gen, settings))
     def _stale(self, gen: int) -> bool:
-        return self.session.stopped or gen != self._gen
+        return (self.session.stopped or gen != self._gen or
+                voice_stale(self.session, getattr(self, "_stream_owner", None)))
     async def _cleanup_partial(self, stream, supervisor, lease_key) -> None:
         for fn in ([stream.close] if stream else []) + (
                 [lambda: supervisor.release(lease_key)]
@@ -275,7 +275,7 @@ class SessionAudioBridge:
     async def _on_final(self, transcript: str, gen: int | None = None) -> None:
         if not self._stale(active := (self._gen if gen is None else gen)):
             self._log("on_final", chars=text_stats(transcript)[0], words=text_stats(transcript)[1])
-            owner = getattr(self.session, "owner", None)
+            owner = getattr(self, "_stream_owner", getattr(self.session, "owner", None))
             with suppress(*_SOCKET_ERRORS):
                 await self.session.set_caption("")
                 if not self._stale(active):
