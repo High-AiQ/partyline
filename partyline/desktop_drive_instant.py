@@ -182,15 +182,16 @@ def _due(session, owner, mine: bool) -> list:
             if k in held and (who not in live or (mine and who == id(owner)))]
 
 
-async def _reconcile(session, owner, mine: bool = False) -> None:
-    """Release due live-held keys; fail closed if one sticks so the session is never wedged on it."""
+async def _reconcile(session, owner, mine: bool = False) -> bool:
+    """Release due live-held keys; False (session dropped) if one sticks, so callers must not dispatch."""
     for key in _due(session, owner, mine):
         if key in session.held:
-            with suppress(Exception, asyncio.CancelledError):
+            with suppress(Exception):  # A cancellation propagates: the caller must not dispatch either.
                 await _primitive(session, "release", {"key": key}, owner)
         if key in session.held:  # Rejected or lost.
             session.hub.drop(session)
-            return
+            return False
+    return True
 
 
 async def _abort(session, task, owner) -> None:
@@ -285,6 +286,9 @@ async def execute_live_tool(session, name: str, args: dict, owner: dict | None =
             if _epoch(session) != epoch or owner.get("closed"):
                 return {"ok": False, "error": "stopped by user"}
             if not _planner_busy(session):  # A dropped stream's keys go up before any new command.
-                await _reconcile(session, owner)
+                if not await _reconcile(session, owner):
+                    return {"ok": False, "error": "could not release held keys"}
+                if _epoch(session) != epoch or owner.get("closed"):
+                    return {"ok": False, "error": "stopped by user"}
             return await _primitive(session, verb, checked, owner)
     return {"ok": True}

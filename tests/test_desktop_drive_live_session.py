@@ -692,6 +692,16 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         await release_live(self.session, new)
         self.assertEqual(self.session.held, set())
 
+    async def test_rejected_stale_release_blocks_the_replacements_command(self):
+        old = open_live(self.session)
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
+        self.reject = {"release"}
+        new = open_live(self.session)
+        out = await execute_live_tool(self.session, "press_key", {"key": "b"}, new)
+        self.assertFalse(out["ok"])
+        self.hub.drop.assert_called_once_with(self.session)
+        self.assertNotIn("press", [c["verb"] for c in self.cmds()])  # Never dispatched over a stuck key.
+
     async def test_a_rejected_release_fails_closed(self):
         self.reject = {"release"}
         owner = open_live(self.session)
