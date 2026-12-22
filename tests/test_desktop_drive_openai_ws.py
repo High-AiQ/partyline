@@ -2,6 +2,7 @@ import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
 
 from partyline.desktop_drive_openai_ws import (
@@ -107,6 +108,44 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
         await self.client.close()
         self.assertEqual(self.fake.close_count, 1)
         self.assertIsNone(self.client.ws)
+
+    async def test_timeout_scope_excludes_consumer(self):
+        active = []
+
+        class TimeoutScope:
+            async def __aenter__(self):
+                active.append(True)
+
+            async def __aexit__(self, *args):
+                active.pop()
+
+        item = {"type": "function_call", "id": "a", "name": "click", "arguments": "{}"}
+        self.fake.events = [event("response.output_item.done", item=item),
+                            event("response.completed", response={"id": "r", "output": [item]})]
+        with patch("partyline.desktop_drive_openai_ws.asyncio.timeout", side_effect=lambda _: TimeoutScope()):
+            stream = self.client.stream_turn(**self.args)
+            await anext(stream)
+            self.assertEqual(active, [])
+            self.assertEqual([x async for x in stream], [])
+
+    async def test_incomplete_tool_is_not_dispatched(self):
+        item = {"type": "function_call", "id": "a", "name": "click", "arguments": "{}",
+                "status": "incomplete"}
+        self.fake.events = [event("response.output_item.done", item=item)]
+        with self.assertRaises(OpenAIWebSocketError):
+            await self.collect()
+        self.assertTrue(self.client.closed)
+
+    async def test_closed_during_send_reconnects_without_chain(self):
+        self.fake.events = [event("response.completed", response={"id": "old"})]
+        await self.collect()
+        replacement = FakeSocket([event("response.completed", response={"id": "new"})])
+        self.fake.send = AsyncMock(side_effect=ConnectionClosed(None, None))
+        self.connect.return_value = replacement
+        await self.collect(chain=True)
+        self.assertEqual(self.connect.await_count, 2)
+        self.assertNotIn("previous_response_id", replacement.sent[0])
+        self.assertEqual(self.client.last_response_id, "new")
 
     def test_content(self):
         content = build_user_content("prompt", "abc", zoom_b64="def", zoom_caption="crop")

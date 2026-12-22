@@ -7,6 +7,7 @@ import json
 from contextlib import suppress
 
 import websockets
+from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
 
 from .desktop_drive_stream_parser import StreamParser
@@ -78,44 +79,74 @@ class OpenAIResponsesSocket:
             completed = False
             yielded = False
             try:
-                async with asyncio.timeout(timeout):
-                    await self._connect()
-                    body = {"type": "response.create", "model": model, "store": False,
-                            "instructions": instructions, "max_output_tokens": max_output_tokens,
-                            "tools": tools, "tool_choice": tool_choice,
-                            "input": [{"role": "user", "content": user_content}]}
-                    if reasoning_effort and not self._no_reasoning:
-                        body["reasoning"] = {"effort": reasoning_effort}
-                    if chain and self.last_response_id:
-                        body["previous_response_id"] = self.last_response_id
-                    response_id = None
-                    for attempt in range(2):
-                        await self.ws.send(json.dumps(body))
-                        while True:
-                            event = json.loads(await self.ws.recv())
-                            kind = event.get("type")
-                            if (kind == "error" and attempt == 0 and not yielded
-                                    and "reasoning" in body and _reasoning_error(event)):
-                                self._no_reasoning = True
-                                body.pop("reasoning")
-                                parser = StreamParser("openai", tools_enabled=True)
-                                response_id = None
-                                break
-                            if kind in ("response.created", "response.completed"):
-                                response_id = (event.get("response") or {}).get("id") or response_id
-                            items, done = parser.feed(event)
-                            # The parser deduplicates completed calls but buffers them in ready.
-                            if not done and parser.ready:
-                                items.extend(parser.ready)
-                                parser.ready.clear()
-                            if done:
-                                self.last_response_id = response_id
-                                completed = True
-                            for item in items:
-                                yielded = True
-                                yield item
-                            if done:
-                                return
+                # Count time spent on socket operations, not time spent by the consumer.
+                remaining = timeout
+
+                async def io(awaitable):
+                    nonlocal remaining
+                    start = asyncio.get_running_loop().time()
+                    try:
+                        async with asyncio.timeout(max(0, remaining)):
+                            return await awaitable
+                    finally:
+                        remaining -= asyncio.get_running_loop().time() - start
+
+                await io(self._connect())
+                body = {"type": "response.create", "model": model, "store": False,
+                        "instructions": instructions, "max_output_tokens": max_output_tokens,
+                        "tools": tools, "tool_choice": tool_choice,
+                        "input": [{"role": "user", "content": user_content}]}
+                if reasoning_effort and not self._no_reasoning:
+                    body["reasoning"] = {"effort": reasoning_effort}
+                if chain and self.last_response_id:
+                    body["previous_response_id"] = self.last_response_id
+                response_id = None
+                reconnected = False
+                for attempt in range(2):
+                    try:
+                        await io(self.ws.send(json.dumps(body)))
+                    except ConnectionClosed:
+                        if reconnected or attempt:
+                            raise
+                        reconnected = True
+                        await self.close()
+                        await io(self._connect())
+                        body.pop("previous_response_id", None)
+                        if reasoning_effort:
+                            body["reasoning"] = {"effort": reasoning_effort}
+                        await io(self.ws.send(json.dumps(body)))
+                    while True:
+                        event = json.loads(await io(self.ws.recv()))
+                        kind = event.get("type")
+                        if (kind == "error" and attempt == 0 and not yielded
+                                and "reasoning" in body and _reasoning_error(event)):
+                            self._no_reasoning = True
+                            body.pop("reasoning")
+                            parser = StreamParser("openai", tools_enabled=True)
+                            response_id = None
+                            break
+                        if kind in ("response.created", "response.completed"):
+                            response_id = (event.get("response") or {}).get("id") or response_id
+                        candidates = ([event.get("item") or {}] if kind == "response.output_item.done"
+                                      else (event.get("response") or {}).get("output", [])
+                                      if kind == "response.completed" else [])
+                        if any(item.get("type") == "function_call"
+                               and item.get("status") in ("incomplete", "in_progress")
+                               for item in candidates):
+                            raise ValueError("incomplete function call")
+                        items, done = parser.feed(event)
+                        # The parser deduplicates completed calls but buffers them in ready.
+                        if not done and parser.ready:
+                            items.extend(parser.ready)
+                            parser.ready.clear()
+                        if done:
+                            self.last_response_id = response_id
+                            completed = True
+                        for item in items:
+                            yielded = True
+                            yield item
+                        if done:
+                            return
             except Exception as exc:
                 await self.close()
                 if yielded:
