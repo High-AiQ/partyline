@@ -9,7 +9,6 @@ from uuid import uuid4
 from fastapi import HTTPException, WebSocketDisconnect
 
 from .desktop_drive_audio_stream import SessionAudioBridge
-from .desktop_drive_events import Owner
 from .desktop_drive_local_realtime import LocalRealtimeSupervisor
 from .desktop_drive_loop import Result, execute
 from .desktop_drive_motor import RT_VERBS, RealtimeMixin, fallback_steps, rt_keys, rt_wire
@@ -17,6 +16,7 @@ from .desktop_drive_protocol import (
     HUD_CHAT_ENTRIES, MAX_CHAT_ENTRY_CHARS, ChatEntry, Command, Hud, Overlay, Start, Stop,
 )
 from .desktop_drive_settings import DriveSettings, realtime_stt_streaming_enabled
+from .desktop_drive_takeover import agent_active, hand_to_human, paused_owner_label, record_input
 from .desktop_drive_usage import SessionMeter, session_usage
 
 SOCKET_ERRORS = (OSError, RuntimeError, WebSocketDisconnect, TimeoutError)
@@ -35,6 +35,7 @@ class DriveSession(SessionMeter, RealtimeMixin):
         self.stopped = self.releasing = self.awaiting_input = self.live_audio = False
         self.task = self.result = self.queued = self.latest = self.audio_meta = None
         self.held, self.pending, self.ack_seq, self.realtime_active = set(), {}, -1, False
+        self.in_flight, self.previous_owner = 0, None
         self._steer = deque(maxlen=8)
         self.changed = asyncio.Event()
         self.clicks, self.chat = deque(maxlen=16), deque(maxlen=24)
@@ -62,6 +63,7 @@ class DriveSession(SessionMeter, RealtimeMixin):
         return {**self.owner.view(), "session_id": self.id, "line_name": self.line_name,
                 "usage": session_usage(self.db, self.device["owner_id"], self.id),
                 "status": self.status, "text": self.text, "caption": self.caption,
+                "paused_owner_label": paused_owner_label(self),
                 "realtime_stt_model": self.realtime_stt_model, "realtime_stt_state": rt_state,
                 "messages": [entry.model_dump() for entry in self.recent_messages()]}
 
@@ -141,12 +143,9 @@ class DriveSession(SessionMeter, RealtimeMixin):
         return [{**point, "age_s": round(now - when, 3)} for when, point in self.clicks]
 
     async def user_input(self, event):
-        point = event.model_dump(exclude={"session_id"}, exclude_none=True)
-        point.setdefault("ts", time.time())
-        if event.kind == "move" and self.clicks and self.clicks[-1][1]["kind"] == "move":
-            self.clicks.pop()
-        self.clicks.append((time.monotonic(), point))
-        if event.kind != "move" and (self.busy or self.owner.attachment_id):
+        record_input(self, event)
+        # An agent that is only waiting between turns keeps its grant (Double Escape still stops it).
+        if event.kind != "move" and agent_active(self):
             await self.pause()
 
     @property
@@ -167,9 +166,7 @@ class DriveSession(SessionMeter, RealtimeMixin):
     async def pause(self):
         # A paused HUD is transient. Transfer authority before yielding, keeping
         # the warm frame and human context even after the next directive finishes.
-        if self.owner.attachment_id:
-            self.owner = Owner(owner_label="Human", user_id=self.owner.user_id,
-                               device_id=self.owner.device_id, conv_id=self.owner.conv_id)
+        hand_to_human(self)
         self.queued = None
         self.interrupt("paused", "Paused by user")
         # The same socket reader must remain free for release ACKs and Escape.

@@ -154,8 +154,37 @@ class DesktopDriveHub:
             if (principal.attachment_id and principal.attachment_id == owner.attachment_id
                     and principal.conv_id == owner.conv_id and owner.valid(self.runtime.db)):
                 return active
+            previous = active.previous_owner
+            if (principal.attachment_id and owner.attachment_id is None and previous is not None
+                    and principal.attachment_id == previous.attachment_id):
+                raise HTTPException(409, f"Desktop taken over by {owner.owner_label}. Ask them to click "
+                                         f"'Hand back to {principal.name}' in the desktop bar, or "
+                                         "Disconnect to re-approve.")
             self.available()
         raise HTTPException(403 if principal.kind == "machine" else 409, "No approved desktop session")
+
+    async def resume(self, user_id):
+        """Hand the desktop back to the agent a person took it from."""
+        async with self.lock:
+            session = self.active
+            if session is None or session.owner.user_id != user_id:
+                raise HTTPException(409, "No approved desktop session")
+            previous = session.previous_owner
+            if session.owner.attachment_id is not None or previous is None:
+                raise HTTPException(409, "No paused agent to hand control back to")
+            if not previous.valid(self.runtime.db):
+                session.previous_owner = None
+                self.changed(user_id)
+                raise HTTPException(409, "Previous agent is no longer attached")
+            if session.stopped or session.busy or session.held or session.audio_meta is not None:
+                raise HTTPException(409, "Desktop is currently busy")
+            session.owner, session.previous_owner = previous, None
+            await session.hud("idle", f"Handed back to {previous.owner_label}")
+        if previous.valid(self.runtime.db):
+            await post_private(self.runtime, previous.conv_id, "system", "system",
+                               "Desktop control handed back to you.", audience=previous.attachment_id,
+                               private=True, route_first=True)
+        return session.view()
 
     async def stop(self, session, reason, online=True):
         async with self.lock:
@@ -186,6 +215,11 @@ class DesktopDriveHub:
                 self.pending.pop(req.req_id, None)
                 self.changed(req.user_id, True)
                 await self.notify(req, "cancelled")
+        paused = self.active.previous_owner if self.active else None
+        if attachment is not None and paused and paused.attachment_id == attachment \
+                and not paused.valid(self.runtime.db):
+            self.active.previous_owner = None
+            self.changed(self.active.owner.user_id)
         if device and capable(device):
             self.changed(device["owner_id"])
 
