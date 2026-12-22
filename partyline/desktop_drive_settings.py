@@ -236,8 +236,10 @@ class DriveSettings(BaseModel):
             if isinstance(data.get(url_key), str) and _bad_port(urlsplit(data[url_key])):
                 data[url_key] = None
                 model = str(data.get(model_key, ""))
-                if model.startswith("openai-compatible:") and model not in LOCAL_REALTIME_DEFAULTS:
-                    data.pop(model_key, None)  # A custom endpoint without a URL falls back to its default.
+                autofills = model_key in ("realtime_stt_model", "motor_model")
+                autofills = autofills and model in LOCAL_REALTIME_DEFAULTS
+                if model.startswith("openai-compatible:") and not autofills:
+                    data.pop(model_key, None)  # Without a URL (or default to fill) the field default applies.
         try:
             return cls.model_validate(data)
         except ValueError:

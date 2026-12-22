@@ -642,6 +642,17 @@ class SpeechModeRouteTests(DesktopFixture):
             (saved["decision_model"], saved["realtime_stt_model"]), ("local", LOCAL_NEMOTRON_MODEL))
         self.assertFalse(saved["realtime_stt_streaming"])
 
+    def test_preset_named_planner_and_decision_models_recover_without_resetting_speech(self):
+        for key in ("planner", "decision"):
+            self.db.set_setting("desktop_drive:1", json.dumps({
+                "planner_model": "openai:gpt-6-luna", "decision_model": "local",
+                f"{key}_model": LOCAL_MOTOR_VLM_MODEL, f"{key}_base_url": "http://127.0.0.1:0",
+                "realtime_stt_model": LOCAL_NEMOTRON_MODEL, "realtime_stt_streaming": False}))
+            loaded = DriveSettings.load(self.db, 1)
+            self.assertEqual((loaded.realtime_stt_model, loaded.realtime_stt_streaming),
+                            (LOCAL_NEMOTRON_MODEL, False))
+            self.assertNotEqual(getattr(loaded, f"{key}_model"), LOCAL_MOTOR_VLM_MODEL)
+
     def test_out_of_range_motor_port_is_a_422_and_never_persisted(self):
         bad = {"motor_model": LOCAL_MOTOR_VLM_MODEL, "motor_base_url": "http://127.0.0.1:99999"}
         self.assertEqual(self.client.put(PATH, json=bad).status_code, 422)
