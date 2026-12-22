@@ -18,7 +18,6 @@ from .media_formats import MediaError
 from .screen_frame_store import store_frame
 
 SESSION_MEDIA_BYTES = 128 * 1024 * 1024  # frames one grant may store; a loop of looks cannot fill the disk
-MAX_INLINE_BYTES = 1_300_000  # larger JPEGs stay behind `file`: MCP replies are bounded to 2 MiB
 # Direct verbs only: planner meta tools (done, ask, zoom, note, realtime_mode...) are refused.
 ALLOWED = frozenset({
     "click", "double_click", "move", "drag", "scroll", "type_text", "press_key", "hold_key",
@@ -38,6 +37,7 @@ class CropBox(BaseModel):
 class LookIn(BaseModel):
     crop: CropBox | None = None
     include_image: bool = True
+    max_image_bytes: int | None = Field(default=None, gt=0)  # a caller with a small reply budget (MCP)
 
 
 class ActionStep(BaseModel):
@@ -49,6 +49,7 @@ class ActIn(BaseModel):
     actions: list[ActionStep] = Field(min_length=1, max_length=12)
     look_after: bool = True
     include_image: bool = True
+    max_image_bytes: int | None = Field(default=None, gt=0)
     timeout_s: float = Field(default=60, gt=0, le=300)
 
 
@@ -58,6 +59,8 @@ async def current_frame(session, turn=0):
         frame = await session.frame_for_turn(turn)
     except TimeoutError as exc:
         raise HTTPException(504, "The helper has not sent a screen frame yet; try again shortly") from exc
+    if session.stopped:
+        raise HTTPException(409, "Desktop session ended")
     if session.owner is not owner:  # a person took over while we waited
         raise HTTPException(409, f"Desktop taken over by {session.owner.owner_label}")
     return frame
@@ -83,7 +86,8 @@ async def _persist(session, store, jpeg):
     return ref.model_dump(mode="json")
 
 
-async def snapshot(session, store, frame, jpeg, *, crop=None, include_image=True, screen_changed=None):
+async def snapshot(session, store, frame, jpeg, *, crop=None, include_image=True, max_image=None,
+                   screen_changed=None):
     """What the agent sees: state, an optional crop, a stored `file` reference and the inline JPEG."""
     meta, region = frame, None
     if crop is not None:
@@ -103,16 +107,17 @@ async def snapshot(session, store, frame, jpeg, *, crop=None, include_image=True
     if (file := await _persist(session, store, jpeg)) is not None:
         out["file"] = file
     if include_image:
-        if len(jpeg) <= MAX_INLINE_BYTES:
+        if max_image is None or len(jpeg) <= max_image:
             out["image_b64"] = base64.b64encode(jpeg).decode("ascii")
         else:
-            out["image_omitted"] = "frame too large to inline; use crop or fetch `file`"
+            out["image_omitted"] = "frame too large to inline; crop or fetch `file`"
     return out
 
 
 async def look(session, store, body):
     frame, jpeg = await current_frame(session)
-    return await snapshot(session, store, frame, jpeg, crop=body.crop, include_image=body.include_image)
+    return await snapshot(session, store, frame, jpeg, crop=body.crop, include_image=body.include_image,
+                          max_image=body.max_image_bytes)
 
 
 def validate_batch(session, frame, steps):
@@ -125,12 +130,15 @@ def validate_batch(session, frame, steps):
         try:
             verb, args = validate_tool_call(name, step.args, frame.width, frame.height,
                                             active_overlay=overlay)
-        except (ValueError, TypeError, KeyError) as exc:
+        except (ValueError, TypeError, KeyError, OverflowError) as exc:
             raise HTTPException(422, f"actions[{index}] {step.name}: {exc}") from exc
         if verb == "overlay":
             overlay = args
         elif verb == "clear":
             overlay = None
+        elif verb == "say":  # _step shows it as a default-styled overlay
+            overlay = {"text": clip_overlay(args["text"]), "x": None, "y": None,
+                       "color": "white", "size": "md", "theme": "dark"}
         checked.append((verb, args))
     return checked
 
@@ -212,7 +220,7 @@ async def act(session, store, body, receive=None):
         try:
             after, jpeg = await current_frame(session, 1)
             seen = await snapshot(session, store, after, jpeg, include_image=body.include_image,
-                                  screen_changed=after.seq > before)
+                                  max_image=body.max_image_bytes, screen_changed=after.seq > before)
             out = {**seen, **out}  # the batch outcome wins over the session's own status
         except HTTPException as exc:  # the actions already ran: report them, not a bare error
             out["look_error"] = exc.detail

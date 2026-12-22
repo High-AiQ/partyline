@@ -121,10 +121,12 @@ class LookTests(AgentOpsCase):
         self.assertEqual(self.session.__dict__["agent_media_bytes"], 0)  # a rejected frame is not counted
 
     async def test_oversized_jpeg_is_not_inlined(self):
-        with patch.object(ops, "MAX_INLINE_BYTES", 10):
-            out = await ops.look(self.session, None, ops.LookIn())
+        out = await ops.look(self.session, None, ops.LookIn(max_image_bytes=10))
         self.assertNotIn("image_b64", out)
         self.assertIn("image_omitted", out)
+        # Without a caller budget (REST) the image is always inlined.
+        self.session.latest = self.session.latest[0], jpeg(size=(1600, 900)) + b"\0" * 2_000_000
+        self.assertIn("image_b64", await ops.look(self.session, None, ops.LookIn()))
 
 
 class ActTests(AgentOpsCase):
@@ -297,6 +299,35 @@ class ActTests(AgentOpsCase):
         self.assertEqual((out["ok"], out["status"]), (False, "timeout"))
         self.assertFalse(self.session.busy)
         self.assertEqual(self.session.status, "idle")
+
+    async def test_grant_ending_during_the_follow_up_frame_keeps_the_result(self):
+        self.session.owner = self.session.owner.model_copy(update={"conv_id": "line"})
+
+        async def ending(turn):
+            self.session.stopped = bool(turn)
+            return self.session.latest
+        self.session.frame_for_turn = ending
+        with patch.object(ops, "store_frame", AsyncMock()) as store:
+            out = await ops.act(self.session, "store", act_body(("wait", {"ms": 1})))
+        store.assert_not_awaited()
+        self.assertEqual(len(out["executed"]), 1)
+        self.assertIn("look_error", out)
+        self.assertNotIn("image_b64", out)
+        self.assertNotIn("file", out)
+
+    async def test_unconvertible_numbers_and_say_overlays_prevalidate(self):
+        with self.assertRaises(HTTPException) as caught:
+            await ops.act(self.session, None, act_body(
+                ("click", {"x": 1, "y": 1}), ("wait", {"ms": 10 ** 400})))
+        self.assertEqual(caught.exception.status_code, 422)
+        self.assertIn("actions[1]", caught.exception.detail)
+        self.assertEqual(self.sent, [])
+        # say shows an overlay, which a following colour-only overlay then updates.
+        out = await ops.act(self.session, None, act_body(
+            ("say", {"text": "Hi"}), ("overlay", {"color": "red"}), look_after=False))
+        self.assertTrue(out["ok"])
+        self.assertEqual(self.session.active_overlay["text"], "Hi")
+        self.assertEqual(self.session.active_overlay["color"], "red")
 
     async def test_look_failure_after_actions_is_reported_not_raised(self):
         self.session.owner = self.session.owner.model_copy(update={"conv_id": "line"})

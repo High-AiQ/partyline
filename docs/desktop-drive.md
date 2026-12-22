@@ -48,8 +48,9 @@ changes who owns it. It waits for the latest helper frame (HTTP 504 if none has 
 * `file`, a private line-scoped media reference to the JPEG (full or cropped), when the server has a
   media store and the grant belongs to a line. A grant stores at most 128 MiB of frames; past that the
   call is HTTP 409 and a fresh grant is needed.
-* `image_b64`, the JPEG, unless `include_image` is false. A JPEG too large to inline is replaced by
-  `image_omitted`; use `crop` or fetch `file`.
+* `image_b64`, the JPEG, unless `include_image` is false. REST always inlines it. A caller with a small
+  reply budget may send `max_image_bytes`; MCP sends 1.3 MB because its client caps a response at 2 MiB, and a larger
+  JPEG is replaced by `image_omitted` (use `crop` or fetch `file`).
 
 **`desktop_act(actions, look_after?, include_image?, timeout_s?)`** runs 1 to 12 steps
 (`{name, args}`; `timeout_s` above 0 up to 300, default 60). Names are the planner's tool names (`double`, `type`,

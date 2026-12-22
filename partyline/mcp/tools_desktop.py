@@ -38,14 +38,18 @@ def tool_list():
     ]
 
 
+MAX_IMAGE_BYTES = 1_300_000  # the MCP client caps a response at 2 MiB, base64 included
+
+
 def call(client, name, args):
     path = f"/api/conversations/{quote(client.home, safe='')}/desktop/{OPERATIONS[name]}"
     if name == "desktop_drive":
         return client.request("POST", path, args, timeout=args.get("timeout_s", 240) + 10)
-    if name == "desktop_act":
-        return with_image(client.request("POST", path, args, timeout=args.get("timeout_s", 60) + 15))
-    return with_image(client.request("POST", path, args)) if name == "desktop_look" else (
-        client.request("POST", path, args))
+    if name in ("desktop_look", "desktop_act"):
+        args = {**args, "max_image_bytes": MAX_IMAGE_BYTES}
+        timeout = args.get("timeout_s", 60) + 15 if name == "desktop_act" else 30
+        return with_image(client.request("POST", path, args, timeout=timeout))
+    return client.request("POST", path, args)
 
 
 def with_image(value):
