@@ -62,6 +62,7 @@ describe("desktop-drive contracts", () => {
         decision_base_url: null,
       },
     });
+    expect(status.active?.paused_owner_label).toBeNull();
     expect(status.active?.status).toBe("driving");
     expect(status.active?.messages).toEqual([]);
     expect(status.settings.decision_model).toBe("openai:gpt-6-luna");
@@ -72,6 +73,7 @@ describe("desktop-drive contracts", () => {
       devices: status.devices,
       active: {
         owner_label: "Human",
+        paused_owner_label: "worker",
         device_id: "dev-1",
         conv_id: "conv-1",
         attachment_id: null,
@@ -86,6 +88,7 @@ describe("desktop-drive contracts", () => {
       },
       pending: [],
     });
+    expect(needsInputEvent.active?.paused_owner_label).toBe("worker");
     expect(needsInputEvent.active?.status).toBe("needs_input");
     expect(needsInputEvent.active?.messages).toHaveLength(2);
 
@@ -228,6 +231,23 @@ describe("desktopDriveApi serialization", () => {
     expect(declined.status).toBe("declined");
     expect(fetchMock.mock.calls[4]?.[0]).toBe("/api/desktop/requests/req-2");
     expect(fetchMock.mock.calls[4]?.[1]?.method).toBe("DELETE");
+  });
+
+  it("posts resume without a body", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      jsonResponse({
+        owner_label: "agent",
+        device_id: "d1",
+        session_id: "s1",
+        status: "idle",
+        text: "Ready",
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    expect((await desktopDriveApi.resume()).paused_owner_label).toBeNull();
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/desktop/resume");
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("POST");
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
   });
 
   it("posts JSON text or raw audio to /api/desktop/utterance", async () => {

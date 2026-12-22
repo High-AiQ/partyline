@@ -1,4 +1,3 @@
-/** Account-scoped live desktop drive state, synced via REST bootstrap and WebSocket events. */
 import { desktopDriveApi, type UtteranceOptions } from "../lib/desktop-drive-api";
 import type {
   DesktopActiveSession,
@@ -9,12 +8,8 @@ import type {
   DesktopUtteranceResult,
   DesktopWireEvent,
 } from "../lib/desktop-drive-contracts";
+import { errorMessage, filterApprovalErrors } from "../lib/desktop-drive-state-helpers";
 import { session } from "./session.svelte.js";
-
-function errorMessage(failure: unknown, fallback: string): string {
-  return failure instanceof Error && failure.message ? failure.message : fallback;
-}
-
 export class DesktopDriveState {
   devices = $state<DesktopDevice[]>([]);
   active = $state<DesktopActiveSession | null>(null);
@@ -25,6 +20,7 @@ export class DesktopDriveState {
   barOpen = $state(true);
   connecting = $state(false);
   disconnecting = $state(false);
+  resuming = $state(false);
   sendingUtterance = $state(false);
   decidingReqId = $state<string | null>(null);
   error = $state<string | null>(null);
@@ -34,7 +30,6 @@ export class DesktopDriveState {
   #mutationGeneration = 0;
   #loadGeneration = 0;
   #stateLogin: string | null = null;
-
   #sameLogin(accountEpoch: number, startedLogin: string): boolean {
     return accountEpoch === this.#accountEpoch && session.loginIdentity() === startedLogin;
   }
@@ -56,10 +51,11 @@ export class DesktopDriveState {
     this.loaded = true;
     if (!wasActive && snapshot.active) this.barOpen = true;
     if (!snapshot.active) this.lastResult = null;
-    if (snapshot.active && ["thinking", "driving", "needs_input"].includes(snapshot.active.status)) {
+    if (snapshot.active && ["thinking", "driving", "needs_input"].includes(snapshot.active.status))
       this.error = null;
-    }
-    this.#pruneApprovalErrors();
+    this.approvalErrors = filterApprovalErrors(this.approvalErrors, (key) =>
+      this.pending.some((item) => item.req_id === key),
+    );
   }
   async load(): Promise<void> {
     const accountEpoch = this.#accountEpoch;
@@ -79,7 +75,6 @@ export class DesktopDriveState {
     this.#loadGeneration++;
     this.#applySnapshot(event, expectedLogin ?? currentLogin);
   }
-
   async connect(deviceId?: string | null, convId?: string | null): Promise<DesktopActiveSession | null> {
     if (this.connecting) return null;
     const accountEpoch = this.#accountEpoch;
@@ -115,7 +110,6 @@ export class DesktopDriveState {
       if (accountEpoch === this.#accountEpoch) this.connecting = false;
     }
   }
-
   async disconnect(): Promise<boolean> {
     if (this.disconnecting) return false;
     const accountEpoch = this.#accountEpoch;
@@ -146,7 +140,29 @@ export class DesktopDriveState {
       if (accountEpoch === this.#accountEpoch) this.disconnecting = false;
     }
   }
-
+  async resume(): Promise<DesktopActiveSession | null> {
+    if (this.resuming || this.disconnecting) return null;
+    const accountEpoch = this.#accountEpoch;
+    const startedLogin = session.loginIdentity();
+    const targetSessionId = this.active?.session_id;
+    if (!targetSessionId || !this.#stateMatchesLogin(startedLogin)) return null;
+    const stillTarget = (): boolean =>
+      this.#sameLogin(accountEpoch, startedLogin) && this.active?.session_id === targetSessionId;
+    this.resuming = true;
+    try {
+      const resumed = await desktopDriveApi.resume({ canRetry: stillTarget });
+      if (!stillTarget()) return null;
+      this.#loadGeneration++;
+      this.active = resumed;
+      this.error = null;
+      return resumed;
+    } catch (failure: unknown) {
+      if (stillTarget()) this.error = errorMessage(failure, "Could not hand desktop control back");
+      return null;
+    } finally {
+      if (accountEpoch === this.#accountEpoch) this.resuming = false;
+    }
+  }
   sendText(
     text: string,
     expectedSessionId?: string,
@@ -161,7 +177,6 @@ export class DesktopDriveState {
       expectedLogin,
     );
   }
-
   sendAudio(
     audio: Blob,
     expectedSessionId?: string,
@@ -177,7 +192,6 @@ export class DesktopDriveState {
       signal,
     );
   }
-
   async #runUtterance(
     call: (options: UtteranceOptions) => Promise<DesktopUtteranceResult>,
     fallback: string,
@@ -234,7 +248,7 @@ export class DesktopDriveState {
       return ok;
     };
     this.decidingReqId = reqId;
-    this.#clearApprovalError(reqId);
+    this.approvalErrors = filterApprovalErrors(this.approvalErrors, (key) => key !== reqId);
     try {
       let approved: DesktopActiveSession | null = null;
       if (approve) approved = await desktopDriveApi.approve(reqId, { canRetry: stillPending });
@@ -278,22 +292,9 @@ export class DesktopDriveState {
     this.realtimeSttStates = {};
     this.loaded = false;
     this.barOpen = true;
-    this.connecting = this.disconnecting = this.sendingUtterance = false;
+    this.connecting = this.disconnecting = this.resuming = this.sendingUtterance = false;
     this.decidingReqId = this.error = this.lastResult = null;
     this.approvalErrors = {};
   }
-  #clearApprovalError(reqId: string): void {
-    if (reqId in this.approvalErrors) this.#filterApprovalErrors((key) => key !== reqId);
-  }
-  #pruneApprovalErrors(): void {
-    this.#filterApprovalErrors((key) => this.pending.some((item) => item.req_id === key));
-  }
-  #filterApprovalErrors(keep: (reqId: string) => boolean): void {
-    const entries = Object.entries(this.approvalErrors).filter(([key]) => keep(key));
-    if (entries.length !== Object.keys(this.approvalErrors).length) {
-      this.approvalErrors = Object.fromEntries(entries);
-    }
-  }
 }
-
 export const desktopDrive = new DesktopDriveState();

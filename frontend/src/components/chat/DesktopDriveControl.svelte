@@ -66,6 +66,24 @@
         </span>
       </button>
 
+      {#if active.paused_owner_label}
+        <button
+          type="button"
+          data-desktop-resume
+          class="topbar-action border-copper/60 bg-copper/15 text-cream min-h-[34px] max-w-[200px] truncate px-2 text-[11px] max-[899px]:min-h-[44px]"
+          disabled={desktopDrive.resuming || desktopDrive.disconnecting}
+          use:tooltip={{
+            label: `Hand desktop control back to ${active.paused_owner_label}`,
+            placement: "below",
+          }}
+          onclick={() => {
+            void desktopDrive.resume();
+          }}
+        >
+          {desktopDrive.resuming ? "Handing back…" : `Hand back to ${active.paused_owner_label}`}
+        </button>
+      {/if}
+
       <button
         type="button"
         data-desktop-disconnect
