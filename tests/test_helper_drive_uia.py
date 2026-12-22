@@ -311,7 +311,7 @@ class PriorityTests(unittest.TestCase):
         self.assertEqual([i["name"] for i in items], ["https://example.test/", "tab"])
         self.assertTrue(truncated)
         roomy, _ = tree(bar, page, max_elements=3)
-        self.assertEqual([i["name"] for i in roomy], ["https://example.test/", "Address", "tab"])
+        self.assertEqual([i["name"] for i in roomy], ["https://example.test/", "tab", "Address"])
 
     def test_native_app_without_a_document_keeps_plain_breadth_first_order(self):
         buttons = [node(name=f"b{n}", rect=(10, 10 + n * 8, 50, 14 + n * 8)) for n in range(40)]

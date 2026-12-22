@@ -179,7 +179,7 @@ def prioritise(found, limit):
         if len(keep) >= allowed:
             break
         keep.add(n)
-    front = sorted(must | soft)  # the address bar only takes space left after page content and focus
+    front = sorted(must) + sorted(soft)  # focus first; the bar only takes space left after both
     ordered = [chrome[n] for n in front] + [c for n, c in enumerate(chrome) if n in keep - set(front)]
     protected = {id(i) for i in dialog + page + ordered if i["focused"]}
     return dialog + page + ordered, protected, {id(chrome[n]) for n in soft}, len(keep) < len(chrome)
