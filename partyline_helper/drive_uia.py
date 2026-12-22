@@ -158,14 +158,13 @@ def address_bar(chrome, page):
     edits = [n for n, i in enumerate(chrome) if i["role"] == "Edit"]
     urls = {bare(i.get(k)) for i in page if i["role"] == "Document" for k in ("value", "name")} - {""}
     shown = [n for n in edits if bare(chrome[n].get("value")) in urls]
-    if shown or not edits:
-        return shown[0] if shown else None
-    return max(edits, key=lambda n: chrome[n]["w"])
+    return shown[0] if shown else max(edits, key=lambda n: chrome[n]["w"], default=None)
 
 
 def prioritise(found, limit):
     """For a browser (a Document exists): dialogs, then page content, then the focused control and the
-    address bar, then a capped slice of the rest of the chrome. Returns (items, protected, dropped_by_cap)."""
+    address bar, then a capped slice of the rest of the chrome.
+    Returns (items, protected, soft, dropped_by_cap)."""
     dialog = [i for i, d, _ in found if d]
     page = [i for i, d, p in found if p and not d]
     chrome = [i for i, d, p in found if not (d or p)]
@@ -174,20 +173,21 @@ def prioritise(found, limit):
     allowed = room if controls < MIN_PAGE else min(room, MAX_CHROME, max(MIN_CHROME, limit // 4))
     must = {n for n, i in enumerate(chrome) if i["focused"]}
     bar = address_bar(chrome, page)
-    if bar is not None and allowed > 0:
-        must.add(bar)
-    keep = set(must)
+    soft = {bar} if bar is not None and bar not in must and allowed > len(must) else set()
+    keep = must | soft
     for n in range(len(chrome)):
         if len(keep) >= allowed:
             break
         keep.add(n)
-    ordered = [chrome[n] for n in sorted(must)] + [c for n, c in enumerate(chrome) if n in keep - must]
-    kept = {id(i) for i in dialog + page + ordered if i["focused"]} | {id(chrome[n]) for n in must}
-    return dialog + page + ordered, kept, len(keep) < len(chrome)
+    front = sorted(must | soft)  # the address bar only takes space left after page content and focus
+    ordered = [chrome[n] for n in front] + [c for n, c in enumerate(chrome) if n in keep - set(front)]
+    protected = {id(i) for i in dialog + page + ordered if i["focused"]}
+    return dialog + page + ordered, protected, {id(chrome[n]) for n in soft}, len(keep) < len(chrome)
 
 
-def budget(items, limit, protected=frozenset()):
-    """Keep items in order under the element and byte caps; protected items are never displaced."""
+def budget(items, limit, protected=frozenset(), soft=frozenset()):
+    """Keep items in order under the element and byte caps. Protected (focused) items are never
+    displaced; a soft item is placed ahead of ordinary chrome and is not stopped by an earlier overflow."""
     cost = [len(json.dumps(dict(i, id=999))) + 2 for i in items]
     left_n = sum(1 for i in items if id(i) in protected)
     left_b = sum(c for c, i in zip(cost, items, strict=True) if id(i) in protected)
@@ -197,8 +197,9 @@ def budget(items, limit, protected=frozenset()):
             left_n, left_b = left_n - 1, left_b - c
             ok = len(kept) < limit and size + c <= cap
         else:
-            ok = not full and len(kept) + 1 + left_n <= limit and size + c + left_b <= cap
-            full = full or not ok
+            ok = len(kept) + 1 + left_n <= limit and size + c + left_b <= cap
+            if id(item) not in soft:
+                ok, full = ok and not full, full or not ok
         if ok:
             kept.append(item)
             size += c
@@ -212,10 +213,10 @@ def snapshot(root, geometry, *, max_elements=120, crop=None, deadline=None):
     limit = max(1, min(250, max_elements)) if type(max_elements) is int else 120
     found, document, truncated = collect(root, geometry, crop_rect(crop, geometry), deadline)
     if document:
-        items, protected, capped = prioritise(found, limit)
+        items, protected, soft, capped = prioritise(found, limit)
     else:  # native apps: plain breadth-first prefix
-        items, protected, capped = [i for i, _, _ in found], frozenset(), False
-    elements, dropped = budget(items, limit, protected)
+        items, protected, soft, capped = [i for i, _, _ in found], frozenset(), frozenset(), False
+    elements, dropped = budget(items, limit, protected, soft)
     return elements, truncated or capped or dropped
 
 

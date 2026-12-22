@@ -302,6 +302,17 @@ class PriorityTests(unittest.TestCase):
         self.assertEqual(items[-1]["name"], "Address")
         self.assertLess(sum(1 for i in items if i["name"] == "x" * 200), 108)
 
+    def test_address_bar_never_displaces_the_page_or_focus_when_one_slot_remains(self):
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            node(EDIT, name="Address", rect=(300, 5, 700, 25)),
+            node(name="tab", rect=(5, 30, 15, 50), focused=True)))
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500))
+        items, truncated = tree(bar, page, max_elements=2)
+        self.assertEqual([i["name"] for i in items], ["https://example.test/", "tab"])
+        self.assertTrue(truncated)
+        roomy, _ = tree(bar, page, max_elements=3)
+        self.assertEqual([i["name"] for i in roomy], ["https://example.test/", "Address", "tab"])
+
     def test_native_app_without_a_document_keeps_plain_breadth_first_order(self):
         buttons = [node(name=f"b{n}", rect=(10, 10 + n * 8, 50, 14 + n * 8)) for n in range(40)]
         inside = node(CHECK, name="in", rect=(10, 10, 40, 30))
