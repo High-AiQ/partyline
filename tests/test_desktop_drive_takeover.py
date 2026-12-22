@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from fastapi import HTTPException
 from partyline import desktop_drive_agent_ops as ops
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_protocol import UserInput, decode_binary
+from partyline.desktop_drive_session import DriveSession
 from partyline.desktop_drive_takeover import in_flight
 from tests.test_desktop_drive_agent_ops import act_body, jpeg
 from tests.test_desktop_drive_engine import EngineTestCase, frame, packet
@@ -274,6 +276,38 @@ class TakeoverRoutes(DesktopFixture):
                               "ok": True})
                 self.assertTrue(future.result(timeout=5).json()["ok"])
             self.assertEqual(self.client.post(BASE + "/resume").status_code, 409)  # nothing left to return
+
+    def test_work_interrupted_before_a_hand_back_never_runs_afterwards(self):
+        entered, gate = threading.Event(), asyncio.Event()
+
+        async def slow_frame(session, turn):
+            entered.set()
+            await gate.wait()
+            return session.latest
+
+        with self.helper() as (ws, _), patch.object(DriveSession, "frame_for_turn", slow_frame):
+            sid = self.grant(ws)
+            with ThreadPoolExecutor(1) as pool:
+                future = pool.submit(self.client.post, LINE + "/act", headers=self.agent, json={
+                    "actions": [{"name": "click", "args": {"x": 4, "y": 4}}], "look_after": False})
+                self.assertTrue(entered.wait(5))
+                ws.send_json({"type": "drive_user_input", "session_id": sid, "kind": "key"})
+                self.assertEqual(ws.receive_json()["status"], "paused")
+                self.assertEqual(self.client.post(BASE + "/resume").status_code, 200)
+                self.assertEqual(ws.receive_json()["text"], "Handed back to worker")
+                self.client.portal.call(gate.set)
+                stale = future.result(timeout=5)
+            self.assertEqual(stale.status_code, 409)
+            self.sync(ws)  # pong comes first: the stale batch sent the helper nothing
+            self.assertEqual(self.active()["owner_label"], "worker")
+            with ThreadPoolExecutor(1) as pool:
+                future = pool.submit(self.client.post, LINE + "/act", headers=self.agent, json={
+                    "actions": [{"name": "click", "args": {"x": 4, "y": 4}}], "look_after": False})
+                while (message := ws.receive_json())["type"] != "drive_cmd":
+                    pass
+                ws.send_json({"type": "drive_cmd_ack", "session_id": sid, "cmd_id": message["cmd_id"],
+                              "ok": True})
+                self.assertTrue(future.result(timeout=5).json()["ok"])
 
     def test_resume_rejects_people_who_do_not_own_the_session_and_machines(self):
         with self.helper() as (ws, _):

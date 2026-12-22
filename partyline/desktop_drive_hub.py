@@ -178,7 +178,9 @@ class DesktopDriveHub:
                 raise HTTPException(409, "Previous agent is no longer attached")
             if session.stopped or session.busy or session.held or session.audio_meta is not None:
                 raise HTTPException(409, "Desktop is currently busy")
-            session.owner, session.previous_owner = previous, None
+            # A copy, not the object the agent saw before the takeover, so work that was
+            # interrupted by the person stays invalidated (it compares owners by identity).
+            session.owner, session.previous_owner = previous.model_copy(), None
             await session.hud("idle", f"Handed back to {previous.owner_label}")
         if previous.valid(self.runtime.db):
             await post_private(self.runtime, previous.conv_id, "system", "system",
