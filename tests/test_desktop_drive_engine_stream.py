@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 import httpx
 
-from partyline.desktop_drive_commands import MAX_TURNS
+from partyline.desktop_drive_commands import MAX_TURNS, STAGNANT_NUDGE
+from partyline.desktop_drive_loop import _STAGNANT_ASK
 from partyline.desktop_drive_protocol import Ack, decode_binary
 from tests.test_desktop_drive_engine import EngineTestCase, frame
 
@@ -183,12 +184,34 @@ class EngineStreamTests(EngineTestCase):
         self.assertIs(prompts[2]["screen_changed"], True)
 
     async def test_stagnant_repeat_circuit_breaker_and_changing_frames_allowed(self):
-        # 1. Same action repeated 3 consecutive turns with unchanged frame.seq stops cleanly via ask.
-        plan_calls = 0
+        # 1a. First stagnant trip sends STAGNANT_NUDGE once and lets the planner recover with done(...).
+        nudge_prompts = []
 
-        async def repeat_ctrl_t(*args):
-            nonlocal plan_calls
-            plan_calls += 1
+        async def recover_after_nudge(_client, _settings, prompt, _jpeg):
+            payload = json.loads(prompt)
+            nudge_prompts.append(payload)
+            if payload.get("continuation_nudge") == STAGNANT_NUDGE:
+                yield 'done "Summarized from notes"\n'
+            else:
+                yield 'note "section"\nscroll 50 25 0 -10\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", recover_after_nudge), \
+                patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
+            recovered = await self.session.run(text="read the article")
+        self.assertTrue(recovered.ok)
+        self.assertEqual(recovered.status, "done")
+        self.assertFalse(recovered.needs_input)
+        self.assertEqual(recovered.summary, "Summarized from notes")
+        self.assertEqual(len(nudge_prompts), 4)
+        self.assertNotIn("continuation_nudge", nudge_prompts[2])
+        self.assertEqual(nudge_prompts[3]["continuation_nudge"], STAGNANT_NUDGE)
+        self.assertEqual(nudge_prompts[3]["notes"], ["section", "section", "section"])
+
+        # 1b. Ignoring STAGNANT_NUDGE and repeating again still pauses cleanly via _STAGNANT_ASK.
+        repeat_prompts = []
+
+        async def repeat_ctrl_t(_client, _settings, prompt, _jpeg):
+            repeat_prompts.append(json.loads(prompt))
             yield "press ctrl+t\n"
 
         with patch("partyline.desktop_drive_loop.stream_plan", repeat_ctrl_t), \
@@ -198,8 +221,12 @@ class EngineStreamTests(EngineTestCase):
         self.assertEqual(res.status, "needs_input")
         self.assertTrue(res.needs_input)
         self.assertTrue(self.session.awaiting_input)
-        self.assertEqual(plan_calls, 3)
-        self.assertEqual(len(res.actions), 3)
+        self.assertEqual(res.summary, _STAGNANT_ASK)
+        self.assertEqual(len(repeat_prompts), 6)
+        self.assertEqual(len(res.actions), 6)
+        self.assertEqual(repeat_prompts[3].get("continuation_nudge"), STAGNANT_NUDGE)
+        self.assertNotIn("continuation_nudge", repeat_prompts[4])
+        self.assertNotIn("continuation_nudge", repeat_prompts[5])
         self.assertEqual(self.session.active_overlay["text"], res.summary)
         overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
         self.assertEqual(overlays[-1]["text"], res.summary)
@@ -322,11 +349,11 @@ class EngineStreamTests(EngineTestCase):
         self.assertEqual(wait_timeouts, [0.3, 0.3, 0.3])
 
     async def test_near_identical_pointer_repeat_trips_after_five_turns_even_with_changing_frames(self):
-        turns = 0
+        prompts = []
 
-        async def hover_jitter(*args):
-            nonlocal turns
-            turns += 1
+        async def hover_jitter(_client, _settings, prompt, _jpeg):
+            prompts.append(json.loads(prompt))
+            turns = len(prompts)
             yield f"click {40 + turns} {20 + turns % 3}\n"
             self.session.frame(decode_binary(frame(self.session.id, 1 + turns))[0], b"hover")
 
@@ -336,8 +363,10 @@ class EngineStreamTests(EngineTestCase):
         with patch("partyline.desktop_drive_loop.stream_plan", hover_jitter), \
                 patch.object(self.session, "frame_for_turn", latest):
             res = await self.session.run(text="click the button")
-        self.assertEqual((res.status, res.needs_input, turns), ("needs_input", True, 5))
-        self.assertEqual(len(res.actions), 5)
+        self.assertEqual((res.status, res.needs_input, len(prompts)), ("needs_input", True, 10))
+        self.assertEqual(res.summary, _STAGNANT_ASK)
+        self.assertEqual(prompts[5].get("continuation_nudge"), STAGNANT_NUDGE)
+        self.assertEqual(len(res.actions), 10)
 
         # Pointer actions further apart than 24px, or a different button, never count as repeats.
         turns = 0

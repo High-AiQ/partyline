@@ -8,7 +8,8 @@ import httpx
 from pydantic import BaseModel, Field
 
 from . import desktop_drive_stt as _stt, desktop_drive_tools as _tools
-from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt
+from .desktop_drive_commands import (
+    CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, STAGNANT_NUDGE, build_turn_prompt)
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (
@@ -51,7 +52,7 @@ async def _idle_said(session, result):
 
 async def _plan(client, session, settings, instruction, result):
     checked_seq, prev_seq, prev_jpeg, notes, pending_zoom = -1, -1, None, [], None
-    idle_turns, say_nudged, wait_frame, nudge = 0, False, False, None
+    idle_turns, say_nudged, stagnant_nudged, wait_frame, nudge = 0, False, False, False, None
     guard, on_usage = RepeatGuard(), _tools.usage_hook(session, settings)
     prev_had_actions, handoff = False, None
     for turn in range(MAX_TURNS):
@@ -173,6 +174,11 @@ async def _plan(client, session, settings, instruction, result):
             if trip is None or (trip == "stagnant"
                                 and (await session.frame_for_turn(turn + 1))[0].seq > frame.seq):
                 idle_turns, say_nudged, wait_frame = 0, False, trip is None
+                continue
+            if not stagnant_nudged and turn + 1 < MAX_TURNS:
+                stagnant_nudged, nudge = True, STAGNANT_NUDGE
+                guard.reset()
+                idle_turns, say_nudged, wait_frame = 0, False, trip != "stagnant"
                 continue
             ask_prompt, overlay_used = _STAGNANT_ASK, False
         if ask_prompt is not None:
