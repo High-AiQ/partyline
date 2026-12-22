@@ -121,7 +121,7 @@ class EngineOverlayPrecedenceTests(EngineTestCase):
         async def endless_move(*args):
             nonlocal step
             step += 1
-            yield f"move {step % 100} 0\n"
+            yield f"move {step % 2 * 90} 0\n"
 
         with patch("partyline.desktop_drive_loop.stream_plan", endless_move), \
                 patch.object(self.session, "frame_for_turn", return_value=self.session.latest):

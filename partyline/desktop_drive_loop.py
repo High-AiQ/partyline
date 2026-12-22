@@ -8,10 +8,12 @@ import httpx
 from pydantic import BaseModel, Field
 
 from . import desktop_drive_stt as _stt, desktop_drive_tools as _tools
-from .desktop_drive_commands import (
-    CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_OVERLAY_TEXT, MAX_TURNS, build_turn_prompt)
+from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
 from .desktop_drive_instant import instant
+from .desktop_drive_motor import (
+    RepeatGuard, SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
+    pause_for_input, run_realtime_motor, same_reply as _same_reply)
 from .desktop_drive_providers import MissingProviderKeyError, stream_plan
 from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import transcribe
@@ -20,35 +22,7 @@ logger = logging.getLogger(__name__)
 _UNPARSED = "Planner reply could not be understood as desktop commands."
 _STEP_LIMIT = "Reached the step limit before finishing — let me know how you want to continue."
 _STAGNANT_ASK = "I tried that action a few times and the screen didn't change — want me to try another way?"
-_GENERIC_DONE = frozenset({"done", "finished", "completed", "ok"})
-_MAX_IDLE_META_TURNS, _MAX_STAGNANT_REPEATS = 3, 3
-
-
-def _clip_overlay(text: str) -> str:
-    s = text.strip()
-    return s if len(s) <= MAX_OVERLAY_TEXT else s[:MAX_OVERLAY_TEXT - 1].rstrip() + "…"
-
-
-def _keep_said(summary: str, last_said: str | None) -> bool:
-    return last_said is not None and (
-        summary.strip().lower() in _GENERIC_DONE or _clip_overlay(summary) == _clip_overlay(last_said))
-
-
-def _same_reply(said: list[str], text: str, nudged: bool) -> bool:
-    return bool(said and (said[-1] == text or (nudged and said[-1].strip() == text.strip())))
-
-
-async def _finish_step(session, summary: str, *, overlay_used=False, last_said=None, record=True):
-    if not overlay_used and not _keep_said(summary, last_said) and (clipped := _clip_overlay(summary)):
-        await session.set_overlay(text=clipped)
-    if record:
-        session.record_chat("assistant", summary, "reply")
-    await session.hud("idle", summary)
-    return summary, False
-
-
-class _SafeFailure(RuntimeError):
-    pass
+_MAX_IDLE_META_TURNS = 3
 
 
 class Result(BaseModel):
@@ -78,7 +52,8 @@ async def _idle_said(session, result):
 async def _plan(client, session, settings, instruction, result):
     checked_seq, prev_seq, prev_jpeg, notes, pending_zoom = -1, -1, None, [], None
     idle_turns, say_nudged, wait_frame, nudge = 0, False, False, None
-    last_turn_actions, stagnant_repeats, on_usage = None, 0, _tools.usage_hook(session, settings)
+    guard, on_usage = RepeatGuard(), _tools.usage_hook(session, settings)
+    prev_had_actions, handoff = False, None
     for turn in range(MAX_TURNS):
         if turn == 0:
             await session.hud("thinking", "Thinking")
@@ -87,7 +62,7 @@ async def _plan(client, session, settings, instruction, result):
         except TimeoutError as exc:
             raise _SafeFailure("No screen frame received from the helper yet.") from exc
         active_zoom, pending_zoom = pending_zoom, None
-        if turn > 0 and active_zoom is None and frame.seq > max(checked_seq, session.ack_seq):
+        if prev_had_actions and active_zoom is None and frame.seq > max(checked_seq, session.ack_seq):
             verdict = await evaluate_step(
                 client, settings, instruction=instruction, actions=result.actions[-12:], remaining=[],
                 jpeg=jpeg, prev_jpeg=prev_jpeg, include_replan=False, on_usage=session.record_usage)
@@ -108,7 +83,7 @@ async def _plan(client, session, settings, instruction, result):
                 zoom_jpeg=active_zoom[0] if active_zoom else None,
                 zoom_region=active_zoom[1] if active_zoom else None)) as stream:
                 async for kind, item in _tools.iter_plan_items(stream):
-                    if done_summary is not None or ask_prompt is not None:
+                    if done_summary is not None or ask_prompt is not None or handoff:
                         continue
                     used_tools = used_tools or kind == "tool"
                     has_out = bool(turn_actions or overlay_used or last_said is not None)
@@ -127,6 +102,9 @@ async def _plan(client, session, settings, instruction, result):
                         done_summary = args["text"]
                     elif verb == "ask":
                         ask_prompt = args["text"]
+                    elif verb == "realtime_mode":
+                        handoff = bool(args.get("enabled"))
+                        meta_steps += 1
                     elif verb == "overlay":
                         overlay_used, overlay_cmd, last_overlay_text = True, True, args["text"]
                         await session.set_overlay(**args)
@@ -177,28 +155,29 @@ async def _plan(client, session, settings, instruction, result):
                         turn_actions.append((verb, args))
         finally:
             logger.info("desktop drive turn=%d tools=%s actions=%d", turn, turn_verbs, len(turn_actions))
+        prev_had_actions = bool(turn_actions)
+        if handoff and done_summary is None and ask_prompt is None:
+            summary, needs_input = await run_realtime_motor(
+                client, session, settings, instruction, result, on_usage=on_usage)
+            if summary or needs_input:
+                return summary, needs_input
+            guard.reset()
+            idle_turns, say_nudged, wait_frame, handoff, prev_had_actions = 0, False, False, None, False
+            continue
         if ask_prompt is None and done_summary is None and turn_actions:
-            same = screen_changed is False and turn_actions == last_turn_actions
-            last_turn_actions, stagnant_repeats = turn_actions, (stagnant_repeats + 1 if same else 1)
-            if stagnant_repeats < _MAX_STAGNANT_REPEATS:
-                idle_turns, say_nudged, wait_frame = 0, False, True
-                continue
-            if (await session.frame_for_turn(turn + 1))[0].seq > frame.seq:
-                idle_turns, say_nudged, wait_frame = 0, False, False
+            trip = guard.update(turn_actions, screen_changed)
+            if trip is None or (trip == "stagnant"
+                                and (await session.frame_for_turn(turn + 1))[0].seq > frame.seq):
+                idle_turns, say_nudged, wait_frame = 0, False, trip is None
                 continue
             ask_prompt, overlay_used = _STAGNANT_ASK, False
         if ask_prompt is not None:
-            clipped = _clip_overlay(ask_prompt)
-            if not (overlay_used and last_overlay_text and _clip_overlay(last_overlay_text) == clipped):
-                await session.set_overlay(text=clipped)
-            session.awaiting_input = True
-            session.record_chat("assistant", ask_prompt, "question")
-            await session.hud("needs_input", ask_prompt)
-            return ask_prompt, True
+            return await pause_for_input(session, ask_prompt, last_overlay_text if overlay_used else None)
         if done_summary is not None:
             return await _finish_step(session, done_summary, overlay_used=overlay_used, last_said=last_said,
                                       record=not _same_reply(result.said, done_summary, say_nudged))
-        last_turn_actions, stagnant_repeats, wait_frame, idle_turns = None, 0, False, idle_turns + 1
+        guard.reset()
+        wait_frame, idle_turns = False, idle_turns + 1
         if not say_nudged and not overlay_cmd and meta_steps:
             if idle_turns < _MAX_IDLE_META_TURNS:
                 continue
@@ -272,7 +251,8 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False)
             else:
                 planner_vendor = settings.planner_model.split(":", 1)[0]
                 failure = "Could not complete the directive. Check the screen and planner settings."
-                async with httpx.AsyncClient(timeout=30) as client:
+                limits = httpx.Limits(max_keepalive_connections=6, max_connections=12)
+                async with httpx.AsyncClient(timeout=30, limits=limits) as client:
                     summary, needs_input = await _plan(client, session, settings, text, result)
             session.awaiting_input = result.needs_input = needs_input
             result.ok, result.summary = True, summary

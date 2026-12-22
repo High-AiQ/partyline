@@ -129,7 +129,7 @@ class EngineStreamTests(EngineTestCase):
         async def plan(*args):
             nonlocal turn
             turn += 1
-            yield f"move {turn % 100} 0\n" * 20
+            yield f"move {turn % 2 * 90} 0\n" * 20
 
         with patch("partyline.desktop_drive_loop.stream_plan", plan), \
                 patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
@@ -137,7 +137,7 @@ class EngineStreamTests(EngineTestCase):
         self.assertFalse(result.ok)
         self.assertEqual(len(result.actions), 6 * MAX_TURNS)
 
-    async def test_frame_for_turn_waits_0_85s_timeout_and_wakes_immediately(self):
+    async def test_frame_for_turn_waits_0_30s_timeout_and_wakes_immediately(self):
         self.session.changed.clear()
         timeouts = []
 
@@ -149,7 +149,7 @@ class EngineStreamTests(EngineTestCase):
         with patch("partyline.desktop_drive_session.asyncio.wait_for", fake_wait_for):
             stale = await self.session.frame_for_turn(1)
         self.assertEqual(stale[0].seq, 1)
-        self.assertEqual(timeouts, [0.85])
+        self.assertEqual(timeouts, [0.3])
 
         # Immediate wake when a fresh frame arrives before timeout.
         loop = asyncio.get_running_loop()
@@ -259,7 +259,7 @@ class EngineStreamTests(EngineTestCase):
         prompts = []
 
         async def fast_wait_for(coro, timeout):
-            if timeout != 0.85 or self.session.changed.is_set():
+            if timeout != 0.3 or self.session.changed.is_set():
                 return await real_wait_for(coro, timeout)
             coro.close()
             raise TimeoutError
@@ -284,14 +284,14 @@ class EngineStreamTests(EngineTestCase):
         self.assertEqual(len(res.actions), 3)
         self.assertIs(prompts[3]["screen_changed"], True)
 
-        # 2. Fresh frame still in flight during the 3rd turn's 0.85s post-action wait must wake and continue.
+        # 2. Fresh frame still in flight during the 3rd turn's 0.30s post-action wait must wake and continue.
         self.session.latest = None
         self.session.frame(*decode_binary(frame(self.session.id, 1)))
         wait_timeouts = []
         turns = 0
 
         async def wait_delivering_on_third(coro, timeout):
-            if timeout != 0.85:
+            if timeout != 0.3:
                 return await real_wait_for(coro, timeout)
             wait_timeouts.append(timeout)
             if len(wait_timeouts) == 3:
@@ -319,7 +319,51 @@ class EngineStreamTests(EngineTestCase):
         self.assertEqual(res2.summary, "Caught in-flight frame")
         self.assertEqual(len(res2.actions), 3)
         # Exactly 3 post-action waits (turns 1, 2, and threshold turn 2->3); turn 3 skips redundant wait.
-        self.assertEqual(wait_timeouts, [0.85, 0.85, 0.85])
+        self.assertEqual(wait_timeouts, [0.3, 0.3, 0.3])
+
+    async def test_near_identical_pointer_repeat_trips_after_five_turns_even_with_changing_frames(self):
+        turns = 0
+
+        async def hover_jitter(*args):
+            nonlocal turns
+            turns += 1
+            yield f"click {40 + turns} {20 + turns % 3}\n"
+            self.session.frame(decode_binary(frame(self.session.id, 1 + turns))[0], b"hover")
+
+        async def latest(_turn):
+            return self.session.latest
+
+        with patch("partyline.desktop_drive_loop.stream_plan", hover_jitter), \
+                patch.object(self.session, "frame_for_turn", latest):
+            res = await self.session.run(text="click the button")
+        self.assertEqual((res.status, res.needs_input, turns), ("needs_input", True, 5))
+        self.assertEqual(len(res.actions), 5)
+
+        # Pointer actions further apart than 24px, or a different button, never count as repeats.
+        turns = 0
+
+        async def spread(*args):
+            nonlocal turns
+            turns += 1
+            yield f"click {(turns % 2) * 60} 10\n" if turns < 8 else 'done "Finished"\n'
+            self.session.frame(decode_binary(frame(self.session.id, 20 + turns))[0], b"moved")
+
+        with patch("partyline.desktop_drive_loop.stream_plan", spread), \
+                patch.object(self.session, "frame_for_turn", latest):
+            res = await self.session.run(text="click around")
+        self.assertEqual((res.status, turns), ("done", 8))
+
+    async def test_httpx_client_reuses_connections_with_limits(self):
+        async def plan(*args):
+            yield 'done "Fine"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_loop.httpx.AsyncClient", wraps=httpx.AsyncClient) as cls:
+            await self.session.run(text="finish")
+        kwargs = cls.call_args.kwargs
+        self.assertEqual(kwargs["timeout"], 30)
+        limits = kwargs["limits"]
+        self.assertEqual((limits.max_keepalive_connections, limits.max_connections), (6, 12))
 
     async def test_plain_text_fallback_and_invalid_action_fail_closed(self):
         async def plain_reply(*args):
