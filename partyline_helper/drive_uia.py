@@ -178,7 +178,11 @@ class Worker:
             except BaseException as error:
                 job.set_exception(error)
 
-        threading.Thread(target=run, daemon=True, name="uia-read").start()
+        try:
+            threading.Thread(target=run, daemon=True, name="uia-read").start()
+        except BaseException:
+            self.job = None  # nothing is running: free the gate for the next request
+            raise
         return job
 
 
@@ -195,9 +199,9 @@ async def reply(grant, message):
     crop = crop if isinstance(crop, dict) and all(type(crop.get(k)) is int for k in
                                                   ("x", "y", "width", "height")) else None
     geometry, count = grant.encoder.geometry, message.get("max_elements", 120)
-    job = WORKER.submit(lambda: grant.drive.uia_reader(geometry, max_elements=count, crop=crop,
-                                                       own_pid=os.getpid()))
     try:
+        job = WORKER.submit(lambda: grant.drive.uia_reader(geometry, max_elements=count, crop=crop,
+                                                           own_pid=os.getpid()))
         result = {"ok": False, "error": "UI Automation is still busy"} if job is None else await wait(job)
     except TimeoutError:
         result = {"ok": False, "error": "UI Automation did not answer in time"}

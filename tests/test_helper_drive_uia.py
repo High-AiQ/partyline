@@ -273,6 +273,23 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(made, [uia.CUIAutomation8, uia.CUIAutomation])
 
 
+    def test_a_failing_timeout_setter_is_an_error_not_an_unbounded_client(self):
+        class Broken:
+            def __setattr__(self, name, value):
+                raise OSError("setter failed")
+
+        made = []
+        uia = Mock()
+
+        def create(cls, interface):
+            made.append(cls)
+            return Broken()
+
+        with self.assertRaises(OSError):
+            drive_uia_com.open_automation(create, uia, deadline=1.0)
+        self.assertEqual(made, [uia.CUIAutomation8])
+
+
 class ConvertTests(unittest.TestCase):
     def leaf(self, **props):
         return Element(ControlType=BUTTON, Name="b", IsPassword=False, **props)
@@ -385,6 +402,16 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         release.set()
         await real(drive_uia.WORKER.job)
         await self.request(req_id="after")
+        self.assertTrue((await asyncio.wait_for(self.socket.next("drive_uia_result"), 1))["ok"])
+
+    async def test_thread_launch_failure_replies_and_frees_the_gate(self):
+        with patch.object(drive_uia.threading.Thread, "start", side_effect=RuntimeError("no threads")):
+            await self.request(req_id="x")
+            reply = await asyncio.wait_for(self.socket.next("drive_uia_result"), 1)
+        self.assertEqual((reply["ok"], reply["error"], reply["req_id"]), (False, READ_FAILED, "x"))
+        self.assertIsNone(drive_uia.WORKER.job)
+        self.assertIs(self.drive.active, self.grant)
+        await self.request(req_id="y")
         self.assertTrue((await asyncio.wait_for(self.socket.next("drive_uia_result"), 1))["ok"])
 
     async def test_missing_req_id_and_malformed_crop_are_tolerated(self):
