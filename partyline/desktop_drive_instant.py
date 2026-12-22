@@ -6,7 +6,7 @@ import re
 from contextlib import suppress
 
 from .desktop_drive_commands import parse_command
-from .desktop_drive_tools import validate_tool_call
+from .desktop_drive_tools import gemini_tools, openai_tools, validate_tool_call
 
 SHORTCUTS = {
     "left": "left", "right": "right", "up": "up", "down": "down",
@@ -56,9 +56,24 @@ def instant(text):
     return None
 
 
-def fast_steer(text: str) -> bool:
-    """Short corrections ("no", "left", "higher") need no addressed-check while steering live."""
-    return instant(text) is not None or len(text.split()) <= 3
+LIVE_EXTRA_TOOLS = (
+    ("realtime_mode", "Hand a goal to the planner loop (enabled=true) or pause it (enabled=false).",
+     {"enabled": {"type": "boolean"}, "goal": {"type": "string"}}, ["enabled"]),
+    ("steer", "Redirect the running action without stopping it, e.g. left, higher, shoot.",
+     {"text": {"type": "string"}}, ["text"]),
+)
+
+
+def live_tools(provider: str) -> list[dict]:
+    if provider == "openai":
+        return [t for t in openai_tools() if t["name"] != "zoom"] + [
+            {"type": "function", "name": n, "description": d,
+             "parameters": {"type": "object", "properties": p, "required": r}}
+            for n, d, p, r in LIVE_EXTRA_TOOLS]
+    decls = [d for d in gemini_tools()[0]["functionDeclarations"] if d["name"] != "zoom"]
+    return [{"functionDeclarations": decls + [
+        {"name": n, "description": d, "parameters": {"type": "object", "properties": p, "required": r}}
+        for n, d, p, r in LIVE_EXTRA_TOOLS]}]
 
 
 async def cancel_task(task: asyncio.Task | None) -> None:
@@ -86,7 +101,8 @@ async def pause_and_settle(session, timeout: float = 4.0) -> None:
 
 
 async def stop_driving(session) -> None:
-    """Pause and release any keys a live tool call left held, so nothing stays down after a stop."""
+    """Pause, drop queued live tool calls and release any keys a live call left held."""
+    session.__dict__["_live_epoch"] = _epoch(session) + 1
     await pause_and_settle(session)
     if callable(release := getattr(session, "release_keys", None)):
         with suppress(Exception):
@@ -112,15 +128,37 @@ def live_steer(session):
     return call
 
 
+def _epoch(session) -> int:
+    return session.__dict__.get("_live_epoch", 0)
+
+
+async def release_live(session) -> None:
+    """The live stream closed: abort its in-flight motor command and release keys, never a planner run."""
+    task = session.__dict__.pop("_live_task", None)
+    if task is not None and not task.done():
+        task.cancel()
+        with suppress(Exception, asyncio.CancelledError):
+            await task
+    if not session.busy and callable(release := getattr(session, "release_keys", None)):
+        with suppress(Exception):
+            await release()
+
+
 async def _primitive(session, verb: str, args: dict) -> dict:
     """Run one motor command as a tracked mini-directive so pause, stop and user input can interrupt it."""
+    if session.status != "driving":  # The helper only accepts commands while the HUD says driving.
+        await session.hud("driving", verb.capitalize(), args if "x" in args else None)
     if session.busy:  # A planner directive owns the session: act inside it.
         await session.command(verb, args)
         return {"ok": True}
     from .desktop_drive_loop import Result  # Deferred: the loop imports this module.
     session.result = result = Result()
-    session.task = task = asyncio.create_task(session.command(verb, args))
-    await asyncio.wait({task})
+    session.task = session.__dict__["_live_task"] = task = asyncio.create_task(session.command(verb, args))
+    try:
+        await asyncio.wait({task})
+    except asyncio.CancelledError:
+        task.cancel()  # A cancelled tool call must not leave its command running.
+        raise
     if task.cancelled():
         return {"ok": False, "error": "paused by user"}
     task.result()
@@ -152,7 +190,9 @@ async def execute_live_tool(session, name: str, args: dict) -> dict:
     elif verb == "clear":
         await session.clear_overlay()
     elif verb != "note":
-        lock = session.__dict__.setdefault("_live_lock", asyncio.Lock())
-        async with lock:  # Motor commands run strictly in order.
+        epoch, lock = _epoch(session), session.__dict__.setdefault("_live_lock", asyncio.Lock())
+        async with lock:  # Motor commands run strictly in order, and a stop drops the queued ones.
+            if _epoch(session) != epoch:
+                return {"ok": False, "error": "stopped by user"}
             return await _primitive(session, verb, checked)
     return {"ok": True}

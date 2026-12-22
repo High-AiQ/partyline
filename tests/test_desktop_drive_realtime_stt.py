@@ -2158,17 +2158,32 @@ class HandsFreeInterjectionTests(unittest.IsolatedAsyncioTestCase):
         session.pause.assert_not_awaited()
         session.submit_hud.assert_awaited_once_with(text="stop", hands_free=False)
 
-    async def test_live_steering_redirects_without_pausing_or_a_decision_round_trip(self):
+    async def test_live_steering_is_gated_with_busy_decision_and_never_pauses(self):
         session, bridge = self._bridge(busy=True)
         session.realtime_active, session.steer = True, AsyncMock()
-        judge = AsyncMock(return_value=False)
+        judge = AsyncMock(return_value=True)
         logged = await self._process(bridge, "left", judge)
-        judge.assert_not_awaited()
+        self.assertTrue(judge.await_args.kwargs["busy"])
         session.steer.assert_awaited_once_with("left")
         session.pause.assert_not_awaited()
         session.submit_hud.assert_not_awaited()
         self.assertTrue(session.busy)
         self.assertIn("addressed=true barge_in=false", logged)
+
+    async def test_side_talk_does_not_steer_an_active_motor_session(self):
+        session, bridge = self._bridge(busy=True)
+        session.realtime_active, session.steer = True, AsyncMock()
+        await self._process(bridge, "Thanks, Mom", AsyncMock(return_value=False))
+        session.steer.assert_not_awaited()
+        session.pause.assert_not_awaited()
+
+    async def test_config_and_connect_errors_never_idle_the_hud_while_busy(self):
+        session, bridge = self._bridge(busy=True)
+        await bridge._idle_error("Live transcription connection lost.")
+        session.hud.assert_not_awaited()
+        session.task.set_result(None)
+        await bridge._idle_error("Live transcription connection lost.")
+        session.hud.assert_awaited_once()
 
     async def test_long_steering_utterance_is_confirmed_with_busy_decision_then_steers(self):
         session, bridge = self._bridge(busy=True)

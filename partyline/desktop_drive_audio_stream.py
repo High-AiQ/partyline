@@ -10,7 +10,7 @@ from fastapi import WebSocketDisconnect
 
 from .desktop_drive_decisions import evaluate_addressed
 from .desktop_drive_instant import (
-    cancel_task, fast_steer, is_stop_command, live_steer, pause_and_settle, stop_driving, wait_shielded)
+    cancel_task, is_stop_command, live_steer, pause_and_settle, stop_driving, wait_shielded)
 from .desktop_drive_live_session import live_callbacks, realtime_ready, stream_class
 from .desktop_drive_local_realtime import LocalRealtimeSupervisor
 from .desktop_drive_log import elapsed_ms, log_gate, session_tag, text_stats
@@ -133,18 +133,15 @@ class SessionAudioBridge:
                 if not session.stopped and gen == self._hf_gen:
                     await self._safe_hud("idle", "Stopped", caption="")
                 return
-            if (steer := live_steer(session)) and fast_steer(text):
-                addressed = True
-            else:
-                jpeg = session.latest[1] if session.latest is not None else b""
-                async with httpx.AsyncClient(timeout=15) as client:
-                    addressed = await evaluate_addressed(
-                        client, settings, transcript=text, instruction_context=session.conversation_history(),
-                        awaiting_input=session.awaiting_input, jpeg=jpeg, on_usage=session.record_usage,
-                        busy=session.busy)
+            jpeg = session.latest[1] if session.latest is not None else b""
+            async with httpx.AsyncClient(timeout=15) as client:  # Steering is gated like any other speech.
+                addressed = await evaluate_addressed(
+                    client, settings, transcript=text, instruction_context=session.conversation_history(),
+                    awaiting_input=session.awaiting_input, jpeg=jpeg, on_usage=session.record_usage,
+                    busy=session.busy)
             if session.stopped or gen != self._hf_gen:
                 return
-            steer = live_steer(session)  # Re-read: the run may have ended during the decision.
+            steer = live_steer(session)  # Read after the decision: the run may have ended meanwhile.
             self._log("hands_free", **stats, addressed=bool(addressed),
                       barge_in=bool(addressed and session.busy and not steer), ms=elapsed_ms(started))
             if not addressed:
@@ -167,6 +164,10 @@ class SessionAudioBridge:
     async def _safe_hud(self, status: str, text: str, caption: str | None = None) -> None:
         with suppress(*_SOCKET_ERRORS):
             await self.session.hud(status, text, caption=caption)
+
+    async def _idle_error(self, message: str) -> None:
+        if not self.session.busy:  # An idle HUD would tell the helper to drop the running action.
+            await self._safe_hud("idle", message, caption="")
 
     async def _record_ignored(self, gen: int) -> None:
         if not (s := self.session).stopped and not s.busy and gen == self._hf_gen:
@@ -196,8 +197,8 @@ class SessionAudioBridge:
             if not realtime_ready(settings):
                 self._send_queue.clear()
                 if not meta.final:
-                    msg = "Live transcription is not configured. Check Settings → Desktop Drive."
-                    await self.session.hud("idle", msg, caption="")
+                    await self._idle_error(
+                        "Live transcription is not configured. Check Settings → Desktop Drive.")
                 return
             self._gen += 1
             self.start_task = asyncio.create_task(self._run_stream(self._gen, settings))
@@ -255,7 +256,7 @@ class SessionAudioBridge:
             self._send_queue.clear()
             if not self._stale(gen):
                 msg = str(exc) if isinstance(exc, RealtimeSTTError) else "Live transcription connection lost."
-                await self._safe_hud("idle", msg, caption="")
+                await self._idle_error(msg)
         finally:
             if self.start_task is asyncio.current_task():
                 self.start_task = None
@@ -285,8 +286,8 @@ class SessionAudioBridge:
         if not self._stale(active := (self._gen if gen is None else gen)):
             self._log("stream_error", reason="realtime_error", error_type="RealtimeError")
             await self.close(cancel_hands_free=False)
-            if not self.session.busy and not self.session.stopped and self._gen == active + 1:
-                await self._safe_hud("idle", message, caption="")
+            if not self.session.stopped and self._gen == active + 1:
+                await self._idle_error(message)
 
     async def close(self, *, cancel_hands_free: bool = True) -> None:
         self._gen += 1

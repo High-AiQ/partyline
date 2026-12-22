@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from partyline.desktop_drive_audio_stream import SessionAudioBridge, create_realtime_stream
 from partyline.desktop_drive_events import Owner
-from partyline.desktop_drive_instant import execute_live_tool, live_steer
+from partyline.desktop_drive_instant import execute_live_tool, live_steer, release_live, stop_driving
 from partyline.desktop_drive_live_session import (
     LiveMultimodalSession, is_live_multimodal_model, live_callbacks, live_tools, realtime_ready)
 from partyline.desktop_drive_protocol import Ack, decode_binary
@@ -22,7 +22,8 @@ from partyline.desktop_drive_stt import RealtimeSTTError
 from tests.test_desktop_drive_engine import frame
 
 OPENAI = SimpleNamespace(realtime_stt_model="openai:gpt-realtime-2.1")
-GEMINI = SimpleNamespace(realtime_stt_model="gemini:gemini-live-duplex-1")
+GEMINI = SimpleNamespace(realtime_stt_model="gemini:gemini-live-1")
+DUPLEX = SimpleNamespace(realtime_stt_model="gemini:gemini-live-duplex-1")
 
 
 def pcm(samples: int = 160) -> bytes:
@@ -231,6 +232,46 @@ class OpenAILiveTests(unittest.IsolatedAsyncioTestCase):
         await settle()
         self.assertEqual(len(self.ws.of("response.create")), 2)
 
+    async def test_cancelled_openai_response_and_speech_drop_pending_tool_calls(self):
+        gate, ran = asyncio.Event(), []
+
+        async def tool(name, args):
+            ran.append(name)
+            await gate.wait()
+            return {"ok": True}
+
+        self.on_tool.side_effect = tool
+        for call_id, resp in (("a", "resp_1"), ("b", "resp_2")):
+            self.ws.push({"type": "response.function_call_arguments.done", "call_id": call_id,
+                          "response_id": resp, "name": "press_key", "arguments": "{}"})
+        await settle()
+        self.ws.push({"type": "response.done", "response": {"id": "resp_1", "status": "cancelled"}})
+        await settle()
+        gate.set()
+        await settle()
+        outputs = [m["item"]["call_id"] for m in self.ws.of("conversation.item.create")]
+        self.assertEqual(outputs, ["b"])  # Cancelled response's call never answers.
+        self.ws.push({"type": "response.function_call_arguments.done", "call_id": "c",
+                      "response_id": "resp_3", "name": "press_key", "arguments": "{}"})
+        gate.clear()
+        await settle()
+        self.ws.push({"type": "input_audio_buffer.speech_started"})  # The user cuts in.
+        await settle()
+        gate.set()
+        await settle()
+        self.assertNotIn("c", [m["item"]["call_id"] for m in self.ws.of("conversation.item.create")])
+
+    async def test_close_runs_on_close_callback_and_cancels_calls(self):
+        gate, closed = asyncio.Event(), AsyncMock()
+        live, _ = make_live(OPENAI, FakeWS(), on_close=closed, on_tool_call=lambda n, a: gate.wait())
+        await live.start()
+        live.ws.push({"type": "response.function_call_arguments.done", "call_id": "z",
+                      "name": "click", "arguments": "{}"})
+        await settle()
+        await live.close()
+        closed.assert_awaited_once()
+        self.assertEqual(live._calls, {})
+
     async def test_tool_failure_is_reported_to_the_model(self):
         self.on_tool.side_effect = ValueError("bad coordinates")
         self.ws.push({"type": "response.function_call_arguments.done", "call_id": "c2",
@@ -269,6 +310,13 @@ class OpenAILiveTests(unittest.IsolatedAsyncioTestCase):
         usage.assert_called_once()
         self.assertTrue(live.closed)
         self.assertIsNone(live.ws)
+
+    async def test_duplex_needs_live_interactions_and_is_rejected_clearly(self):
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gem-key"}, clear=True):
+            with self.assertRaises(RealtimeSTTError) as ctx:
+                await LiveMultimodalSession(DUPLEX, on_partial=Mock(), connect=AsyncMock()).start()
+        self.assertIn("Live Interactions", str(ctx.exception))
+        self.assertTrue(is_live_multimodal_model("gemini:gemini-4-live"))
 
     async def test_missing_key_and_connect_failure(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -318,7 +366,7 @@ class GeminiLiveTests(unittest.IsolatedAsyncioTestCase):
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta."
             "GenerativeService.BidiGenerateContent?key=gem-key"))
         setup = self.ws.sent[0]["setup"]
-        self.assertEqual(setup["model"], "models/gemini-live-duplex-1")
+        self.assertEqual(setup["model"], "models/gemini-live-1")
         self.assertIn("systemInstruction", setup)
         names = {d["name"] for d in setup["tools"][0]["functionDeclarations"]}
         self.assertTrue({"click", "steer", "realtime_mode"} <= names)
@@ -353,6 +401,26 @@ class GeminiLiveTests(unittest.IsolatedAsyncioTestCase):
         self.on_barge_in.assert_awaited_once()
         self.assertEqual([c.args[0] for c in self.on_partial.await_args_list], ["stop ", "stop now"])
         self.on_final.assert_awaited_once_with("stop now")
+
+    async def test_tool_call_cancellation_and_interruption_drop_calls(self):
+        gate = asyncio.Event()
+
+        async def tool(name, args):
+            await gate.wait()
+
+        self.on_tool.side_effect = tool
+        self.ws.push({"toolCall": {"functionCalls": [{"id": "t1", "name": "press_key", "args": {}},
+                                                       {"id": "t2", "name": "press_key", "args": {}}]}})
+        await settle()
+        self.ws.push({"toolCallCancellation": {"ids": ["t1"]}})
+        await settle()
+        self.assertEqual(set(self.live._calls), {"t2"})
+        self.ws.push({"serverContent": {"interrupted": True}})
+        await settle()
+        self.assertEqual(self.live._calls, {})
+        gate.set()
+        await settle()
+        self.assertEqual(self.ws.of("toolResponse"), [])
 
     async def test_transcript_is_final_as_soon_as_the_model_acts(self):
         self.ws.push({"serverContent": {"inputTranscription": {"text": "stop"}}})
@@ -452,7 +520,7 @@ class BridgeWiringTests(unittest.IsolatedAsyncioTestCase):
         busy.hud.assert_not_awaited()  # Busy: never disturb the running action's HUD.
         idle = FakeDriveSession(model="openai:gpt-realtime-2.1")
         await live_callbacks(SessionAudioBridge(idle), DriveSettings.load(idle.db, 1), 0)["on_barge_in"]()
-        idle.hud.assert_awaited_once_with("listening", "Listening")
+        idle.hud.assert_not_awaited()  # Never flip the helper into "listening" mid-session.
 
 
 class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
@@ -480,6 +548,43 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await execute_live_tool(self.session, "press_key", {"key": "enter"}), {"ok": True})
         self.assertEqual([c["verb"] for c in self.cmds()], ["press"])
         self.assertFalse(self.session.busy)
+
+    async def test_motor_tool_moves_helper_to_driving_first(self):
+        statuses = []
+        real_hud = self.session.hud
+
+        async def hud(status, text, *a, **kw):
+            statuses.append((status, len(self.cmds())))
+            await real_hud(status, text, *a, **kw)
+
+        self.session.hud = hud
+        await self.session.hud("listening", "Listening")
+        await execute_live_tool(self.session, "press_key", {"key": "enter"})
+        self.assertIn(("driving", 0), statuses)  # Before the first command is sent.
+
+    async def test_voice_stop_drops_queued_tool_calls(self):
+        self.stall = True
+        first = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "a"}))
+        queued = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "b"}))
+        await settle()
+        await stop_driving(self.session)
+        self.stall = False
+        self.assertFalse((await asyncio.wait_for(first, 1))["ok"])
+        self.assertEqual(await asyncio.wait_for(queued, 1), {"ok": False, "error": "stopped by user"})
+        self.assertEqual([c["args"]["key"] for c in self.cmds()], ["a"])
+
+    async def test_stream_close_aborts_command_and_releases_held_keys(self):
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"})
+        self.stall = True
+        call = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "w"}))
+        await settle()
+        call.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await call
+        self.stall = False
+        await release_live(self.session)
+        self.assertFalse(self.session.busy)
+        self.assertEqual(self.session.held, set())
 
     async def test_pausing_a_running_tool_reports_back_and_the_next_tool_still_works(self):
         self.stall = True
