@@ -19,11 +19,9 @@ STOP_GRACE_S = 5.0
 LAUNCHER_ENV_MAP = "PARTYLINE_REALTIME_STT_LAUNCHERS"
 MODEL_ENV_VARS = {
     "nvidia/nemotron-speech-streaming-en-0.6b": "PARTYLINE_NEMOTRON_REALTIME_CMD",
-    "Qwen/Qwen3-VL-4B-Instruct": "PARTYLINE_LOCAL_VLM_CMD",
 }
 DEFAULT_LAUNCHER_PATHS = {
     "nvidia/nemotron-speech-streaming-en-0.6b": "/mnt/ai/run-nemotron-realtime.sh",
-    "Qwen/Qwen3-VL-4B-Instruct": "/mnt/ai/run-local-vlm.sh",
 }
 
 

@@ -85,9 +85,7 @@
     realtime_stt_base_url: resolvedRealtimeBaseUrl,
     realtime_stt_streaming: realtimeStreaming,
     motor_model: effectiveMotor,
-    motor_base_url: needsMotorUrl
-      ? (normalizeBaseUrl(motorBaseUrl) ?? defaultRealtimeUrlFor(effectiveMotor))
-      : null,
+    motor_base_url: needsMotorUrl ? normalizeBaseUrl(motorBaseUrl) : null,
   });
   const errors = $derived(listing ? validateDriveSettings(draft) : {});
   const shown = $derived(tried ? errors : {});

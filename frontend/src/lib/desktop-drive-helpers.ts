@@ -13,9 +13,7 @@ import { validateMotor, validateRealtimeStt } from "./desktop-drive-realtime";
 export { DECISION_PRESETS, DESKTOP_DRIVE_PROVIDERS } from "./desktop-drive-presets";
 export type { ProviderMeta } from "./desktop-drive-presets";
 export {
-  DEFAULT_LOCAL_MOTOR_VLM_URL,
   DEFAULT_LOCAL_NEMOTRON_URL,
-  LOCAL_MOTOR_VLM_MODEL,
   LOCAL_NEMOTRON_MODEL,
   LOCAL_REALTIME_DEFAULTS,
   MOTOR_CLOUD_MODELS,

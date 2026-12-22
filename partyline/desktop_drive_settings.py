@@ -43,17 +43,15 @@ DECIDERS = (
     "local",
 )
 DEFAULT_LOCAL_NEMOTRON_URL = "http://127.0.0.1:8124"
-DEFAULT_LOCAL_MOTOR_VLM_URL = "http://127.0.0.1:8125"
 LOCAL_NEMOTRON_MODEL = "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b"
-LOCAL_MOTOR_VLM_MODEL = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct"
 LEGACY_VOXTRAL_MODEL = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602"
+LEGACY_MOTOR_VLM_MODEL = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct"
+LOCAL_MOTOR_VLM_MODEL = LEGACY_MOTOR_VLM_MODEL  # Back-compat alias for external test imports.
 LOCAL_REALTIME_DEFAULTS = {
     LOCAL_NEMOTRON_MODEL: DEFAULT_LOCAL_NEMOTRON_URL,
-    LOCAL_MOTOR_VLM_MODEL: DEFAULT_LOCAL_MOTOR_VLM_URL,
 }
 MOTOR_MODELS = (
     "same",
-    LOCAL_MOTOR_VLM_MODEL,
     "openai:gpt-6-luna",
     "openai:gpt-5.4-nano",
     "gemini:gemini-4-hydrogen",
@@ -171,6 +169,8 @@ class DriveSettings(BaseModel):
         data = {key: value for key, value in data.items() if key != "stt_model"}
         if data.get("realtime_stt_model") == LEGACY_VOXTRAL_MODEL:  # Voxtral is no longer supported.
             data.update(realtime_stt_model="off", realtime_stt_base_url=None)
+        if data.get("motor_model") == LEGACY_MOTOR_VLM_MODEL:  # Local Qwen3-VL-4B preset was removed.
+            data.update(motor_model="same", motor_base_url=None)
         return data
 
     @model_validator(mode="after")

@@ -5,9 +5,7 @@ import type {
   DesktopRealtimeSttState,
 } from "./desktop-drive-contracts";
 import {
-  DEFAULT_LOCAL_MOTOR_VLM_URL,
   DEFAULT_LOCAL_NEMOTRON_URL,
-  LOCAL_MOTOR_VLM_MODEL,
   LOCAL_NEMOTRON_MODEL,
   LOCAL_REALTIME_DEFAULTS,
   MOTOR_CLOUD_MODELS,
@@ -17,9 +15,7 @@ import {
 } from "./desktop-drive-presets";
 
 export {
-  DEFAULT_LOCAL_MOTOR_VLM_URL,
   DEFAULT_LOCAL_NEMOTRON_URL,
-  LOCAL_MOTOR_VLM_MODEL,
   LOCAL_NEMOTRON_MODEL,
   LOCAL_REALTIME_DEFAULTS,
   MOTOR_CLOUD_MODELS,
@@ -180,7 +176,6 @@ const MOTOR_PROVIDERS = new Set(["openai", "anthropic", "gemini", "openrouter", 
 
 export function formatMotorLabel(model: string, available = true): string {
   if (model === MOTOR_SAME_VALUE) return "Same as planner (default)";
-  if (model === LOCAL_MOTOR_VLM_MODEL) return "Local RTX 4090 VLM (Qwen/Qwen3-VL-4B-Instruct)";
   if (model.startsWith("openai-compatible:")) return `${model} (custom URL)`;
   return `${model} (${available ? "API key set" : "key not configured"})`;
 }
@@ -197,7 +192,7 @@ export function validateMotor(
     errors.motor_model = "Unsupported motor provider.";
   }
   const url = (rawBaseUrl ?? "").trim();
-  if (isCompatibleRealtimeStt(model) && !url && !defaultRealtimeUrlFor(model)) {
+  if (isCompatibleRealtimeStt(model) && !url) {
     errors.motor_base_url = "OpenAI-compatible motor models require an HTTP(S) base URL.";
   } else if (url && !isValidRealtimeUrl(url, false)) {
     errors.motor_base_url = "Use an HTTP(S) base URL without credentials, query, or fragment.";

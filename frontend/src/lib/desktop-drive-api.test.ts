@@ -276,8 +276,8 @@ describe("desktopDriveApi serialization", () => {
       realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
       realtime_stt_base_url: "http://127.0.0.1:8124",
       realtime_stt_streaming: false,
-      motor_model: "openai-compatible:Qwen/Qwen3-VL-4B-Instruct",
-      motor_base_url: "http://127.0.0.1:8125",
+      motor_model: "openai-compatible:my-vlm",
+      motor_base_url: "http://127.0.0.1:9000",
       motor_options: [{ model: "same", available: true }],
       providers: ["openai", "gemini"],
       available_planners: ["openai:gpt-6-luna", "openai-compatible:local"],
@@ -317,8 +317,8 @@ describe("desktopDriveApi serialization", () => {
       realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
       realtime_stt_base_url: "http://127.0.0.1:8124",
       realtime_stt_streaming: false,
-      motor_model: "openai-compatible:Qwen/Qwen3-VL-4B-Instruct",
-      motor_base_url: "http://127.0.0.1:8125",
+      motor_model: "openai-compatible:my-vlm",
+      motor_base_url: "http://127.0.0.1:9000",
     });
   });
 });
@@ -487,10 +487,10 @@ describe("desktop-drive helpers", () => {
         motor_base_url: url,
       });
     expect(motor("same", null)).toEqual({});
-    expect(motor("openai-compatible:Qwen/Qwen3-VL-4B-Instruct", "http://127.0.0.1:8125")).toEqual({});
-    expect(motor("openai-compatible:Qwen/Qwen3-VL-4B-Instruct", null)).toEqual({});
+    expect(motor("openai-compatible:my-vlm", "http://127.0.0.1:9000")).toEqual({});
+    expect(motor("openai-compatible:Qwen/Qwen3-VL-4B-Instruct", null).motor_base_url).toBeTruthy();
     expect(motor("openai-compatible:custom", null).motor_base_url).toBeTruthy();
-    expect(motor("openai-compatible:custom", "ws://127.0.0.1:8125").motor_base_url).toBeTruthy();
+    expect(motor("openai-compatible:custom", "ws://127.0.0.1:9000").motor_base_url).toBeTruthy();
     expect(motor("openai-compatible:custom", "http://127.0.0.1:99999").motor_base_url).toBeTruthy();
     expect(motor("openai-compatible:custom", "http://127.0.0.1:0").motor_base_url).toBeTruthy();
     expect(motor("bogus:model", null).motor_model).toBeTruthy();
