@@ -670,6 +670,31 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         await settle()
         self.assertEqual([c["args"]["key"] for c in self.cmds()], ["a"])  # "b" never reaches the helper.
 
+    async def test_old_cleanup_waits_for_the_replacement_and_releases_exactly_its_own_keys(self):
+        old, new = {}, {}
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
+        self.stall = True
+        replacement = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "b"}, new))
+        await settle()
+        closing = asyncio.create_task(release_live(self.session, old))  # Delayed old close.
+        await settle()
+        self.assertFalse(closing.done())  # Serialized behind the replacement's in-flight command.
+        self.stall = False
+        self.session.ack(Ack(**self.cmds()[-1], ok=True))
+        await asyncio.wait_for(asyncio.gather(replacement, closing), 1)
+        self.assertEqual(self.session.held, set())
+        self.assertEqual([c["args"]["key"] for c in self.cmds()], ["shift", "b", "shift"])
+        await release_live(self.session, new)
+
+    async def test_old_cleanup_leaves_the_replacements_acknowledged_hold_alone(self):
+        old, new = {}, {}
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
+        await execute_live_tool(self.session, "hold_key", {"key": "ctrl"}, new)
+        await release_live(self.session, old)
+        self.assertEqual(self.session.held, {"ctrl"})
+        await release_live(self.session, new)
+        self.assertEqual(self.session.held, set())
+
     async def test_delayed_old_cleanup_never_recreates_a_stop_over_the_replacement(self):
         old, new = {}, {}
         self.stall = True

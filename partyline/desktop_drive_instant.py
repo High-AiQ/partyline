@@ -143,6 +143,15 @@ def _epoch(session) -> int:
     return session.__dict__.get("_live_epoch", 0)
 
 
+def _motor_lock(session) -> asyncio.Lock:
+    return session.__dict__.setdefault("_live_lock", asyncio.Lock())
+
+
+def _planner_busy(session) -> bool:
+    """A planner directive (not a live motor command) owns the session."""
+    return bool(session.busy and session.task is not session.__dict__.get("_live_current"))
+
+
 def _owner(session, owner):
     """Per-stream live state (task, held keys, stop future); a replacement stream never shares it."""
     return owner if owner is not None else session.__dict__.setdefault("_live_default", {})
@@ -175,15 +184,18 @@ async def release_live(session, owner=None) -> None:
     if (stop := owner.get("stop")) is not None and not stop.done():
         with suppress(Exception, asyncio.CancelledError):  # A stuck helper must not hang close.
             await asyncio.wait_for(asyncio.shield(stop), 5.0)
-    owned = owner.pop("keys", set()) & set(getattr(session, "held", ()))
-    if owned and not session.busy and callable(release := getattr(session, "release_keys", None)):
-        with suppress(Exception):
-            await release()
+    held = getattr(session, "held", ())
+    if (keys := [k for k in sorted(owner.get("keys", ())) if k in held]) and not _planner_busy(session):
+        with suppress(Exception, asyncio.CancelledError):
+            async with asyncio.timeout(5.0), _motor_lock(session):  # Wait out a replacement's command.
+                for key in keys:  # Exactly this stream's keys, never the replacement's.
+                    if key in session.held:
+                        await _primitive(session, "release", {"key": key}, owner)
 
 
 async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
     """Run one motor command as a tracked mini-directive so pause, stop and user input can interrupt it."""
-    if session.busy and verb in ("hold", "release"):  # Never touch the planner's key state.
+    if _planner_busy(session) and verb in ("hold", "release"):  # Never touch the planner's key state.
         return {"ok": False, "error": "a planner run owns the keyboard; use press instead"}
     if session.status != "driving":  # The helper only accepts commands while the HUD says driving.
         await session.hud("driving", verb.capitalize(), args if "x" in args else None)
@@ -191,7 +203,7 @@ async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
     owner["task"] = session.__dict__["_live_current"] = task
     if verb == "hold":  # DriveSession records a hold before its ACK, so ownership starts at dispatch.
         owner.setdefault("keys", set()).add(args["key"])
-    if session.busy:  # A planner directive owns the session: act inside it, but stay abortable.
+    if _planner_busy(session):  # A planner run owns the session: act inside it, but stay abortable.
         result = None
     else:
         from .desktop_drive_loop import Result  # Deferred: the loop imports this module.
@@ -235,8 +247,8 @@ async def execute_live_tool(session, name: str, args: dict, owner: dict | None =
     elif verb == "clear":
         await session.clear_overlay()
     elif verb != "note":
-        epoch, lock = _epoch(session), session.__dict__.setdefault("_live_lock", asyncio.Lock())
-        async with lock:  # Motor commands run strictly in order, and a stop drops the queued ones.
+        epoch = _epoch(session)
+        async with _motor_lock(session):  # Strictly in order; a stop drops the queued calls.
             if _epoch(session) != epoch or owner.get("closed"):
                 return {"ok": False, "error": "stopped by user"}
             return await _primitive(session, verb, checked, owner)
