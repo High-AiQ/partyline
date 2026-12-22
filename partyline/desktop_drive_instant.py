@@ -34,11 +34,9 @@ def is_stop_command(text: str) -> bool:
     if phrase in STOP_PHRASES or phrase == "freeze":
         return True
     words = phrase.split()
-    if words[:1] == ["please"]:
+    if words[:2] == ["please", "stop"]:
         words = words[1:]
-        if words == ["stop"]:
-            return True
-    return 2 <= len(words) <= 3 and words[0] == "stop" and all(w in STOP_TARGETS for w in words[1:])
+    return 2 <= len(phrase.split()) <= 3 and words[0] == "stop" and all(w in STOP_TARGETS for w in words[1:])
 
 
 def instant(text):

@@ -120,7 +120,8 @@ class StopCommandTests(unittest.TestCase):
     def test_stop_directives_and_other_text_are_not_stops(self):
         for phrase in ("stop at the bottom", "find the stop sign", "don't stop", "stop at the next heading",
                        "stop by the website", "stop light", "stop scrolling at the footer", "freeze frame",
-                       "please", "stop moving the mouse to the left"):
+                       "please", "stop moving the mouse to the left", "Please stop moving now",
+                       "please stop scrolling now"):
             self.assertFalse(is_stop_command(phrase), phrase)
 
 

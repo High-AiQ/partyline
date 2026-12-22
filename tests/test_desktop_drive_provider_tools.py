@@ -486,4 +486,3 @@ class ChatCompletionsUrlTests(unittest.TestCase):
             (" http://127.0.0.1:8125/v1/chat/completions/ ", "http://127.0.0.1:8125/v1/chat/completions"),
         ):
             self.assertEqual(chat_completions_url(base), expected, base)
-
