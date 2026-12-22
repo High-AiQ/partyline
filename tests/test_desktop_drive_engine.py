@@ -7,7 +7,8 @@ import wave
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from partyline.desktop_drive_commands import GRAMMAR, OVERLAY_COLORS, build_turn_prompt, parse_command
+from partyline.desktop_drive_commands import (
+    GRAMMAR, OVERLAY_COLORS, STAGNANT_NUDGE, build_turn_prompt, parse_command)
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_instant import instant
 from partyline.desktop_drive_protocol import Ack, Frame, Start, decode_binary
@@ -109,6 +110,11 @@ class ProtocolTests(unittest.TestCase):
         self.assertIn("stuck", lower_grammar)
         self.assertIn("screen_changed", lower_grammar)
         self.assertIn("clears and replaces", lower_grammar)
+        self.assertIn("previous screens vanish", lower_grammar)
+        self.assertIn("pagedown", lower_grammar)
+        self.assertIn("done(summary)", lower_grammar)
+        self.assertIn("done(", STAGNANT_NUDGE)
+        self.assertIn("ask(", STAGNANT_NUDGE)
         self.assertIn("amber", OVERLAY_COLORS)
         self.assertIn("dark", OVERLAY_COLORS)
 

@@ -22,10 +22,9 @@ from partyline.desktop_drive_providers import stream_plan
 from partyline.desktop_drive_settings import (
     DECIDERS,
     DEFAULT_LOCAL_NEMOTRON_URL,
-    DEFAULT_LOCAL_MOTOR_VLM_URL,
+    LEGACY_MOTOR_VLM_MODEL,
     LIVE_MULTIMODAL_MODELS,
     LOCAL_NEMOTRON_MODEL,
-    LOCAL_MOTOR_VLM_MODEL,
     MOTOR_MODELS,
     PLANNERS,
     REALTIME_STTS,
@@ -81,14 +80,16 @@ class Settings(DesktopFixture):
         self.assertEqual(nem_resp.status_code, 200)
         self.assertEqual(nem_resp.json()["realtime_stt_base_url"], DEFAULT_LOCAL_NEMOTRON_URL)
         self.assertEqual(nem_resp.json()["realtime_stt_state"]["state"], "not_loaded")
-        self.assertIn(LOCAL_MOTOR_VLM_MODEL, nem_resp.json()["realtime_stt_states"])
+        self.assertNotIn(LEGACY_MOTOR_VLM_MODEL, nem_resp.json()["realtime_stt_states"])
         self.assertTrue(nem_resp.json()["realtime_stt_streaming"])
         self.assertEqual(nem_resp.json()["motor_model"], "same")
+        self.assertNotIn(LEGACY_MOTOR_VLM_MODEL, MOTOR_MODELS)
         self.assertEqual([item["model"] for item in nem_resp.json()["motor_options"]], list(MOTOR_MODELS))
 
         status_resp = self.client.get("/api/desktop/status").json()
         self.assertEqual(status_resp["realtime_stt_state"]["state"], "not_loaded")
         self.assertIn(LOCAL_NEMOTRON_MODEL, status_resp["realtime_stt_states"])
+        self.assertNotIn(LEGACY_MOTOR_VLM_MODEL, status_resp["realtime_stt_states"])
         self.assertNotEqual(self.client.get(PATH, headers=self.other).json()["planner_model"],
                             values["planner_model"])
         for invalid in (
@@ -628,13 +629,14 @@ class SpeechModeRouteTests(DesktopFixture):
             "planner_model": "openai-compatible:local", "planner_base_url": "http://127.0.0.1:0",
             "decision_model": "local", "realtime_stt_model": LOCAL_NEMOTRON_MODEL,
             "realtime_stt_base_url": "http://127.0.0.1:8124", "realtime_stt_streaming": False,
-            "motor_model": LOCAL_MOTOR_VLM_MODEL}))
+            "motor_model": "openai-compatible:my-vlm", "motor_base_url": "http://127.0.0.1:9000"}))
         with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}):
             got = self.client.get(PATH).json()
             self.assertEqual((got["planner_model"], got["decision_model"]), ("openai:gpt-6-luna", "local"))
             self.assertEqual((got["realtime_stt_model"], got["realtime_stt_streaming"]),
                              (LOCAL_NEMOTRON_MODEL, False))
-            self.assertEqual(got["motor_model"], LOCAL_MOTOR_VLM_MODEL)
+            self.assertEqual(got["motor_model"], "openai-compatible:my-vlm")
+            self.assertEqual(got["motor_base_url"], "http://127.0.0.1:9000")
             body = {key: got[key] for key in DriveSettings.model_fields}
             body.update(motor_model="same", motor_base_url=None)
             saved = self.client.put(PATH, json=body).json()
@@ -646,19 +648,32 @@ class SpeechModeRouteTests(DesktopFixture):
         for key in ("planner", "decision"):
             self.db.set_setting("desktop_drive:1", json.dumps({
                 "planner_model": "openai:gpt-6-luna", "decision_model": "local",
-                f"{key}_model": LOCAL_MOTOR_VLM_MODEL, f"{key}_base_url": "http://127.0.0.1:0",
+                f"{key}_model": LOCAL_NEMOTRON_MODEL, f"{key}_base_url": "http://127.0.0.1:0",
                 "realtime_stt_model": LOCAL_NEMOTRON_MODEL, "realtime_stt_streaming": False}))
             loaded = DriveSettings.load(self.db, 1)
             self.assertEqual((loaded.realtime_stt_model, loaded.realtime_stt_streaming),
-                            (LOCAL_NEMOTRON_MODEL, False))
-            self.assertNotEqual(getattr(loaded, f"{key}_model"), LOCAL_MOTOR_VLM_MODEL)
+                             (LOCAL_NEMOTRON_MODEL, False))
+            self.assertNotEqual(getattr(loaded, f"{key}_model"), LOCAL_NEMOTRON_MODEL)
 
     def test_out_of_range_motor_port_is_a_422_and_never_persisted(self):
-        bad = {"motor_model": LOCAL_MOTOR_VLM_MODEL, "motor_base_url": "http://127.0.0.1:99999"}
+        bad = {"motor_model": "openai-compatible:local", "motor_base_url": "http://127.0.0.1:99999"}
         self.assertEqual(self.client.put(PATH, json=bad).status_code, 422)
         self.assertEqual(self.client.get(PATH).status_code, 200)
         self.assertEqual(self.client.get("/api/desktop/status").status_code, 200)
         self.assertEqual(self.client.get(PATH).json()["motor_model"], "same")
+
+    def test_saved_legacy_motor_vlm_row_migrates_to_same_on_load(self):
+        self.db.set_setting("desktop_drive:1", json.dumps({
+            "planner_model": "openai:gpt-6-luna", "decision_model": "local",
+            "motor_model": LEGACY_MOTOR_VLM_MODEL, "motor_base_url": "http://127.0.0.1:8125",
+        }))
+        loaded = DriveSettings.load(self.db, 1)
+        self.assertEqual(loaded.motor_model, "same")
+        self.assertIsNone(loaded.motor_base_url)
+        got = self.client.get(PATH).json()
+        self.assertEqual(got["motor_model"], "same")
+        self.assertIsNone(got["motor_base_url"])
+        self.assertNotIn(LEGACY_MOTOR_VLM_MODEL, got["realtime_stt_states"])
 
 
 class SpeechModeAndMotorSettingsTests(unittest.TestCase):
@@ -670,6 +685,16 @@ class SpeechModeAndMotorSettingsTests(unittest.TestCase):
         self.assertIsNone(settings.realtime_stt_base_url)
         self.assertFalse(realtime_stt_configured(settings))
 
+    def test_saved_legacy_qwen3_vl_motor_migrates_to_same(self):
+        for raw in (
+            json.dumps({"motor_model": LEGACY_MOTOR_VLM_MODEL, "motor_base_url": "http://127.0.0.1:8125",
+                        "decision_model": "local"}),
+            json.dumps({"motor_model": LEGACY_MOTOR_VLM_MODEL, "decision_model": "local"}),
+        ):
+            settings = DriveSettings.model_validate_json(raw)
+            self.assertEqual(settings.motor_model, "same")
+            self.assertIsNone(settings.motor_base_url)
+
     def test_streaming_defaults_on_and_needs_a_configured_model(self):
         self.assertTrue(DriveSettings(decision_model="local").realtime_stt_streaming)
         nemotron = DriveSettings(decision_model="local", realtime_stt_model=LOCAL_NEMOTRON_MODEL)
@@ -678,11 +703,12 @@ class SpeechModeAndMotorSettingsTests(unittest.TestCase):
         self.assertFalse(realtime_stt_streaming_enabled(batch))
         self.assertFalse(realtime_stt_streaming_enabled(DriveSettings(decision_model="local")))
 
-    def test_motor_model_defaults_and_local_vlm_preset(self):
+    def test_motor_model_defaults_and_custom_compatible(self):
         settings = DriveSettings(decision_model="local")
         self.assertEqual((settings.planner_model, settings.motor_model), ("openai:gpt-6-luna", "same"))
-        local = DriveSettings(decision_model="local", motor_model=LOCAL_MOTOR_VLM_MODEL)
-        self.assertEqual(local.motor_base_url, DEFAULT_LOCAL_MOTOR_VLM_URL)
+        custom = DriveSettings(decision_model="local", motor_model="openai-compatible:my-vlm",
+                               motor_base_url="http://127.0.0.1:9000")
+        self.assertEqual(custom.motor_base_url, "http://127.0.0.1:9000")
         with self.assertRaises(ValueError):
             DriveSettings(decision_model="local", motor_model="openai-compatible:other")
         with self.assertRaises(ValueError):

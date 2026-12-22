@@ -80,12 +80,9 @@ export const DECISION_PRESETS = [
 ] as const;
 
 export const DEFAULT_LOCAL_NEMOTRON_URL = "http://127.0.0.1:8124";
-export const DEFAULT_LOCAL_MOTOR_VLM_URL = "http://127.0.0.1:8125";
 export const LOCAL_NEMOTRON_MODEL = "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b";
-export const LOCAL_MOTOR_VLM_MODEL = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct";
 export const LOCAL_REALTIME_DEFAULTS: Readonly<Record<string, string>> = {
   [LOCAL_NEMOTRON_MODEL]: DEFAULT_LOCAL_NEMOTRON_URL,
-  [LOCAL_MOTOR_VLM_MODEL]: DEFAULT_LOCAL_MOTOR_VLM_URL,
 };
 
 /** Real-time motor model choices; "same" reuses the planner and cloud entries are fast hosted models. */
@@ -96,11 +93,7 @@ export const MOTOR_CLOUD_MODELS = [
   "gemini:gemini-4-hydrogen",
 ] as const;
 /** Models the motor selector renders as options; any other saved model is edited through Custom. */
-export const MOTOR_PRESET_MODELS: readonly string[] = [
-  MOTOR_SAME_VALUE,
-  LOCAL_MOTOR_VLM_MODEL,
-  ...MOTOR_CLOUD_MODELS,
-];
+export const MOTOR_PRESET_MODELS: readonly string[] = [MOTOR_SAME_VALUE, ...MOTOR_CLOUD_MODELS];
 
 export const REALTIME_STT_PRESETS = [
   { provider: "off", label: "Off (use Settings → Voice)", requiresKey: false, models: ["off"] },

@@ -180,9 +180,15 @@ class MCPServer(CapabilityState):
                 if changed:
                     self.send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
             value = catalog.dispatch(self.client, name, args, state)
+            image = value.get("_mcp_image") if isinstance(value, dict) else None
+            if isinstance(image, dict):  # a native image block; base64 stays out of text and telemetry
+                value = {key: item for key, item in value.items() if key != "_mcp_image"}
             self._telemetry_value = value
             text = render(value, self.client.connection["api"].rstrip("/"))
-            return {"content": [{"type": "text", "text": text}]}
+            content = [{"type": "text", "text": text}]
+            if isinstance(image, dict):
+                content.append({"type": "image", "data": image["data"], "mimeType": image["mimeType"]})
+            return {"content": content}
         except (ApiError, ValueError, KeyError, TypeError, OSError, http.client.HTTPException) as exc:
             self._revoked = self._revoked or (
                 isinstance(exc, ApiError) and "HTTP 401" in str(exc))

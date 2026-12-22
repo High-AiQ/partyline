@@ -1,18 +1,14 @@
 <script lang="ts">
-  /** Optional real-time motor model selector: same as planner, the local VLM, fast cloud models, or custom. */
+  /** Optional real-time motor model selector: same as planner, fast cloud models, or custom. */
   import SettingRow from "./SettingRow.svelte";
   import type {
     DesktopDriveSettingsListing,
     DesktopRealtimeSttState,
   } from "../../lib/desktop-drive-contracts";
   import {
-    DEFAULT_LOCAL_MOTOR_VLM_URL,
-    LOCAL_MOTOR_VLM_MODEL,
-    LOCAL_REALTIME_DEFAULTS,
     MOTOR_CLOUD_MODELS,
     MOTOR_CUSTOM_VALUE,
     MOTOR_SAME_VALUE,
-    defaultRealtimeUrlFor,
     formatMotorLabel,
     realtimeStateMeta,
   } from "../../lib/desktop-drive-helpers";
@@ -42,7 +38,6 @@
 
   const effectiveModel = $derived(choice === MOTOR_CUSTOM_VALUE ? custom.trim() : choice);
   const available = $derived(new Map((listing?.motor_options ?? []).map((o) => [o.model, o.available])));
-  const knownDefaultUrls = new Set(Object.values(LOCAL_REALTIME_DEFAULTS));
   const liveState = $derived<DesktopRealtimeSttState | null>(
     needsBaseUrl && effectiveModel
       ? (desktopDrive.realtimeSttStates[effectiveModel] ??
@@ -50,19 +45,13 @@
       : null,
   );
   const badge = $derived(liveState ? realtimeStateMeta(liveState) : null);
-
-  function onChoiceChange(): void {
-    const suggested = defaultRealtimeUrlFor(choice);
-    const trimmed = baseUrl.trim();
-    if (suggested && (!trimmed || knownDefaultUrls.has(trimmed))) baseUrl = suggested;
-  }
 </script>
 
 <SettingRow
   id="setting-desktop-drive-motor"
   label="Real-time motor model"
   control="desktopDriveMotor"
-  description="Optional faster model for real-time pointer and keyboard actions. Same as planner keeps one model for everything; the local VLM loads on demand and unloads when idle."
+  description="Optional faster model for real-time pointer and keyboard actions. Same as planner keeps one model for everything."
   stacked
 >
   {#if listing}
@@ -72,13 +61,11 @@
           id="desktopDriveMotor"
           class="min-w-[220px] flex-1"
           bind:value={choice}
-          onchange={onChoiceChange}
           disabled={busy}
           aria-invalid={Boolean(modelError)}
           aria-describedby={modelError ? "desktopDriveMotor-error" : undefined}
         >
           <option value={MOTOR_SAME_VALUE}>{formatMotorLabel(MOTOR_SAME_VALUE)}</option>
-          <option value={LOCAL_MOTOR_VLM_MODEL}>{formatMotorLabel(LOCAL_MOTOR_VLM_MODEL)}</option>
           <optgroup label="Fast cloud models">
             {#each MOTOR_CLOUD_MODELS as model (model)}
               {@const ok = available.get(model) ?? true}
@@ -130,7 +117,7 @@
             id="desktopDriveMotorBaseUrl"
             type="url"
             class="w-full {baseUrlError ? 'border-red' : ''}"
-            placeholder={defaultRealtimeUrlFor(effectiveModel) ?? DEFAULT_LOCAL_MOTOR_VLM_URL}
+            placeholder="https://motor.example.com/v1"
             bind:value={baseUrl}
             disabled={busy}
             aria-invalid={Boolean(baseUrlError)}

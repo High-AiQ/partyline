@@ -23,9 +23,20 @@ STOP_PHRASES = frozenset((
     "nevermind", "never mind that"))
 
 
+STOP_TARGETS = frozenset((
+    "moving", "scrolling", "clicking", "typing", "playing", "turning", "shooting", "walking", "running",
+    "driving", "pressing", "now", "please", "everything", "that", "this", "already", "it"))
+
+
 def is_stop_command(text: str) -> bool:
-    """True when the whole utterance is a bare stop/pause/cancel phrase (no LLM needed)."""
-    return " ".join(re.sub(r"[.!?,]", " ", (text or "").lower()).split()) in STOP_PHRASES
+    """True when the whole utterance is a short stop/pause/cancel phrase (no LLM needed)."""
+    phrase = " ".join(re.sub(r"[.!?,]", " ", (text or "").lower()).split())
+    if phrase in STOP_PHRASES or phrase == "freeze":
+        return True
+    words = phrase.split()
+    if words[:2] == ["please", "stop"]:
+        words = words[1:]
+    return 2 <= len(phrase.split()) <= 3 and words[0] == "stop" and all(w in STOP_TARGETS for w in words[1:])
 
 
 def instant(text):

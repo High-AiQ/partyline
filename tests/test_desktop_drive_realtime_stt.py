@@ -1607,6 +1607,8 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.session.owner = Owner(
             owner_label="agent-1", device_id="d", user_id=1, conv_id="c", attachment_id="att-1",
         )
+        self.hub.runtime.db.get_attachment.return_value = {
+            "status": "running", "conv_id": "c", "runtime_owner": None}
         self.hub.runtime.db.get_setting.return_value = DriveSettings(decision_model="local").model_dump_json()
         in_plan = asyncio.Event()
         finish_plan = asyncio.Event()
@@ -2016,7 +2018,7 @@ class LocalRealtimeSupervisorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resolve_launcher(LOCAL_MOTOR_VLM_MODEL), ["/bin/echo", "mapped-vlm"])
             self.assertEqual(resolve_launcher(LOCAL_NEMOTRON_MODEL), ["/bin/echo", "nemotron"])
         with patch.dict(os.environ, {"PARTYLINE_LOCAL_VLM_CMD": "/bin/echo env-vlm"}, clear=True):
-            self.assertEqual(resolve_launcher(LOCAL_MOTOR_VLM_MODEL), ["/bin/echo", "env-vlm"])
+            self.assertIsNone(resolve_launcher(LOCAL_MOTOR_VLM_MODEL))
 
     async def test_on_demand_spawn_idle_unload_reuse_and_shutdown(self):
         with tempfile.TemporaryDirectory() as tmp:

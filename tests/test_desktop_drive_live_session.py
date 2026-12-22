@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from partyline.desktop_drive_audio_stream import SessionAudioBridge, create_realtime_stream
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_instant import (
-    execute_live_tool, live_steer, open_live, release_live, stop_driving)
+    execute_live_tool, is_stop_command, live_steer, open_live, release_live, stop_driving)
 from partyline.desktop_drive_live_session import (
     LiveMultimodalSession, is_live_multimodal_model, live_callbacks, live_tools, realtime_ready)
 from partyline.desktop_drive_protocol import Ack, decode_binary
@@ -108,6 +108,21 @@ def make_live(settings, ws, **kw):
 
     kw.setdefault("on_partial", AsyncMock())
     return LiveMultimodalSession(settings, connect=connect, **kw), seen
+
+
+class StopCommandTests(unittest.TestCase):
+    def test_natural_short_stop_phrases_are_stops(self):
+        for phrase in ("Stop moving", "stop scrolling", "Stop clicking.", "stop playing", "Stop typing!",
+                       "Please stop", "please stop moving", "Stop that", "Stop now", "stop it now",
+                       "stop everything", "Freeze", "stop"):
+            self.assertTrue(is_stop_command(phrase), phrase)
+
+    def test_stop_directives_and_other_text_are_not_stops(self):
+        for phrase in ("stop at the bottom", "find the stop sign", "don't stop", "stop at the next heading",
+                       "stop by the website", "stop light", "stop scrolling at the footer", "freeze frame",
+                       "please", "stop moving the mouse to the left", "Please stop moving now",
+                       "please stop scrolling now"):
+            self.assertFalse(is_stop_command(phrase), phrase)
 
 
 class ModelAndToolsTests(unittest.TestCase):
