@@ -8,7 +8,7 @@ import json
 from contextlib import suppress
 from urllib.parse import quote
 
-from .desktop_drive_commands import GRAMMAR
+from .desktop_drive_realtime_grammar import planner_grammar, realtime_dispatch_ready
 from .desktop_drive_settings import key_for
 from .desktop_drive_stream_parser import OPENAI_RESPONSE_ERRORS, StreamParser
 from .desktop_drive_tools import tools_for_vendor
@@ -49,9 +49,10 @@ def _request(
     key = key_for(vendor)
     if not key and vendor != "openai-compatible":
         raise MissingProviderKeyError(vendor)
-    grammar = GRAMMAR if system_prompt is None else system_prompt
+    rt_ready = realtime_dispatch_ready()
+    grammar = planner_grammar(include_realtime=rt_ready) if system_prompt is None else system_prompt
     caption = _zoom_caption(zoom_region) if zoom_b64 else None
-    tools = tools_for_vendor(vendor) if tools_override is None else tools_override
+    tools = tools_for_vendor(vendor, include_realtime=rt_ready) if tools_override is None else tools_override
     z_txt = {"openai": "input_text", "gemini": None}.get(vendor, "text")
     zoom_items = ([{"text": caption} if z_txt is None else {"type": z_txt, "text": caption},
                    _img_part(vendor, zoom_b64)] if zoom_b64 else [])
@@ -140,8 +141,9 @@ async def stream_plan(
                     continue
                 response.raise_for_status()
                 usage_pending = True
+                lines = response.aiter_lines()
                 try:
-                    async for line in response.aiter_lines():
+                    async for line in lines:
                         if not line:
                             event_name = None
                         elif line.startswith("event:"):
@@ -164,7 +166,7 @@ async def stream_plan(
                             and usage_pending and not completed and parser.usage_dict() is None):
                         with suppress(Exception):
                             async with asyncio.timeout(0.5):
-                                async for line in response.aiter_lines():
+                                async for line in lines:
                                     if not line:
                                         event_name = None
                                     elif line.startswith("event:"):

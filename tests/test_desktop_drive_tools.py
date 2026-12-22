@@ -8,6 +8,8 @@ from partyline.desktop_drive_commands import GRAMMAR, KNOWN_VERBS, MAX_NOTE_TEXT
 from partyline.desktop_drive_realtime_grammar import (
     REALTIME_GRAMMAR,
     REALTIME_TOOL_NAMES,
+    planner_grammar,
+    realtime_dispatch_ready,
     realtime_tools_for_vendor as grammar_realtime_tools,
 )
 from partyline.desktop_drive_tools import (
@@ -19,6 +21,7 @@ from partyline.desktop_drive_tools import (
     gemini_tools,
     openai_tools,
     realtime_tools_for_vendor,
+    tools_for_vendor,
     validate_tool_call,
 )
 
@@ -123,8 +126,8 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             ("clear_overlay", None, ("clear", {})),
             ("done", {"text": "All set"}, ("done", {"text": "All set"})),
             ("move_relative", {"dx": -4000, "dy": 4000}, ("move_relative", {"dx": -4000, "dy": 4000})),
-            ("move_relative", {"dx": 12.6, "dy": -3.2}, ("move_relative", {"dx": 13, "dy": -3})),
-            ("key_burst", {"key": "Ctrl + E", "ms": 120.4}, ("key_burst", {"key": "ctrl+e", "ms": 120})),
+            ("move_relative", {"dx": 12, "dy": -3}, ("move_relative", {"dx": 12, "dy": -3})),
+            ("key_burst", {"key": "Ctrl + E", "ms": 120}, ("key_burst", {"key": "ctrl+e", "ms": 120})),
             ("key_burst", {"key": "space", "ms": 10}, ("key_burst", {"key": "space", "ms": 10})),
             ("key_burst", {"key": "e", "ms": 2000}, ("key_burst", {"key": "e", "ms": 2000})),
             ("set_keys", {"keys": []}, ("set_keys", {"keys": []})),
@@ -177,11 +180,16 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             ("clear_overlay", {"extra": True}),
             ("move_relative", {"dx": 4001, "dy": 0}),
             ("move_relative", {"dx": 0, "dy": -4001}),
+            ("move_relative", {"dx": 12.6, "dy": 0}),
+            ("move_relative", {"dx": 0, "dy": -3.2}),
+            ("move_relative", {"dx": 12.0, "dy": 0}),
             ("move_relative", {"dx": True, "dy": 0}),
             ("move_relative", {"dx": float("nan"), "dy": 0}),
             ("move_relative", {"dx": 10}),
             ("key_burst", {"key": "e", "ms": 9}),
             ("key_burst", {"key": "e", "ms": 2001}),
+            ("key_burst", {"key": "e", "ms": 120.4}),
+            ("key_burst", {"key": "e", "ms": 100.0}),
             ("key_burst", {"key": ";rm -rf", "ms": 100}),
             ("key_burst", {"key": "e", "ms": True}),
             ("set_keys", {"keys": "w"}),
@@ -232,8 +240,12 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
         for token in ("set_keys", "move_relative", "key_burst", "realtime_mode", "done"):
             self.assertIn(token, REALTIME_GRAMMAR)
         self.assertLess(len(REALTIME_GRAMMAR.split()), 220)
-        self.assertIn("realtime_mode(", GRAMMAR)
         self.assertIn("ctrl+t", GRAMMAR)
+        self.assertFalse(realtime_dispatch_ready())
+        self.assertEqual(len(tools_for_vendor("openai")), 17)
+        self.assertEqual(len(tools_for_vendor("openai", include_realtime=True)), 21)
+        self.assertNotIn("realtime_mode(", planner_grammar(include_realtime=False))
+        self.assertIn("realtime_mode(", planner_grammar(include_realtime=True))
 
 
 class CropRoiTests(unittest.TestCase):

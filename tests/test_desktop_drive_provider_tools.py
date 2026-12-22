@@ -116,18 +116,20 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(events, expected_events, model)
                 self.assertEqual(usages, [expected_usage], model)
 
-        self.assertEqual(len(seen_bodies["openai"]["tools"]), 21)
+        # Default planner gates realtime tools/prompt until protocol+loop dispatch are wired.
+        self.assertEqual(len(seen_bodies["openai"]["tools"]), 17)
+        self.assertNotIn("realtime_mode(", seen_bodies["openai"]["input"][0]["content"][0]["text"])
         self.assertEqual(seen_bodies["openai"]["tool_choice"], "required")
         self.assertEqual(seen_bodies["openai"]["reasoning"], {"effort": "low"})
-        self.assertEqual(len(seen_bodies["anthropic"]["tools"]), 21)
+        self.assertEqual(len(seen_bodies["anthropic"]["tools"]), 17)
         self.assertEqual(seen_bodies["anthropic"]["tool_choice"], {"type": "any"})
-        self.assertEqual(len(seen_bodies["gemini"]["tools"][0]["functionDeclarations"]), 21)
+        self.assertEqual(len(seen_bodies["gemini"]["tools"][0]["functionDeclarations"]), 17)
         self.assertEqual(seen_bodies["gemini"]["toolConfig"], {"functionCallingConfig": {"mode": "ANY"}})
         self.assertEqual(
             seen_bodies["gemini"]["generationConfig"],
             {"thinkingConfig": {"thinkingBudget": 0}},
         )
-        self.assertEqual(len(seen_bodies["openrouter"]["tools"]), 21)
+        self.assertEqual(len(seen_bodies["openrouter"]["tools"]), 17)
         self.assertEqual(seen_bodies["openrouter"]["tool_choice"], "required")
         self.assertEqual(seen_bodies["openrouter"]["stream_options"], {"include_usage": True})
 
@@ -260,16 +262,24 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
             'event: response.incomplete\n'
             'data: {"type":"response.incomplete"}\n\n'
         )
-        unfinished = []
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=oa_unfinished))
-        ) as client:
-            with self.assertRaises(ValueError):
-                async for item in stream_plan(
-                    client, DriveSettings(planner_model="openai:gpt-6-luna"), "prompt", b"jpeg",
-                ):
-                    unfinished.append(item)
-        self.assertEqual(unfinished, [])
+        oa_bad_status = (
+            'event: response.output_item.done\n'
+            'data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call",'
+            '"status":"incomplete","name":"click","arguments":"{\\"x\\":10,\\"y\\":20}"}}\n\n'
+            'event: response.completed\n'
+            'data: {"type":"response.completed"}\n\n'
+        )
+        for sse in (oa_unfinished, oa_bad_status):
+            unfinished = []
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(lambda _r, text=sse: httpx.Response(200, text=text))
+            ) as client:
+                with self.assertRaises(ValueError):
+                    async for item in stream_plan(
+                        client, DriveSettings(planner_model="openai:gpt-6-luna"), "prompt", b"jpeg",
+                    ):
+                        unfinished.append(item)
+            self.assertEqual(unfinished, [])
 
         # Gemini MAX_TOKENS candidate fails closed.
         gm_max = 'data: {"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[]}}]}\n\n'
@@ -331,6 +341,54 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(early_usages, [{
             "input_tokens": 99, "cached_tokens": 0, "output_tokens": 33, "provider_cost_usd": None,
         }])
+
+        # Two-chunk non-replayable AsyncByteStream: closing after chunk 1 continues the SAME
+        # iterator (never calling response.aiter_lines() twice) and captures chunk 2 usage.
+        class TwoChunkStream(httpx.AsyncByteStream):
+            def __init__(self, chunks: list[bytes]):
+                self._chunks = chunks
+
+            async def __aiter__(self):
+                for chunk in self._chunks:
+                    yield chunk
+
+        chunk1 = (
+            b'event: response.output_item.done\n'
+            b'data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call",'
+            b'"status":"completed","name":"click","arguments":"{\\"x\\":5,\\"y\\":6}"}}\n\n'
+        )
+        chunk2 = done_ev(77, 19).encode()
+        chunk_usages = []
+        stream_transport = httpx.MockTransport(
+            lambda _r: httpx.Response(200, stream=TwoChunkStream([chunk1, chunk2]))
+        )
+        async with httpx.AsyncClient(transport=stream_transport) as client:
+            gen = stream_plan(
+                client, DriveSettings(planner_model="openai:gpt-6.1-terra"), "prompt", b"jpeg",
+                on_usage=chunk_usages.append,
+            )
+            first = await anext(gen)
+            self.assertEqual(first, ToolCall("click", {"x": 5, "y": 6}))
+            self.assertEqual(chunk_usages, [])
+            await gen.aclose()
+        self.assertEqual(chunk_usages, [{
+            "input_tokens": 77, "cached_tokens": 0, "output_tokens": 19, "provider_cost_usd": None,
+        }])
+
+        # When realtime dispatch is ready, default planner advertises all 21 tools and realtime_mode prompt.
+        wired_body = {}
+
+        def capture_wired(request):
+            wired_body.update(json.loads(request.content))
+            return httpx.Response(200, text=done_ev(10, 5))
+
+        with patch("partyline.desktop_drive_providers.realtime_dispatch_ready", return_value=True):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(capture_wired)) as client:
+                _ = [item async for item in stream_plan(
+                    client, DriveSettings(planner_model="openai:gpt-6.1-terra"), "prompt", b"jpeg",
+                )]
+        self.assertEqual(len(wired_body["tools"]), 21)
+        self.assertIn("realtime_mode(", wired_body["input"][0]["content"][0]["text"])
 
     @patch.dict(os.environ, {"OPENAI_API_KEY": "oa-k", "GEMINI_API_KEY": "gm-k"})
     async def test_fast_mode_reasoning_and_thinking_fallbacks_and_overrides(self):

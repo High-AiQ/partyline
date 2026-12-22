@@ -17,7 +17,7 @@ from .desktop_drive_commands import (
 )
 from .desktop_drive_realtime_grammar import (
     REALTIME_TOOL_NAMES, REALTIME_TOOL_SPECS, REALTIME_TOOL_TO_VERB,
-    format_tools_for_vendor, validate_realtime_tool,
+    format_tools_for_vendor, realtime_dispatch_ready, validate_realtime_tool,
 )
 
 MIN_ROI_IMAGE_SIDE = 16
@@ -80,27 +80,29 @@ _TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
      {"text": {"type": "string"}}, ["text"]),
     *REALTIME_TOOL_SPECS,
 )
+_CORE_SPECS = tuple(spec for spec in _TOOL_SPECS if spec[0] not in REALTIME_TOOL_TO_VERB)
 _REALTIME_SPECS = tuple(spec for spec in _TOOL_SPECS if spec[0] in REALTIME_TOOL_NAMES)
 
 
-def openai_tools() -> list[dict]:
-    return format_tools_for_vendor("openai", _TOOL_SPECS)
+def openai_tools(*, include_realtime: bool = True) -> list[dict]:
+    return tools_for_vendor("openai", include_realtime=include_realtime)
 
 
-def anthropic_tools() -> list[dict]:
-    return format_tools_for_vendor("anthropic", _TOOL_SPECS)
+def anthropic_tools(*, include_realtime: bool = True) -> list[dict]:
+    return tools_for_vendor("anthropic", include_realtime=include_realtime)
 
 
-def gemini_tools() -> list[dict]:
-    return format_tools_for_vendor("gemini", _TOOL_SPECS)
+def gemini_tools(*, include_realtime: bool = True) -> list[dict]:
+    return tools_for_vendor("gemini", include_realtime=include_realtime)
 
 
-def chat_completions_tools() -> list[dict]:
-    return format_tools_for_vendor("chat", _TOOL_SPECS)
+def chat_completions_tools(*, include_realtime: bool = True) -> list[dict]:
+    return tools_for_vendor("chat", include_realtime=include_realtime)
 
 
-def tools_for_vendor(vendor: str) -> list[dict]:
-    return format_tools_for_vendor(vendor, _TOOL_SPECS)
+def tools_for_vendor(vendor: str, *, include_realtime: bool | None = None) -> list[dict]:
+    enabled = realtime_dispatch_ready() if include_realtime is None else include_realtime
+    return format_tools_for_vendor(vendor, _TOOL_SPECS if enabled else _CORE_SPECS)
 
 
 def realtime_tools_for_vendor(vendor: str) -> list[dict]:
@@ -114,9 +116,9 @@ def _check_keys(args: dict, required: set[str], optional: set[str] = frozenset()
 
 
 def _finite_number(raw) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise ValueError("invalid numeric argument")
-    if isinstance(raw, float) and not math.isfinite(raw):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or (
+        isinstance(raw, float) and not math.isfinite(raw)
+    ):
         raise ValueError("invalid numeric argument")
     return float(raw)
 
@@ -134,9 +136,9 @@ def _scroll_delta(raw) -> int:
     if (isinstance(raw, bool) or not isinstance(raw, (int, float))
             or (isinstance(raw, float) and not math.isfinite(raw)) or abs(raw) > 10000):
         raise ValueError("invalid scroll")
-    if abs(raw) <= 100:
-        return round(raw)
-    return max(1, min(100, round(abs(raw) / 60))) * (1 if raw > 0 else -1)
+    return round(raw) if abs(raw) <= 100 else (
+        max(1, min(100, round(abs(raw) / 60))) * (1 if raw > 0 else -1)
+    )
 
 
 def validate_tool_call(
@@ -193,9 +195,7 @@ def validate_tool_call(
         return "zoom", {"x": clamp_coord(args["x"], width), "y": clamp_coord(args["y"], height),
                         "width": clamp_zoom_dim(raw_w, MIN_ZOOM_W, width),
                         "height": clamp_zoom_dim(raw_h, MIN_ZOOM_H, height)}
-    if (rt := validate_realtime_tool(
-        verb, args, check_keys=_check_keys, finite_number=_finite_number, max_text_len=MAX_TEXT_LEN,
-    )) is not None:
+    if (rt := validate_realtime_tool(verb, args, check_keys=_check_keys, max_text_len=MAX_TEXT_LEN)):
         return rt
     raise ValueError("unknown tool")
 

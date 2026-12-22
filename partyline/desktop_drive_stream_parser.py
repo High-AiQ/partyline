@@ -89,6 +89,8 @@ class StreamParser:
     def _emit_openai_fn(self, item, fallback_key: str) -> ToolCall | None:
         if not isinstance(item, dict) or item.get("type") != "function_call":
             return None
+        if (status := item.get("status")) is not None and status != "completed":
+            raise ValueError("planner stream failed")
         key = str(item.get("id") or item.get("call_id") or fallback_key)
         if key in self.emitted:
             return None

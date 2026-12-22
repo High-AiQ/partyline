@@ -104,6 +104,15 @@ def is_live_multimodal_model(model: str) -> bool:
     )
 
 
+def live_multimodal_transport_ready(provider: str) -> bool:
+    """Return True once the live multimodal transport for provider is wired."""
+    if provider not in ("openai", "gemini"):
+        return False
+    from . import desktop_drive_realtime_stt as rt_stt
+
+    return provider in getattr(rt_stt, "LIVE_MULTIMODAL_PROVIDERS", ())
+
+
 def realtime_stt_configured(settings: "DriveSettings") -> bool:
     model = settings.realtime_stt_model
     if model == "off":
@@ -111,8 +120,12 @@ def realtime_stt_configured(settings: "DriveSettings") -> bool:
     if model == "fake" or model.startswith("fake:"):
         return True
     provider = model.split(":", 1)[0]
-    if provider in ("openai", "gemini"):
-        return bool(key_for(provider))
+    if is_live_multimodal_model(model):
+        return live_multimodal_transport_ready(provider) and bool(key_for(provider))
+    if provider == "openai":
+        return bool(key_for("openai"))
+    if provider == "gemini":
+        return live_multimodal_transport_ready("gemini") and bool(key_for("gemini"))
     if provider == "openai-compatible":
         return bool(settings.realtime_stt_base_url)
     return False
@@ -183,7 +196,10 @@ class DriveSettings(BaseModel):
 
     def listing(self, db, *, realtime_states: dict[str, dict] | None = None):
         providers = [name for name in KEYS if key_for(name)]
-        rt_providers = [name for name in ("openai", "gemini") if key_for(name)]
+        rt_providers = [
+            name for name in ("openai", "gemini")
+            if key_for(name) and (name == "openai" or live_multimodal_transport_ready(name))
+        ]
         states = dict(realtime_states) if realtime_states is not None else {
             model: {"state": "not_loaded", "detail": None} for model in local_realtime_targets(self)
         }
@@ -210,8 +226,13 @@ class DriveSettings(BaseModel):
             "realtime_stt_options": [
                 {
                     "model": model,
-                    "available": True if model == "off" or model.startswith("openai-compatible:")
-                    else model.split(":", 1)[0] in rt_providers,
+                    "available": (
+                        True if model == "off" or model.startswith("openai-compatible:")
+                        else (live_multimodal_transport_ready(model.split(":", 1)[0])
+                              and bool(key_for(model.split(":", 1)[0])))
+                        if is_live_multimodal_model(model)
+                        else model.split(":", 1)[0] in rt_providers
+                    ),
                 }
                 for model in REALTIME_STTS
             ],

@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from .desktop_drive_commands import MAX_NOTE_TEXT, validate_key
+from .desktop_drive_commands import GRAMMAR, MAX_NOTE_TEXT, validate_key
 
 MAX_REL_MOVE = 4000
 MIN_KEY_BURST_MS, MAX_KEY_BURST_MS = 10, 2000
 MAX_SET_KEYS = 8
+
+REALTIME_MODE_PROMPT = (
+    "\n- Call realtime_mode(enabled=True, objective=...) as soon as a real-time game or continuous "
+    "interactive viewport is loaded/focused so control switches to high-FPS continuous motor mode."
+)
+
+
+def planner_grammar(*, include_realtime: bool = False) -> str:
+    return GRAMMAR + REALTIME_MODE_PROMPT if include_realtime else GRAMMAR
 
 REALTIME_GRAMMAR = """You are a high-FPS real-time desktop controller driving a live game or viewport.
 Every frame is live; respond immediately with 1-3 tool calls and zero narration.
@@ -79,22 +88,44 @@ def format_tools_for_vendor(
             for n, d, p, r in specs]
 
 
+def _strict_int(raw, msg: str) -> int:
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(msg)
+    return raw
+
+
+def realtime_dispatch_ready() -> bool:
+    """Return True only once protocol Command.verb and drive loop wire realtime mode."""
+    from typing import get_args
+    from . import desktop_drive_loop
+    from .desktop_drive_protocol import Command
+
+    verbs = set(get_args(Command.model_fields["verb"].annotation))
+    if not {"move_relative", "key_burst", "set_keys"}.issubset(verbs):
+        return False
+    return any(
+        hasattr(desktop_drive_loop, attr)
+        for attr in ("REALTIME_MODE_SUPPORTED", "REALTIME_GRAMMAR", "realtime_tools_for_vendor")
+    )
+
+
 def validate_realtime_tool(
-    verb: str, args: dict, *, check_keys, finite_number, max_text_len: int,
+    verb: str, args: dict, *, check_keys, max_text_len: int,
 ) -> tuple[str, dict] | None:
     if verb == "move_relative":
         check_keys(args, {"dx", "dy"})
-        dx, dy = finite_number(args["dx"]), finite_number(args["dy"])
+        dx = _strict_int(args["dx"], "invalid move_relative")
+        dy = _strict_int(args["dy"], "invalid move_relative")
         if abs(dx) > MAX_REL_MOVE or abs(dy) > MAX_REL_MOVE:
             raise ValueError("invalid move_relative")
-        return "move_relative", {"dx": round(dx), "dy": round(dy)}
+        return "move_relative", {"dx": dx, "dy": dy}
     if verb == "key_burst":
         check_keys(args, {"key", "ms"})
         key = validate_key("press", args["key"])
-        ms = finite_number(args["ms"])
+        ms = _strict_int(args["ms"], "invalid key_burst")
         if not MIN_KEY_BURST_MS <= ms <= MAX_KEY_BURST_MS:
             raise ValueError("invalid key_burst")
-        return "key_burst", {"key": key, "ms": round(ms)}
+        return "key_burst", {"key": key, "ms": ms}
     if verb == "set_keys":
         check_keys(args, {"keys"})
         raw_keys = args["keys"]
