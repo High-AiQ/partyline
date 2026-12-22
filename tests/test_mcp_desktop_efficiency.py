@@ -776,6 +776,39 @@ class DesktopMcpDietTests(unittest.TestCase):
         still_unchanged = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
         self.assertIs(still_unchanged["elements_unchanged"], True)
 
+    def test_budget_snapshot_preserves_bounded_executed_summary_on_large_failed_batch(self):
+        steps = [{"verb": "type", "args": {"text": f"step-{i}-" + "x" * 4089}} for i in range(5)]
+        click = {"kind": "click", "x": 120, "y": 240, "ts": 500.0, "age_s": 0.1}
+        payload = {
+            "ok": False,
+            "status": "error",
+            "summary": "Desktop action failed",
+            "executed": list(steps),
+            "user_clicks": [click],
+            "held": [],
+        }
+        client = StubDesktopClient(lambda *_: dict(payload))
+        result = tools_desktop.call(client, "desktop_act", {
+            "actions": [{"name": "type_text", "args": {"text": "a"}}] * 6})
+        self.assertIs(result["ok"], False)
+        self.assertIs(result["response_truncated"], True)
+        self.assertEqual(result["user_clicks"], [click])
+        self.assertEqual(len(result["executed"]), 5)
+        for idx, entry in enumerate(result["executed"]):
+            self.assertEqual(entry["verb"], "type")
+            self.assertIs(entry["args_truncated"], True)
+            self.assertTrue(entry["args"]["text"].startswith(f"step-{idx}-"))
+            self.assertTrue(entry["args"]["text"].endswith("\u2026"))
+            self.assertEqual(len(entry["args"]["text"]), 60)
+        encoded = json.dumps(json.dumps(result, ensure_ascii=True), ensure_ascii=True)
+        self.assertLessEqual(len(encoded), 19_000)
+
+        # Fallback: if even bounded executed entries exceed 19,000 bytes, executed is still dropped.
+        huge = {"ok": False, "executed": [{"verb": "click", "args": {"x": i, "y": i}} for i in range(500)]}
+        budget_snapshot(huge)
+        self.assertNotIn("executed", huge)
+        self.assertIs(huge["response_truncated"], True)
+
 
 if __name__ == "__main__":
     unittest.main()
