@@ -39,6 +39,7 @@ class UIATests(AgentOpsCase):
         import threading
 
         from partyline.mcp.client import PartylineClient
+        from partyline.mcp.desktop_format import reset_tracker
         from partyline.mcp.tools_desktop import call
         from tests.test_mcp import Connection, Response
 
@@ -56,6 +57,7 @@ class UIATests(AgentOpsCase):
             acted = await ops.act(self.session, None, act_body(("wait", {"ms": 1})))
         for op, snapshot, args in (("desktop_look", looked, {}),
                                    ("desktop_act", acted, {"actions": [{"name": "wait"}]})):
+            reset_tracker()
             self.assertIs(snapshot["elements_truncated"], True)
             client = PartylineClient.__new__(PartylineClient)
             client.connection = {"conversation_id": "home", "token": "test"}
@@ -141,6 +143,7 @@ class UIATests(AgentOpsCase):
 
         from partyline.desktop_drive_protocol import decode_binary
         from partyline.mcp.client import PartylineClient
+        from partyline.mcp.desktop_format import reset_tracker
         from partyline.mcp.tools_desktop import call
         from tests.test_desktop_drive_engine import frame
         from tests.test_mcp import Connection, Response
@@ -164,13 +167,14 @@ class UIATests(AgentOpsCase):
         with patch.object(self.session, "_send_raw", side_effect=send), patch.object(
                 ops, "_persist", AsyncMock(return_value={"id": "m"})):
             for op in ("desktop_look", "desktop_act"):
+                reset_tracker()
                 if op == "desktop_look":
                     snapshot = await ops.look(self.session, "store", ops.LookIn(max_image_bytes=1_300_000))
                     args = {}
                 else:
                     snapshot = await ops.act(self.session, "store", act_body(
                         ("wait", {"ms": 1}), max_image_bytes=1_300_000))
-                    args = {"actions": [{"name": "wait"}], "include_image": True}
+                    args = {"actions": [{"name": "wait"}], "include_image": True, "include_elements": True}
                 raw = json.dumps(snapshot).encode()
                 self.assertLess(len(raw), 2_097_152)
                 client = PartylineClient.__new__(PartylineClient)

@@ -3,11 +3,25 @@
 from urllib.parse import quote
 
 from ..desktop_drive_uia import budget_snapshot, compact_snapshot
+from .desktop_format import default_formatter
 
 OPERATIONS = {"desktop_request": "request", "desktop_drive": "drive", "desktop_look": "look",
-              "desktop_act": "act", "desktop_release": "release"}
+              "desktop_act": "act", "desktop_find": "find", "desktop_release": "release"}
 MIN_UIA_ELEMENTS_TO_OMIT_IMAGE = 3
 UIA_IMAGE_OMITTED = "UIA controls returned; pass include_image=true or call desktop_look if you need pixels"
+
+
+def _crop_schema(description):
+    return {
+        "type": "object",
+        "description": description,
+        "properties": {
+            "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0},
+            "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1},
+        },
+        "required": ["x", "y", "width", "height"],
+        "additionalProperties": False,
+    }
 
 
 def tool_list():
@@ -15,6 +29,11 @@ def tool_list():
         return {"name": name, "description": description, "inputSchema": {
             "type": "object", "properties": properties, "required": required, "additionalProperties": False}}
 
+    crop = _crop_schema(
+        "Crop the screenshot to {x, y, width, height} around just the relevant window, form, "
+        "table or region. Preferred over a full-screen screenshot: saves image tokens and "
+        "keeps small text sharp."
+    )
     elements = {"include_elements": {"type": "boolean", "default": True, "description":
                 "Windows UI Automation controls as compact one-line strings, "
                 'Role "Name" (cx,cy) with exact click coordinates; pass false when you only need pixels.'},
@@ -32,30 +51,28 @@ def tool_list():
              "you are inspecting instead of a full-screen screenshot: fewer image tokens and sharper "
              "small text. Pass include_image=false when the UIA elements already give the text and "
              "(cx, cy) click coordinates you need. Read-only.", {
-                 "crop": {"type": "object", "description":
-                     "Crop the screenshot to {x, y, width, height} around just the relevant window, form, "
-                     "table or region. Preferred over a full-screen screenshot: saves image tokens and "
-                     "keeps small text sharp.", "properties": {
-                     "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0},
-                     "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}},
-                     "required": ["x", "y", "width", "height"], "additionalProperties": False},
+                 "crop": crop,
                  "include_image": {"type": "boolean", "default": True, "description":
                      "Attach a screenshot (default true). Pass false once you know the layout and only "
                      "need updated UIA control text/coordinates (saves tokens)."},
                  **elements}, []),
-        tool("desktop_act", "Batch up to 12 related desktop steps (e.g. click, select-all, type_text, "
-             "Tab, click) in one call instead of one action per turn. All steps are validated first, "
-             "then run in order before looking. By default (include_image omitted), returns UIA controls "
-             "without re-attaching a screenshot when UIA controls are available (falls back to attaching "
-             "the screenshot on canvas/game/non-UIA screens); pass include_image=true to force pixels, "
-             "include_image=false to skip pixels, or look_after=false between chained action batches. "
-             "To verify a small region afterwards, prefer desktop_look(crop={x,y,width,height}) over "
+        tool("desktop_act", "Batch up to 12 related desktop steps (e.g. click_element, type_text, "
+             "wait_for) in one call instead of one action per turn. All steps are validated first, "
+             "then run in order before looking. Prefer click_element "
+             "({name, role?, index?, exact?, button?, double?, crop?}) over raw (x, y) clicks on "
+             "dynamic pages, and wait_for ({text?, gone?, url_contains?, role?, timeout_ms?}) over "
+             "blind wait chains. By default (include_image omitted), returns UIA controls (or a compact "
+             "diff on the same page) without re-attaching a screenshot when UIA controls are available "
+             "(falls back to attaching the screenshot on canvas/game/non-UIA screens); pass "
+             "include_image=true to force pixels, include_image=false to skip pixels, or "
+             "look_after=false between chained action batches. To verify a small region afterwards, "
+             "pass crop={x,y,width,height} or desktop_look(crop={x,y,width,height}) over "
              "a full-screen screenshot. "
-             "Names: click, double_click, move, drag, scroll, type_text, press_key, hold_key, "
-             "release_key, wait, key_burst, set_keys, move_relative, overlay, clear_overlay, say. "
-             "A person can interrupt.", {
+             "Names: click_element, wait_for, click, double_click, move, drag, scroll, type_text, "
+             "press_key, hold_key, release_key, wait, key_burst, set_keys, move_relative, overlay, "
+             "clear_overlay, say. A person can interrupt.", {
                  "actions": {"type": "array", "minItems": 1, "maxItems": 12, "description":
-                     "Batch up to 12 related steps (e.g. click, select-all, type_text, Tab, click) "
+                     "Batch up to 12 related steps (e.g. click_element, type_text, wait_for) "
                      "to run in order in one call instead of one action per turn.",
                      "items": {
                          "type": "object",
@@ -68,8 +85,23 @@ def tool_list():
                      "Omit to skip re-attaching a screenshot when UIA controls are available (falls back "
                      "to attaching pixels on canvas/game/non-UIA screens); pass true to force pixels or "
                      "false to skip pixels."},
+                 "crop": crop,
                  "timeout_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 300},
                  **elements}, ["actions"]),
+        tool("desktop_find", "Search visible accessibility controls by text/role without taking a "
+             "screenshot or dumping all controls. Returns matching compact controls with exact "
+             "(cx, cy) coordinates.", {
+                 "query": {"type": "string", "minLength": 1, "maxLength": 200, "description":
+                     "Text to match against control name or value."},
+                 "role": {"type": "string", "maxLength": 64, "description":
+                     "Optional UIA role filter (e.g. Button, Edit, Link, Tab)."},
+                 "exact": {"type": "boolean", "default": False, "description":
+                     "Require an exact text match instead of substring match."},
+                 "crop": _crop_schema(
+                     "Optional {x, y, width, height} region to restrict the control search."),
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description":
+                     "Maximum number of matching controls to return."},
+             }, ["query"]),
         tool("desktop_release", "Release your exclusive desktop grant.", {}, []),
     ]
 
@@ -81,12 +113,20 @@ def call(client, name, args):
     path = f"/api/conversations/{quote(client.home, safe='')}/desktop/{OPERATIONS[name]}"
     if name == "desktop_drive":
         return client.request("POST", path, args, timeout=args.get("timeout_s", 240) + 10)
+    if name == "desktop_find":
+        return client.request("POST", path, {**args, "compact": True})
     if name in ("desktop_look", "desktop_act"):
         auto_omit = name == "desktop_act" and "include_image" not in args
-        args = {**args, "max_image_bytes": MAX_IMAGE_BYTES, "compact": True}
+        payload = {**args, "max_image_bytes": MAX_IMAGE_BYTES, "compact": True}
         timeout = args.get("timeout_s", 60) + 15 if name == "desktop_act" else 30
-        return with_image(client.request("POST", path, args, timeout=timeout),
-                          auto_omit_image=auto_omit)
+        return with_image(
+            client.request("POST", path, payload, timeout=timeout),
+            auto_omit_image=auto_omit,
+            op=name,
+            explicit_image=args.get("include_image") is True,
+            explicit_elements=args.get("include_elements") is True,
+            cropped=bool(args.get("crop")),
+        )
     return client.request("POST", path, args)
 
 
@@ -97,13 +137,23 @@ def _has_rich_uia(value):
             and not value.get("elements_error"))
 
 
-def with_image(value, *, auto_omit_image=False):
+def with_image(value, *, auto_omit_image=False, op=None, explicit_image=False,
+               explicit_elements=False, cropped=False):
     """Hand the JPEG to the MCP server as an image block, keeping base64 out of the JSON text."""
     if isinstance(value, dict):
         image = value.pop("image_b64", None)
         compact_snapshot(value)
+        default_formatter.trim_noise(value, op=op)
         budget_snapshot(value)
-        if auto_omit_image and _has_rich_uia(value):
+        rich_uia = _has_rich_uia(value)
+        default_formatter.format_elements(
+            value,
+            op=op,
+            explicit_image=explicit_image,
+            explicit_elements=explicit_elements,
+            cropped=cropped,
+        )
+        if auto_omit_image and rich_uia:
             value["image_omitted"] = UIA_IMAGE_OMITTED
             return value
         if isinstance(image, str) and image:

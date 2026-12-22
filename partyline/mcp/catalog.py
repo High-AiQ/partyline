@@ -28,7 +28,7 @@ LISTING = (tools_usage, tools_turn_usage, tools_core, tools_captain, tools_tasks
 # Reached through extras(op, args): rare errands, or tools a client cannot be given later.
 EXTRAS_OPS = frozenset({
     "tool_usage", "turn_usage", "desktop_request", "desktop_drive", "desktop_look", "desktop_act",
-    "desktop_release",
+    "desktop_find", "desktop_release",
     "blender_request", "blender_exec", "blender_scene_info", "blender_render", "blender_screenshot",
     "blender_end", "render_check", "upload_3d_model", "upload_file",
     "offer_handover", "cancel_handover", "accept_handover", "complete_handover",

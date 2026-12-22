@@ -5,7 +5,7 @@ import json
 import unittest
 
 from partyline.desktop_drive_uia import budget_snapshot, compact_elements
-from partyline.mcp import tools_desktop
+from partyline.mcp import desktop_format, tools_desktop
 from partyline.mcp.server import MCPServer
 from tests.test_mcp import FakeClient
 
@@ -30,6 +30,9 @@ class StubDesktopClient(FakeClient):
 
 
 class DesktopMcpEfficiencyTests(unittest.TestCase):
+    def setUp(self):
+        desktop_format.reset_tracker()
+
     def test_desktop_act_default_omits_image_when_rich_uia_returned(self):
         elements = _uia_elements(3)
         client = StubDesktopClient(lambda *_: {
@@ -80,7 +83,16 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         self.assertNotIn("_mcp_image", explicit_result)
         self.assertEqual(explicit_result["image_omitted"], cap_message)
         self.assertEqual(explicit_result["file"], {"id": "frame-big"})
-        self.assertEqual(explicit_result["elements"], _compact(4))
+        self.assertEqual(explicit_result["elements_mode"], "summary")
+        self.assertEqual(explicit_result["elements"], [])
+
+        explicit_full = tools_desktop.call(client, "desktop_act", {
+            "actions": [{"name": "wait"}], "include_image": True, "include_elements": True})
+        self.assertNotIn("_mcp_image", explicit_full)
+        self.assertEqual(explicit_full["image_omitted"], cap_message)
+        self.assertEqual(explicit_full["file"], {"id": "frame-big"})
+        self.assertNotIn("elements_mode", explicit_full)
+        self.assertEqual(explicit_full["elements"], _compact(4))
 
     def test_desktop_act_default_attaches_image_when_uia_sparse_missing_or_errored(self):
         cases = [
@@ -170,10 +182,20 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         self.assertIn("look_after=false", act["description"])
         self.assertIn("desktop_look(crop=", act["description"])
         self.assertIn("full-screen screenshot", act["description"])
-        self.assertNotIn("crop", act_props)
+        self.assertIn("click_element", act["description"])
+        self.assertIn("wait_for", act["description"])
+        self.assertIn("crop", act_props)
+        self.assertEqual(act_props["crop"]["required"], ["x", "y", "width", "height"])
         self.assertIn("Batch up to 12", act_props["actions"]["description"])
         self.assertIn("false", act_props["look_after"]["description"])
         self.assertIn("UIA", act_props["include_image"]["description"])
+
+        find = tools["desktop_find"]
+        find_props = find["inputSchema"]["properties"]
+        self.assertEqual(find["inputSchema"]["required"], ["query"])
+        self.assertEqual(set(find_props), {"query", "role", "exact", "crop", "limit"})
+        self.assertIn("(cx, cy)", find["description"])
+        self.assertIn("accessibility controls", find["description"])
 
 
 def _browser_payload():
@@ -339,6 +361,281 @@ class McpSnapshotCompactionTests(unittest.TestCase):
         self.assertEqual(tools_desktop.with_image({"elements": "x"})["elements"], "x")
         self.assertEqual(tools_desktop.with_image({"elements": []})["elements"], [])
         self.assertEqual(tools_desktop.with_image([1]), [1])
+
+
+class DesktopMcpDietTests(unittest.TestCase):
+    def setUp(self):
+        desktop_format.reset_tracker()
+
+    def _page_elements(self, url="https://example.test/page", extra=None, count=10):
+        items = [{"role": "Document", "name": "Example App", "value": url, "cx": 640, "cy": 360}]
+        items.extend(_uia_elements(count))
+        if extra:
+            items.extend(extra)
+        return items
+
+    def test_user_clicks_watermark_delivers_once_and_resets_per_session(self):
+        c1 = {"kind": "click", "x": 100, "y": 200, "ts": 1000.0, "age_s": 0.5}
+        c2 = {"kind": "click", "x": 300, "y": 400, "ts": 1002.0, "age_s": 0.1}
+        c3 = {"kind": "click", "x": 500, "y": 600, "ts": 1005.0, "age_s": 0.2}
+        replies = iter([
+            {"session_id": "s1", "ok": True, "user_clicks": [dict(c1), dict(c2)]},
+            # Same clicks with updated age_s must be dropped.
+            {"session_id": "s1", "ok": True, "user_clicks": [
+                {**c1, "age_s": 2.5}, {**c2, "age_s": 2.1}]},
+            # New click delivered alone.
+            {"session_id": "s1", "ok": True, "user_clicks": [
+                {**c1, "age_s": 5.5}, {**c2, "age_s": 5.1}, dict(c3)]},
+            # New session_id resets watermark.
+            {"session_id": "s2", "ok": True, "user_clicks": [dict(c1)]},
+        ])
+        client = StubDesktopClient(lambda *_: next(replies))
+
+        first = tools_desktop.call(client, "desktop_look", {})
+        self.assertEqual(first["user_clicks"], [c1, c2])
+
+        second = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertNotIn("user_clicks", second)
+
+        third = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertEqual(third["user_clicks"], [c3])
+
+        fourth = tools_desktop.call(client, "desktop_look", {})
+        self.assertEqual(fourth["user_clicks"], [c1])
+
+    def test_session_tracker_prunes_to_max_sessions(self):
+        formatter = desktop_format.DesktopMcpFormatter()
+        for idx in range(desktop_format.MAX_SESSIONS + 4):
+            formatter.format({
+                "session_id": f"sess-{idx}",
+                "user_clicks": [{"x": idx, "y": 1, "ts": float(idx)}],
+            })
+        self.assertEqual(len(formatter._sessions), desktop_format.MAX_SESSIONS)
+        self.assertNotIn("sess-0", formatter._sessions)
+        self.assertIn(f"sess-{desktop_format.MAX_SESSIONS + 3}", formatter._sessions)
+
+    def test_executed_and_file_trimming(self):
+        full_file = {
+            "id": "frame-9",
+            "name": "desktop-frame.jpg",
+            "content_type": "image/jpeg",
+            "url": "/api/media/frame-9/original",
+            "slim_url": "/api/media/frame-9/slim",
+            "thumb_url": "/api/media/frame-9/thumb",
+            "bytes": 123456,
+        }
+        cases = [
+            ("ok_true_drops_executed",
+             {"ok": True, "executed": [{"verb": "click"}], "file": dict(full_file)}, False),
+            ("ok_false_keeps_executed",
+             {"ok": False, "executed": [{"verb": "click"}], "file": dict(full_file)}, True),
+            ("paused_keeps_executed",
+             {"ok": True, "paused_by_user": True, "executed": [{"verb": "click"}],
+              "file": dict(full_file)}, True),
+            ("paused_and_failed_keeps_executed",
+             {"ok": False, "paused_by_user": True, "executed": [{"verb": "click"}],
+              "file": dict(full_file)}, True),
+        ]
+        for label, payload, keep_executed in cases:
+            with self.subTest(case=label):
+                client = StubDesktopClient(lambda *_, p=payload: dict(p))
+                result = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+                self.assertEqual(result["file"], {"id": "frame-9"})
+                self.assertEqual("executed" in result, keep_executed)
+
+    def test_explicit_image_pairing_summarizes_high_signal_without_clobbering_baseline(self):
+        alerts = [{"role": "Alert", "name": f"Error {i}", "cx": 10, "cy": 100 + i * 20} for i in range(12)]
+        focused = {"role": "Edit", "name": "Email", "cx": 200, "cy": 150, "focused": True}
+        elements = self._page_elements(extra=[focused, *alerts], count=8)
+        base_reply = lambda: {  # noqa: E731
+            "session_id": "s-pair",
+            "ok": True,
+            "window": {"title": "Browser"},
+            "elements": list(elements),
+            "image_b64": "QUJD",
+            "file": {"id": "f1", "url": "/api/media/f1/original"},
+        }
+        client = StubDesktopClient(lambda *_: base_reply())
+
+        # 1. Establish baseline via desktop_look (include_image omitted -> full elements + image).
+        look_res = tools_desktop.call(client, "desktop_look", {})
+        self.assertNotIn("elements_mode", look_res)
+        self.assertEqual(len(look_res["elements"]), len(elements))
+
+        # 2. Explicit include_image=True without include_elements=True -> summary mode (<= 10 items).
+        summary_res = tools_desktop.call(client, "desktop_act", {
+            "actions": [{"name": "wait"}], "include_image": True})
+        self.assertEqual(summary_res["elements_mode"], "summary")
+        self.assertEqual(summary_res["_mcp_image"], {"data": "QUJD", "mimeType": "image/jpeg"})
+        self.assertLessEqual(len(summary_res["elements"]), 10)
+        self.assertTrue(any(line.startswith("Document ") for line in summary_res["elements"]))
+        self.assertTrue(any("[focused]" in line for line in summary_res["elements"]))
+        self.assertTrue(any(line.startswith("Alert ") for line in summary_res["elements"]))
+
+        # 3. Next desktop_act (same page) still diffs cleanly against full baseline from step 1.
+        unchanged_res = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertIs(unchanged_res["elements_unchanged"], True)
+        self.assertNotIn("elements", unchanged_res)
+        self.assertEqual(unchanged_res["image_omitted"], tools_desktop.UIA_IMAGE_OMITTED)
+        self.assertNotIn("_mcp_image", unchanged_res)
+
+        # 4. Explicit include_image=True AND include_elements=True bypasses summary mode.
+        desktop_format.reset_tracker()
+        full_res = tools_desktop.call(client, "desktop_act", {
+            "actions": [{"name": "wait"}], "include_image": True, "include_elements": True})
+        self.assertNotIn("elements_mode", full_res)
+        self.assertEqual(len(full_res["elements"]), len(elements))
+        self.assertEqual(full_res["_mcp_image"], {"data": "QUJD", "mimeType": "image/jpeg"})
+
+    def test_uia_diff_unchanged_small_change_navigation_and_auto_omit(self):
+        base = self._page_elements(url="https://example.test/home", count=10)
+        small_change = self._page_elements(
+            url="https://example.test/home",
+            extra=[{"role": "Text", "name": "Saved", "cx": 400, "cy": 50}],
+            count=10,
+        )
+        small_change.pop(2)  # remove Button 1 -> 1 added + 1 removed = 2 < int(11 * 0.6) = 6
+        url_nav = self._page_elements(url="https://example.test/settings", count=10)
+        title_nav = self._page_elements(url="https://example.test/settings", count=10)
+
+        replies = iter([
+            {"session_id": "s-diff", "window": {"title": "App"}, "elements": list(base), "image_b64": "QUJD"},
+            {"session_id": "s-diff", "ok": True, "window": {"title": "App"}, "elements": list(base),
+             "image_b64": "QUJD"},
+            {"session_id": "s-diff", "ok": True, "window": {"title": "App"}, "elements": list(small_change),
+             "image_b64": "QUJD"},
+            {"session_id": "s-diff", "ok": True, "window": {"title": "App"}, "elements": list(url_nav),
+             "image_b64": "QUJD"},
+            {"session_id": "s-diff", "ok": True, "window": {"title": "Settings"}, "elements": list(title_nav),
+             "image_b64": "QUJD"},
+            {"session_id": "s-diff", "window": {"title": "Settings"}, "elements": list(title_nav),
+             "image_b64": "QUJD"},
+        ])
+        client = StubDesktopClient(lambda *_: next(replies))
+
+        # 1. desktop_look sets baseline and emits full elements.
+        r1 = tools_desktop.call(client, "desktop_look", {})
+        self.assertEqual(len(r1["elements"]), 11)
+        self.assertNotIn("elements_diff", r1)
+
+        # 2. Identical desktop_act -> elements_unchanged=True AND auto_omit_image still works!
+        r2 = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertIs(r2["elements_unchanged"], True)
+        self.assertNotIn("elements", r2)
+        self.assertEqual(r2["image_omitted"], tools_desktop.UIA_IMAGE_OMITTED)
+        self.assertNotIn("_mcp_image", r2)
+
+        # 3. Small change -> elements_diff AND auto_omit_image still works!
+        r3 = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertNotIn("elements", r3)
+        self.assertEqual(r3["elements_diff"], {
+            "added": ['Text "Saved" (400,50)'],
+            "removed": ['Button "Button 1" (30,30)'],
+        })
+        self.assertEqual(r3["image_omitted"], tools_desktop.UIA_IMAGE_OMITTED)
+        self.assertNotIn("_mcp_image", r3)
+
+        # 4. Document URL changed (navigation) -> full elements emitted and baseline updated.
+        r4 = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertEqual(len(r4["elements"]), 11)
+        self.assertNotIn("elements_diff", r4)
+        self.assertNotIn("elements_unchanged", r4)
+
+        # 5. Window title changed -> full elements emitted and baseline updated.
+        r5 = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertEqual(len(r5["elements"]), 11)
+        self.assertNotIn("elements_diff", r5)
+
+        # 6. desktop_look always emits full elements even when unchanged.
+        r6 = tools_desktop.call(client, "desktop_look", {})
+        self.assertEqual(len(r6["elements"]), 11)
+        self.assertNotIn("elements_unchanged", r6)
+
+    def test_large_uia_diff_emits_full_elements_and_updates_baseline(self):
+        first = self._page_elements(url="https://example.test/list", count=10)
+        replaced = [
+            {"role": "Document", "name": "Example App",
+             "value": "https://example.test/list", "cx": 640, "cy": 360},
+            *[{"role": "Button", "name": f"Item {i}", "cx": 10 + i * 20, "cy": 60} for i in range(10)],
+        ]
+        replies = iter([
+            {"session_id": "s-big", "window": {"title": "App"}, "elements": list(first), "image_b64": "QUJD"},
+            {"session_id": "s-big", "ok": True, "window": {"title": "App"}, "elements": list(replaced),
+             "image_b64": "QUJD"},
+            {"session_id": "s-big", "ok": True, "window": {"title": "App"}, "elements": list(replaced),
+             "image_b64": "QUJD"},
+        ])
+        client = StubDesktopClient(lambda *_: next(replies))
+
+        tools_desktop.call(client, "desktop_look", {})
+        big = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertIn("elements", big)
+        self.assertNotIn("elements_diff", big)
+        self.assertEqual(len(big["elements"]), 11)
+
+        after = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertIs(after["elements_unchanged"], True)
+
+    def test_desktop_look_explicit_include_image_summarizes_without_clobbering_baseline(self):
+        focused = {"role": "Edit", "name": "Search", "cx": 150, "cy": 80, "focused": True}
+        elements = self._page_elements(extra=[focused], count=6)
+        client = StubDesktopClient(lambda *_: {
+            "session_id": "s-look-sum", "ok": True, "window": {"title": "App"},
+            "elements": list(elements), "image_b64": "QUJD",
+        })
+        tools_desktop.call(client, "desktop_look", {})
+        summary = tools_desktop.call(client, "desktop_look", {"include_image": True})
+        self.assertEqual(summary["elements_mode"], "summary")
+        self.assertEqual(len(summary["elements"]), 2)
+        unchanged = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertIs(unchanged["elements_unchanged"], True)
+
+    def test_cropped_desktop_act_skips_diff_and_preserves_baseline(self):
+        full = self._page_elements(count=8)
+        cropped = _uia_elements(3)
+        replies = iter([
+            {"session_id": "s-crop", "window": {"title": "App"}, "elements": list(full), "image_b64": "QUJD"},
+            {"session_id": "s-crop", "ok": True, "window": {"title": "App"}, "elements": list(cropped),
+             "image_b64": "QUJD"},
+            {"session_id": "s-crop", "ok": True, "window": {"title": "App"}, "elements": list(full),
+             "image_b64": "QUJD"},
+        ])
+        client = StubDesktopClient(lambda *_: next(replies))
+
+        tools_desktop.call(client, "desktop_look", {})
+        crop_res = tools_desktop.call(client, "desktop_act", {
+            "actions": [{"name": "wait"}],
+            "crop": {"x": 10, "y": 10, "width": 200, "height": 100},
+        })
+        self.assertEqual(crop_res["elements"], _compact(3))
+        self.assertNotIn("elements_diff", crop_res)
+
+        after_res = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertIs(after_res["elements_unchanged"], True)
+
+    def test_desktop_find_posts_compact_true_directly_and_via_mcp(self):
+        reply = {
+            "window": {"title": "Browser"},
+            "matches": ['Button "Submit" (420,510)'],
+            "total_matches": 1,
+            "elements_truncated": False,
+        }
+        client = StubDesktopClient(lambda *_: dict(reply))
+        direct = tools_desktop.call(client, "desktop_find", {"query": "Submit", "role": "Button", "limit": 5})
+        self.assertEqual(direct, reply)
+        method, path, payload, _ = client.requests[-1]
+        self.assertEqual((method, path), ("POST", "/api/conversations/home/desktop/find"))
+        self.assertEqual(payload, {"query": "Submit", "role": "Button", "limit": 5, "compact": True})
+
+        output = io.StringIO()
+        server = MCPServer(client, output)
+        server.handle({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {
+            "name": "extras", "arguments": {"op": "desktop_find", "args": {"query": "Submit"}}}})
+        response = json.loads(output.getvalue().splitlines()[-1])
+        self.assertNotIn("error", response)
+        self.assertFalse(response["result"].get("isError"))
+        self.assertEqual(json.loads(response["result"]["content"][0]["text"]), reply)
+        self.assertEqual(client.requests[-1][2], {"query": "Submit", "compact": True})
 
 
 if __name__ == "__main__":
