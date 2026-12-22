@@ -2,7 +2,7 @@
 
 from urllib.parse import quote
 
-from ..desktop_drive_uia import budget_snapshot
+from ..desktop_drive_uia import budget_snapshot, compact_snapshot
 
 OPERATIONS = {"desktop_request": "request", "desktop_drive": "drive", "desktop_look": "look",
               "desktop_act": "act", "desktop_release": "release"}
@@ -16,7 +16,8 @@ def tool_list():
             "type": "object", "properties": properties, "required": required, "additionalProperties": False}}
 
     elements = {"include_elements": {"type": "boolean", "default": True, "description":
-                "Windows UI Automation controls with text and exact (cx, cy) click coordinates."},
+                "Windows UI Automation controls as compact one-line strings, "
+                'Role "Name" (cx,cy) with exact click coordinates; pass false when you only need pixels.'},
                 "max_elements": {"type": "integer", "minimum": 1, "maximum": 250, "default": 120}}
     return [
         tool("desktop_request", "Request exclusive desktop control and wait for private human approval.", {
@@ -82,7 +83,7 @@ def call(client, name, args):
         return client.request("POST", path, args, timeout=args.get("timeout_s", 240) + 10)
     if name in ("desktop_look", "desktop_act"):
         auto_omit = name == "desktop_act" and "include_image" not in args
-        args = {**args, "max_image_bytes": MAX_IMAGE_BYTES}
+        args = {**args, "max_image_bytes": MAX_IMAGE_BYTES, "compact": True}
         timeout = args.get("timeout_s", 60) + 15 if name == "desktop_act" else 30
         return with_image(client.request("POST", path, args, timeout=timeout),
                           auto_omit_image=auto_omit)
@@ -100,6 +101,7 @@ def with_image(value, *, auto_omit_image=False):
     """Hand the JPEG to the MCP server as an image block, keeping base64 out of the JSON text."""
     if isinstance(value, dict):
         image = value.pop("image_b64", None)
+        compact_snapshot(value)
         budget_snapshot(value)
         if auto_omit_image and _has_rich_uia(value):
             value["image_omitted"] = UIA_IMAGE_OMITTED
