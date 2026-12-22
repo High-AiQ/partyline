@@ -88,8 +88,9 @@ class SafeFormattingAndPromptTests(unittest.TestCase):
         for secret in ("SECRET_TOKEN", "PRIVATE", "open a new tab"):
             self.assertNotIn(secret, joined)
         text = f"{IS_FOR_ME_QUESTION.instructions} {IS_FOR_ME_QUESTION.true_description}".lower()
-        for phrase in ("opening a tab", "navigating", "scrolling", "clicking", "stopping",
-                       "on screen", "wake word", "quoted past commands", "side talk"):
+        for phrase in ("busy", "no, left, shoot, higher, not that, stop", "hello, hey, find doom",
+                       "game instructions", "screen question", "wake word", "quoted commands",
+                       "unmistakable side talk", "background media"):
             self.assertIn(phrase, text)
 
 

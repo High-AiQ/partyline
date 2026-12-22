@@ -1,6 +1,8 @@
 """Single, unambiguous directives executed at the current pointer."""
 
+import asyncio
 import re
+from contextlib import suppress
 
 from .desktop_drive_commands import parse_command
 
@@ -13,6 +15,16 @@ SHORTCUTS = {
     "zoom in": "ctrl+=", "zoom out": "ctrl+-", "reload": "ctrl+r", "refresh": "ctrl+r",
     "go back": "alt+left", "go forward": "alt+right", "find": "ctrl+f", "undo": "ctrl+z",
 }
+
+STOP_PHRASES = frozenset((
+    "stop", "stop it", "stop driving", "pause", "wait", "cancel", "abort", "hold on",
+    "never mind", "nevermind", "never mind that",
+))
+
+
+def is_stop_command(text: str) -> bool:
+    """True when the whole utterance is a bare stop/pause/cancel phrase (no LLM needed)."""
+    return " ".join(re.sub(r"[.!?,]", " ", (text or "").lower()).split()) in STOP_PHRASES
 
 
 def instant(text):
@@ -40,3 +52,32 @@ def instant(text):
         except ValueError:
             pass
     return None
+
+
+def fast_steer(text: str) -> bool:
+    """Short corrections ("no", "left", "higher") need no addressed-check while steering live."""
+    return instant(text) is not None or len(text.split()) <= 3
+
+
+async def cancel_task(task: asyncio.Task | None) -> None:
+    if task is not None and task is not asyncio.current_task() and not task.done():
+        task.cancel()
+        with suppress(Exception, asyncio.CancelledError):
+            await task
+
+
+async def wait_shielded(task: asyncio.Task | None, timeout: float | None = None) -> None:
+    if task is not None and not task.done():
+        with suppress(Exception):
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout)
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+
+
+async def pause_and_settle(session, timeout: float = 4.0) -> None:
+    """Pause the running directive and give it a bounded moment to unwind."""
+    prev = session.task
+    await session.pause()
+    await wait_shielded(prev, timeout)

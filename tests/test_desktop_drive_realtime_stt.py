@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import websockets
@@ -2102,3 +2102,110 @@ class LocalRealtimeSupervisorTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(state["detail"])
         finally:
             await sup2.close()
+
+
+class HandsFreeInterjectionTests(unittest.IsolatedAsyncioTestCase):
+    """Stop barge-in, live steering and busy-aware STT errors on the audio bridge."""
+
+    def _bridge(self, **kw):
+        from partyline.desktop_drive_audio_stream import SessionAudioBridge
+        from tests.test_desktop_drive_live_session import FakeDriveSession
+        session = FakeDriveSession(**kw)
+        bridge = SessionAudioBridge(session)
+        bridge._hf_gen = 1
+        return session, bridge
+
+    async def _process(self, bridge, text, judge):
+        with patch("partyline.desktop_drive_audio_stream.evaluate_addressed", judge), \
+                self.assertLogs("partyline.desktop_drive_log", level="INFO") as logs:
+            await bridge._process_hands_free_item(1, text, None)
+        return "\n".join(logs.output)
+
+    def test_is_stop_command_matches_only_whole_stop_phrases(self):
+        from partyline.desktop_drive_instant import is_stop_command
+        for phrase in ("stop", "Stop!", " stop it. ", "stop driving", "pause", "WAIT", "cancel", "abort",
+                       "hold on", "never mind", "nevermind", "never mind that", "stop, it?"):
+            self.assertTrue(is_stop_command(phrase), phrase)
+        for phrase in ("", "   ", "stopwatch", "wait for the page", "don't stop", "go left", "hold on tight"):
+            self.assertFalse(is_stop_command(phrase), phrase)
+
+    async def test_stt_error_while_busy_keeps_hud_untouched_and_reconnects(self):
+        session, bridge = self._bridge(busy=True)
+        bridge._gen = 3
+        await bridge._on_error("Live transcription connection lost.", 3)
+        session.hud.assert_not_awaited()
+        self.assertEqual(bridge._gen, 4)  # Closed, so the next audio chunk starts a fresh stream.
+        session.task.set_result(None)
+        await bridge._on_error("Live transcription connection lost.", 4)
+        session.hud.assert_awaited_once_with("idle", "Live transcription connection lost.", caption="")
+
+    async def test_stop_while_busy_pauses_instantly_with_no_decision_or_planner_turn(self):
+        session, bridge = self._bridge(busy=True)
+        judge = AsyncMock(return_value=True)
+        logged = await self._process(bridge, "Stop!", judge)
+        judge.assert_not_awaited()
+        session.pause.assert_awaited_once()
+        session.submit_hud.assert_not_awaited()
+        session.hud.assert_awaited_once_with("idle", "Stopped", caption="")
+        self.assertIn("addressed=true barge_in=true awaiting_input=false", logged)
+
+    async def test_stop_while_idle_is_not_a_barge_in(self):
+        session, bridge = self._bridge()
+        judge = AsyncMock(return_value=True)
+        await self._process(bridge, "stop", judge)
+        judge.assert_awaited_once()
+        self.assertTrue(judge.await_args.kwargs["busy"] is False)
+        session.pause.assert_not_awaited()
+        session.submit_hud.assert_awaited_once_with(text="stop", hands_free=False)
+
+    async def test_live_steering_redirects_without_pausing_or_a_decision_round_trip(self):
+        session, bridge = self._bridge(busy=True)
+        session.realtime_active, session.steer = True, AsyncMock()
+        judge = AsyncMock(return_value=False)
+        logged = await self._process(bridge, "left", judge)
+        judge.assert_not_awaited()
+        session.steer.assert_awaited_once_with("left")
+        session.pause.assert_not_awaited()
+        session.submit_hud.assert_not_awaited()
+        self.assertTrue(session.busy)
+        self.assertIn("addressed=true barge_in=false", logged)
+
+    async def test_long_steering_utterance_is_confirmed_with_busy_decision_then_steers(self):
+        session, bridge = self._bridge(busy=True)
+        session.realtime_active, session.steer = True, AsyncMock()
+        judge = AsyncMock(return_value=True)
+        await self._process(bridge, "turn a bit more to the left please", judge)
+        self.assertTrue(judge.await_args.kwargs["busy"])
+        session.steer.assert_awaited_once_with("turn a bit more to the left please")
+        session.pause.assert_not_awaited()
+        judge.reset_mock()
+        session.steer.reset_mock()
+        await self._process(bridge, "so my sister said dinner was fine", AsyncMock(return_value=False))
+        session.steer.assert_not_awaited()
+
+    async def test_busy_without_realtime_steer_keeps_pause_and_replan(self):
+        session, bridge = self._bridge(busy=True)
+        session.steer = AsyncMock()  # Present, but no realtime run is active.
+        await self._process(bridge, "move left", AsyncMock(return_value=True))
+        session.steer.assert_not_awaited()
+        session.pause.assert_awaited_once()
+        session.submit_hud.assert_awaited_once_with(text="move left", hands_free=False)
+
+    async def test_evaluate_addressed_sends_busy_and_is_lenient_on_fallback(self):
+        prompts = []
+
+        async def fake_ask(_client, _model, prompt, *_args, **_kw):
+            prompts.append(json.loads(prompt))
+            raise RuntimeError("decision backend down")
+
+        settings = DriveSettings(decision_model="openai:gpt-6-luna")
+        with patch("partyline.desktop_drive_decisions.ask_decisions", fake_ask):
+            busy = await evaluate_addressed(
+                None, settings, transcript="no not that one", instruction_context=[],
+                awaiting_input=False, jpeg=b"", busy=True)
+            idle = await evaluate_addressed(
+                None, settings, transcript="no not that one", instruction_context=[],
+                awaiting_input=False, jpeg=b"")
+        self.assertEqual([p["busy"] for p in prompts], [True, False])
+        self.assertTrue(busy)
+        self.assertFalse(idle)
