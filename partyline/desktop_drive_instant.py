@@ -6,7 +6,8 @@ import re
 from contextlib import suppress
 
 from .desktop_drive_commands import parse_command
-from .desktop_drive_tools import gemini_tools, openai_tools, validate_tool_call
+from .desktop_drive_live_tools import PLANNER_KEY_VERBS, claim_keys, settle_keys
+from .desktop_drive_tools import validate_tool_call
 
 SHORTCUTS = {
     "left": "left", "right": "right", "up": "up", "down": "down",
@@ -52,26 +53,6 @@ def instant(text):
         except ValueError:
             pass
     return None
-
-
-LIVE_EXTRA_TOOLS = (
-    ("realtime_mode", "Hand a goal to the planner loop (enabled=true) or pause it (enabled=false).",
-     {"enabled": {"type": "boolean"}, "goal": {"type": "string"}}, ["enabled"]),
-    ("steer", "Redirect the running action without stopping it, e.g. left, higher, shoot.",
-     {"text": {"type": "string"}}, ["text"]),
-)
-
-
-def live_tools(provider: str) -> list[dict]:
-    if provider == "openai":
-        return [t for t in openai_tools() if t["name"] != "zoom"] + [
-            {"type": "function", "name": n, "description": d,
-             "parameters": {"type": "object", "properties": p, "required": r}}
-            for n, d, p, r in LIVE_EXTRA_TOOLS]
-    decls = [d for d in gemini_tools()[0]["functionDeclarations"] if d["name"] != "zoom"]
-    return [{"functionDeclarations": decls + [
-        {"name": n, "description": d, "parameters": {"type": "object", "properties": p, "required": r}}
-        for n, d, p, r in LIVE_EXTRA_TOOLS]}]
 
 
 async def cancel_task(task: asyncio.Task | None) -> None:
@@ -234,14 +215,13 @@ async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
     """Run one motor command as a tracked mini-directive so pause, stop and user input can interrupt it."""
     if _failed(session):
         return {"ok": False, "error": "session is shutting down"}
-    if _planner_busy(session) and verb in ("hold", "release"):  # Never touch the planner's key state.
+    if _planner_busy(session) and verb in PLANNER_KEY_VERBS:  # Never touch the planner's key state.
         return {"ok": False, "error": "a planner run owns the keyboard; use press instead"}
     if session.status != "driving":  # The helper only accepts commands while the HUD says driving.
         await session.hud("driving", verb.capitalize(), args if "x" in args else None)
     task = asyncio.create_task(session.command(verb, args))
     owner["task"] = session.__dict__["_live_current"] = task
-    if verb == "hold":  # DriveSession records a hold before its ACK, so ownership starts at dispatch.
-        session.__dict__.setdefault("_live_keys", {})[args["key"]] = id(owner)
+    claim_keys(session, id(owner), verb, args)  # DriveSession marks holds before the ACK.
     result = None  # With a planner run active, act inside it (still abortable) instead of owning the task.
     if not _planner_busy(session):
         from .desktop_drive_loop import Result  # Deferred: the loop imports this module.
@@ -255,8 +235,7 @@ async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
     if task.cancelled():
         return {"ok": False, "error": "paused by user"}
     task.result()
-    if verb == "release":
-        session.__dict__.setdefault("_live_keys", {}).pop(args["key"], None)
+    settle_keys(session, verb, args)
     if result is not None:
         result.ok, result.status = True, "done"
     return {"ok": True}
@@ -269,8 +248,8 @@ async def execute_live_tool(session, name: str, args: dict, owner: dict | None =
     if _failed(session):
         return down
     if name == "realtime_mode":
-        await (hand_off(session, str(args.get("goal") or "Continue").strip()) if args.get("enabled", True)
-               else stop_driving(session))
+        goal = str(args.get("objective") or args.get("goal") or "Continue").strip()
+        await hand_off(session, goal) if args.get("enabled", True) else await stop_driving(session)
         return down if _failed(session) else {"ok": True}
     if name == "steer":
         text = str(args.get("text", ""))

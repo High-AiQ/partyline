@@ -11,13 +11,14 @@ from partyline import desktop_drive_motor as motor
 from partyline.desktop_drive_loop import Result
 from partyline.desktop_drive_protocol import decode_binary
 from tests.test_desktop_drive_engine import EngineTestCase, packet
+from tests.test_desktop_drive_openai_ws import FakeSocket, event
 
 REAL_DECODE = motor._tools.decode_plan_item
 
 
 def decode(kind, item, width, height, overlay, **kw):
     """Accept the realtime verbs even before the sibling tool schema lands."""
-    verb, _, rest = item.partition(" ")
+    verb, _, rest = item.partition(" ") if kind == "line" else ("", "", "")
     if kind == "line" and verb in (*motor.RT_VERBS, "realtime_mode"):
         return verb, json.loads(rest or "{}")
     return REAL_DECODE(kind, item, width, height, overlay, **kw)
@@ -263,6 +264,79 @@ class MotorHandoffTests(MotorTestCase):
         result = await self.session.run(text="play again")
         outcome = (result.status, result.summary, result.needs_input)
         self.assertEqual(outcome, ("needs_input", "Retry?", True))
+
+
+def _call(name, **args):
+    return {"type": "function_call", "id": name, "name": name, "arguments": json.dumps(args)}
+
+
+def _turn(*calls):
+    return [event("response.output_item.done", item=c) for c in calls] + [
+        event("response.completed", response={"id": "r", "output": list(calls)})]
+
+
+@patch.dict("os.environ", {"OPENAI_API_KEY": "sk-test"})
+class ResponsesSocketMotorTests(MotorTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.settings = SimpleNamespace(planner_model="openai:gpt-6.1-terra")
+
+    def connect(self, *sockets, error=None):
+        mock = AsyncMock(side_effect=error) if error else AsyncMock(side_effect=list(sockets))
+        patcher = patch("partyline.desktop_drive_openai_ws.websockets.connect", mock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return mock
+
+    async def test_one_persistent_socket_streams_every_tick_and_closes_on_exit(self):
+        fake = FakeSocket(_turn(_call("set_keys", keys=["w"])) + _turn(_call("key_burst", key="b", ms=20))
+                          + _turn(_call("done", text="Level cleared")))
+        connect = self.connect(fake)
+        https = patch.object(motor._tools, "open_plan_stream", Mock(side_effect=AssertionError))
+        with https:
+            self.assertEqual(await self.run_motor(), ("Level cleared", False))
+        connect.assert_awaited_once()
+        self.assertEqual(connect.await_args.args[0], "wss://api.openai.com/v1/responses")
+        self.assertEqual([b["type"] for b in fake.sent], ["response.create"] * 3)
+        body = fake.sent[1]
+        self.assertEqual((body["reasoning"], body["max_output_tokens"], body["instructions"]),
+                         ({"effort": "none"}, 256, motor.REALTIME_GRAMMAR))
+        self.assertEqual({t["name"] for t in body["tools"]},
+                         {t["name"] for t in motor._tools.realtime_tools_for_vendor("openai")})
+        self.assertEqual(json.loads(body["input"][0]["content"][0]["text"])["held"], ["w"])
+        self.assertEqual([m["verb"] for m in self.wire("drive_cmd")][:2], ["set_keys", "key_burst"])
+        self.assertGreaterEqual(fake.close_count, 1)
+        self.assertEqual(self.session.held, set())
+
+    async def test_socket_is_closed_when_the_run_raises(self):
+        item = event("response.output_item.done", item=_call("set_keys", keys=["w"]))
+        fake = FakeSocket([item, RuntimeError("boom")])  # fails after an item: no HTTPS fallback
+        self.connect(fake)
+        with self.assertRaises(RuntimeError):
+            await self.run_motor()
+        self.assertEqual(self.session.held, set())
+        self.assertGreaterEqual(fake.close_count, 1)
+
+    async def test_socket_failure_falls_back_to_https_for_the_rest_of_the_run(self):
+        connect = self.connect(error=OSError("refused"))
+        usage = []
+        planner = self.planner('set_keys {"keys": ["w"]}', 'done "Fell back"')
+        self.assertEqual(await self.run_motor(on_usage=usage.append), ("Fell back", False))
+        connect.assert_awaited_once()  # a failed socket is not retried on later ticks of the same run
+        self.assertEqual(len(planner.calls), 2)
+        self.assertEqual(planner.calls[0]["system_prompt"], motor.REALTIME_GRAMMAR)
+        self.assertEqual(self.wire("drive_cmd")[0]["verb"], "set_keys")
+
+    async def test_patched_https_planner_and_other_vendors_never_open_a_socket(self):
+        connect = self.connect(error=AssertionError)
+        planner = self.planner('done "https"')
+        with patch.object(motor, "stream_plan", Mock()):
+            self.assertEqual(await self.run_motor(), ("https", False))
+        self.settings = SimpleNamespace(planner_model="gemini:gemini-live-1")
+        self.planner('done "gemini"')
+        self.assertEqual(await self.run_motor(), ("gemini", False))
+        connect.assert_not_awaited()
+        self.assertEqual(len(planner.calls), 1)
 
 
 class RepeatGuardTests(unittest.TestCase):

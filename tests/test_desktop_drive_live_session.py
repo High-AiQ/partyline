@@ -121,6 +121,14 @@ class ModelAndToolsTests(unittest.TestCase):
         self.assertEqual(openai, gemini)
         self.assertTrue({"click", "press_key", "realtime_mode", "steer"} <= openai)
         self.assertNotIn("zoom", openai)
+        self.assertTrue({"set_keys", "key_burst", "move_relative"} <= openai)
+        names = [t["name"] for t in live_tools("openai")]
+        decls = live_tools("gemini")[0]["functionDeclarations"]
+        for listed in (names, [d["name"] for d in decls]):
+            self.assertEqual(listed.count("realtime_mode"), 1)
+            self.assertEqual(len(listed), len(set(listed)))
+        mode = next(t for t in live_tools("openai") if t["name"] == "realtime_mode")
+        self.assertEqual(set(mode["parameters"]["properties"]), {"enabled", "objective"})
 
     def test_ready_and_factory_dispatch(self):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "g"}, clear=True):
@@ -494,6 +502,11 @@ class ExecuteLiveToolTests(unittest.IsolatedAsyncioTestCase):
         s.pause.assert_not_awaited()
         await execute_live_tool(s, "realtime_mode", {"enabled": False})
         s.pause.assert_awaited_once()
+
+    async def test_realtime_mode_accepts_objective_or_goal(self):
+        s = FakeDriveSession()
+        await execute_live_tool(s, "realtime_mode", {"enabled": True, "objective": "beat level 2"})
+        s.submit_hud.assert_awaited_once_with(text="beat level 2", hands_free=False)
 
     async def test_steer_prefers_live_steer_and_falls_back_to_planner(self):
         s = FakeDriveSession(busy=True)
@@ -869,6 +882,39 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(self.session.task, first)  # A fresh planner turn replaced it.
         self.session.interrupt("aborted", "done")
         await asyncio.gather(self.session.task, return_exceptions=True)
+
+    async def test_set_keys_is_owned_by_the_stream_and_released_when_it_closes(self):
+        owner = open_live(self.session)
+        self.assertEqual(await execute_live_tool(self.session, "set_keys", {"keys": ["w", "shift"]}, owner),
+                         {"ok": True})
+        self.assertEqual(self.session.held, {"w", "shift"})
+        await execute_live_tool(self.session, "set_keys", {"keys": ["w"]}, owner)
+        self.assertEqual(self.session.held, {"w"})
+        self.assertEqual(set(self.session.__dict__["_live_keys"]), {"w"})  # Released keys leave the ledger.
+        await release_live(self.session, owner)
+        self.assertEqual(self.session.held, set())
+        self.assertFalse(self.session.__dict__["_live_keys"])
+
+    async def test_set_keys_keys_are_released_by_the_replacement_stream(self):
+        old = open_live(self.session)
+        await execute_live_tool(self.session, "set_keys", {"keys": ["w"]}, old)
+        new = open_live(self.session)  # Reconnect without a clean close.
+        await execute_live_tool(self.session, "press_key", {"key": "b"}, new)
+        self.assertEqual(self.session.held, set())
+
+    async def test_set_keys_never_touches_a_running_planner_runs_keys(self):
+        self.session.task = planner = asyncio.create_task(asyncio.Event().wait())
+        await self.session.command("hold", {"key": "a"})
+        before = len(self.cmds())
+        for name, args in (("set_keys", {"keys": ["w"]}), ("hold_key", {"key": "w"}),
+                           ("release_key", {"key": "a"})):
+            out = await execute_live_tool(self.session, name, args)
+            self.assertFalse(out["ok"], name)
+        self.assertEqual(len(self.cmds()), before)
+        self.assertEqual(self.session.held, {"a"})
+        self.assertFalse(self.session.__dict__.get("_live_keys"))
+        await self.session.release_keys()
+        planner.cancel()
 
     async def test_stop_after_hold_key_releases_the_key(self):
         await execute_live_tool(self.session, "hold_key", {"key": "shift"})

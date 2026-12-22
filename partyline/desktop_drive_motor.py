@@ -12,6 +12,7 @@ from PIL import Image
 
 from . import desktop_drive_tools as _tools
 from .desktop_drive_commands import MAX_OVERLAY_TEXT
+from .desktop_drive_openai_ws import MotorSocket
 from .desktop_drive_protocol import MAX_CHAT_ENTRY_CHARS
 from .desktop_drive_providers import stream_plan
 from .op_timing import pushed
@@ -178,15 +179,22 @@ def _unscale(verb: str, args: dict, fx: float, fy: float) -> dict:
     return {k: round(v * (fx, fy)[_SCALED[k]]) if k in _SCALED else v for k, v in args.items()}
 
 
-def _open(client, settings, prompt, jpeg, on_usage, vendor):
+def _open(client, settings, prompt, jpeg, on_usage, vendor, ws=None):
     pick = getattr(_tools, "realtime_tools_for_vendor", _tools.tools_for_vendor)
+    tools = pick(vendor)
     extra = {"fast": True, "system_prompt": REALTIME_GRAMMAR, "max_output_tokens": 256,
-             "tools_override": pick(vendor)}
+             "tools_override": tools}
     params = inspect.signature(_tools.open_plan_stream).parameters
     if not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
         extra = {k: v for k, v in extra.items() if k in params}
-    return _tools.open_plan_stream(stream_plan, client, settings, prompt, jpeg, zoom_jpeg=None,
-                                   zoom_region=None, on_usage=on_usage, **extra)
+
+    def https():
+        return _tools.open_plan_stream(stream_plan, client, settings, prompt, jpeg, zoom_jpeg=None,
+                                       zoom_region=None, on_usage=on_usage, **extra)
+    if ws is None:
+        return https()
+    return ws.stream(settings, prompt, jpeg, https, instructions=REALTIME_GRAMMAR, tools=tools,
+                     on_usage=on_usage)
 
 
 async def _next_frame(session, last_seq: int):
@@ -199,13 +207,13 @@ async def _next_frame(session, last_seq: int):
     return session.latest
 
 
-async def _tick(client, session, settings, objective, result, frame, jpeg, steer, last, on_usage):
+async def _tick(client, session, settings, objective, result, frame, jpeg, steer, last, on_usage, ws=None):
     """One plan call. Returns (outcome, actions): outcome is None, ('done'|'ask', text) or 'planner'."""
     jpeg, sw, sh = await asyncio.to_thread(_shrink, jpeg, frame.width, frame.height)
     prompt = json.dumps({"objective": objective, "steer": steer, "held": sorted(session.held),
                          "last": last, "w": sw, "h": sh})
     vendor, actions, plain, used_tools, outcome = settings.planner_model.split(":", 1)[0], [], [], False, None
-    async with aclosing(_open(client, settings, prompt, jpeg, on_usage, vendor)) as stream, \
+    async with aclosing(_open(client, settings, prompt, jpeg, on_usage, vendor, ws)) as stream, \
             aclosing(_tools.iter_plan_items(stream)) as items:
         async for kind, item in items:
             used_tools = used_tools or kind == "tool"
@@ -247,6 +255,7 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
     session.realtime_active = True
     ticks, last_seq, last, spent, bad = 0, -1, [], 0.0, 0
     started = hud_at = time.monotonic()
+    ws = MotorSocket.for_run(settings, stream_plan)  # One persistent socket per OpenAI run.
     try:
         await session.set_capture_profile(**RT_PROFILE)
         await session.hud("driving", objective)
@@ -255,7 +264,7 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
             last_seq, began = frame.seq, time.monotonic()
             try:
                 outcome, actions = await _tick(client, session, settings, objective, result, frame, jpeg,
-                                               session.drain_steering(), last, on_usage)
+                                               session.drain_steering(), last, on_usage, ws)
             except SafeFailure:
                 bad += 1
                 if bad >= _MAX_BAD_TICKS:
@@ -282,6 +291,8 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
         return RESUME_PLANNER, False
     finally:
         session.realtime_active = False
+        if ws is not None:
+            await ws.close()
         with suppress(Exception):
             await session.set_capture_profile(**PRECISION_PROFILE)
         await session.release_keys()

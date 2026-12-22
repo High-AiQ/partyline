@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -241,8 +242,11 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             self.assertIn(token, REALTIME_GRAMMAR)
         self.assertLess(len(REALTIME_GRAMMAR.split()), 220)
         self.assertIn("ctrl+t", GRAMMAR)
-        self.assertFalse(realtime_dispatch_ready())
-        self.assertEqual(len(tools_for_vendor("openai")), 17)
+        self.assertTrue(realtime_dispatch_ready())
+        with patch("partyline.desktop_drive_loop.run_realtime_motor", None):
+            self.assertFalse(realtime_dispatch_ready())
+            self.assertEqual(len(tools_for_vendor("openai")), 17)
+        self.assertEqual(len(tools_for_vendor("openai")), 21)
         self.assertEqual(len(tools_for_vendor("openai", include_realtime=True)), 21)
         self.assertNotIn("realtime_mode(", planner_grammar(include_realtime=False))
         self.assertIn("realtime_mode(", planner_grammar(include_realtime=True))

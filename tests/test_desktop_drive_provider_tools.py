@@ -116,20 +116,20 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(events, expected_events, model)
                 self.assertEqual(usages, [expected_usage], model)
 
-        # Default planner gates realtime tools/prompt until protocol+loop dispatch are wired.
-        self.assertEqual(len(seen_bodies["openai"]["tools"]), 17)
-        self.assertNotIn("realtime_mode(", seen_bodies["openai"]["input"][0]["content"][0]["text"])
+        # The integrated planner advertises realtime tools and the realtime_mode prompt by default.
+        self.assertEqual(len(seen_bodies["openai"]["tools"]), 21)
+        self.assertIn("realtime_mode(", seen_bodies["openai"]["input"][0]["content"][0]["text"])
         self.assertEqual(seen_bodies["openai"]["tool_choice"], "required")
         self.assertEqual(seen_bodies["openai"]["reasoning"], {"effort": "low"})
-        self.assertEqual(len(seen_bodies["anthropic"]["tools"]), 17)
+        self.assertEqual(len(seen_bodies["anthropic"]["tools"]), 21)
         self.assertEqual(seen_bodies["anthropic"]["tool_choice"], {"type": "any"})
-        self.assertEqual(len(seen_bodies["gemini"]["tools"][0]["functionDeclarations"]), 17)
+        self.assertEqual(len(seen_bodies["gemini"]["tools"][0]["functionDeclarations"]), 21)
         self.assertEqual(seen_bodies["gemini"]["toolConfig"], {"functionCallingConfig": {"mode": "ANY"}})
         self.assertEqual(
             seen_bodies["gemini"]["generationConfig"],
             {"thinkingConfig": {"thinkingBudget": 0}},
         )
-        self.assertEqual(len(seen_bodies["openrouter"]["tools"]), 17)
+        self.assertEqual(len(seen_bodies["openrouter"]["tools"]), 21)
         self.assertEqual(seen_bodies["openrouter"]["tool_choice"], "required")
         self.assertEqual(seen_bodies["openrouter"]["stream_options"], {"include_usage": True})
 
@@ -375,20 +375,20 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
             "input_tokens": 77, "cached_tokens": 0, "output_tokens": 19, "provider_cost_usd": None,
         }])
 
-        # When realtime dispatch is ready, default planner advertises all 21 tools and realtime_mode prompt.
+        # Gating off (loop lacks run_realtime_motor) falls back to the 17 core tools without the prompt.
         wired_body = {}
 
         def capture_wired(request):
             wired_body.update(json.loads(request.content))
             return httpx.Response(200, text=done_ev(10, 5))
 
-        with patch("partyline.desktop_drive_providers.realtime_dispatch_ready", return_value=True):
+        with patch("partyline.desktop_drive_loop.run_realtime_motor", None):
             async with httpx.AsyncClient(transport=httpx.MockTransport(capture_wired)) as client:
                 _ = [item async for item in stream_plan(
                     client, DriveSettings(planner_model="openai:gpt-6.1-terra"), "prompt", b"jpeg",
                 )]
-        self.assertEqual(len(wired_body["tools"]), 21)
-        self.assertIn("realtime_mode(", wired_body["input"][0]["content"][0]["text"])
+        self.assertEqual(len(wired_body["tools"]), 17)
+        self.assertNotIn("realtime_mode(", wired_body["input"][0]["content"][0]["text"])
 
     @patch.dict(os.environ, {"OPENAI_API_KEY": "oa-k", "GEMINI_API_KEY": "gm-k"})
     async def test_fast_mode_reasoning_and_thinking_fallbacks_and_overrides(self):

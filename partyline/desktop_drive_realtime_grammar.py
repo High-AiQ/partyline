@@ -103,10 +103,7 @@ def realtime_dispatch_ready() -> bool:
     verbs = set(get_args(Command.model_fields["verb"].annotation))
     if not {"move_relative", "key_burst", "set_keys"}.issubset(verbs):
         return False
-    return any(
-        hasattr(desktop_drive_loop, attr)
-        for attr in ("REALTIME_MODE_SUPPORTED", "REALTIME_GRAMMAR", "realtime_tools_for_vendor")
-    )
+    return callable(getattr(desktop_drive_loop, "run_realtime_motor", None))
 
 
 def validate_realtime_tool(

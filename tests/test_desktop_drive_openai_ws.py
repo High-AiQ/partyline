@@ -7,6 +7,7 @@ from websockets.protocol import State
 
 from partyline.desktop_drive_openai_ws import (
     OPENAI_RESPONSES_WS_URL,
+    MotorSocket,
     OpenAIResponsesSocket,
     OpenAIWebSocketError,
     build_user_content,
@@ -153,3 +154,19 @@ class SocketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content[1]["image_url"], "data:image/jpeg;base64,abc")
         self.assertEqual(content[2]["text"], "crop")
         self.assertEqual(content[3]["image_url"], "data:image/jpeg;base64,def")
+
+
+class MotorSocketTests(unittest.TestCase):
+    def test_only_an_openai_planner_with_a_key_and_the_production_planner_gets_a_socket(self):
+        from types import SimpleNamespace
+
+        from partyline import desktop_drive_providers as providers
+
+        openai, gemini = SimpleNamespace(planner_model="openai:m"), SimpleNamespace(planner_model="gemini:m")
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "sk"}, clear=True):
+            sock = MotorSocket.for_run(openai, providers.stream_plan)
+            self.assertEqual(sock.socket.api_key, "sk")
+            self.assertIsNone(MotorSocket.for_run(openai, object()))
+            self.assertIsNone(MotorSocket.for_run(gemini, providers.stream_plan))
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertIsNone(MotorSocket.for_run(openai, providers.stream_plan))

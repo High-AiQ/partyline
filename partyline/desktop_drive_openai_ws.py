@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
-from contextlib import suppress
+from contextlib import aclosing, suppress
 
 import websockets
 from websockets.exceptions import ConnectionClosed
@@ -158,3 +159,49 @@ class OpenAIResponsesSocket:
                 if on_usage is not None:
                     with suppress(Exception):
                         on_usage(parser.usage_dict() or {})
+
+
+class MotorSocket:
+    """One persistent Responses socket for a real-time motor run, with seamless HTTPS fallback."""
+
+    def __init__(self, api_key: str):
+        self.socket, self.disabled = OpenAIResponsesSocket(api_key), False
+
+    @classmethod
+    def for_run(cls, settings, plan_fn) -> MotorSocket | None:
+        """A socket only for an OpenAI planner with a key and the production HTTPS planner, else None."""
+        from . import desktop_drive_providers as providers
+        from .desktop_drive_settings import key_for
+
+        if settings.planner_model.split(":", 1)[0] != "openai" or plan_fn is not providers.stream_plan:
+            return None
+        key = key_for("openai")
+        return cls(key) if key else None
+
+    async def stream(self, settings, prompt: str, jpeg: bytes, https, *, instructions: str, tools: list[dict],
+                     on_usage=None):
+        """Stream one motor tick over the socket; a failure before any item switches this run to https()."""
+        if not self.disabled:
+            usage: list[dict] = []
+            content = build_user_content(prompt, base64.b64encode(jpeg).decode("ascii"))
+            try:
+                async with aclosing(self.socket.stream_turn(
+                        model=settings.planner_model.split(":", 1)[1], instructions=instructions,
+                        tools=tools, user_content=content, max_output_tokens=256,
+                        reasoning_effort="none", on_usage=usage.append)) as turn:
+                    async for item in turn:
+                        yield item
+                return
+            except OpenAIWebSocketError:
+                self.disabled = True
+                await self.close()
+            finally:
+                if on_usage is not None and not self.disabled:
+                    for record in usage:
+                        on_usage(record)
+        async with aclosing(https()) as fallback:
+            async for item in fallback:
+                yield item
+
+    async def close(self) -> None:
+        await self.socket.close()
