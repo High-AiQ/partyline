@@ -11,7 +11,8 @@ class VoiceBridgeTests(unittest.IsolatedAsyncioTestCase):
                                 valid=Mock(return_value=True))
         db = SimpleNamespace(get_attachment=Mock(return_value={"name": "agent"}))
         return SimpleNamespace(owner=owner, db=db, hub=SimpleNamespace(runtime=SimpleNamespace(db=db)),
-                               record_chat=Mock(), hud=AsyncMock(), task=None, interrupt=Mock(), queued=None)
+                               record_chat=Mock(), hud=AsyncMock(), task=None, interrupt=Mock(),
+                               queued=None, stopped=False)
 
     async def test_delivery_and_invalid_owner(self):
         session = self.session()
@@ -196,3 +197,120 @@ class VoiceBridgeTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(bridge._voice_task, 1)
         finally:
             ack.set()
+
+    async def test_transcription_does_not_disturb_new_human_owner(self):
+        import asyncio
+        from unittest.mock import patch
+
+        from partyline.desktop_drive_stt import RealtimeSTTError
+        from partyline.desktop_drive_voice_bridge import transcribe_for_agent
+
+        for outcome in ("hello", "", RealtimeSTTError("unavailable")):
+            with self.subTest(outcome=outcome):
+                session = self.session()
+                session.device = {"owner_id": "u"}
+                entered, finish = asyncio.Event(), asyncio.Event()
+
+                async def transcribe(*args, entered=entered, finish=finish, outcome=outcome, **kwargs):
+                    entered.set()
+                    await finish.wait()
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    return outcome
+                with patch("partyline.desktop_drive_voice_bridge.DriveSettings.load"), \
+                        patch("partyline.desktop_drive_voice_bridge.transcribe_drive_audio", transcribe):
+                    task = asyncio.create_task(transcribe_for_agent(session, b"audio"))
+                    await entered.wait()
+                    session.owner = SimpleNamespace(attachment_id=None)
+                    session.hud.reset_mock()
+                    finish.set()
+                    await task
+                session.hud.assert_not_awaited()
+                session.record_chat.assert_not_called()
+
+    async def test_queued_utterance_cannot_interrupt_after_takeover(self):
+        import asyncio
+
+        from partyline.desktop_drive_audio_stream import SessionAudioBridge
+        from partyline.desktop_drive_voice_bridge import queue_voice, utterance_for_agent
+
+        session = self.session()
+        session.audio_stream = SessionAudioBridge(session)
+        session.busy = True
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def blocker():
+            entered.set()
+            await finish.wait()
+        queue_voice(session, blocker)
+        await entered.wait()
+        queue_voice(session, lambda: utterance_for_agent(session, "hello"))
+        tail = session.audio_stream._voice_task
+        session.owner = SimpleNamespace(attachment_id=None)
+        finish.set()
+        await tail
+        session.interrupt.assert_not_called()
+        session.record_chat.assert_not_called()
+
+    async def test_cancelled_tail_does_not_cancel_future_voice(self):
+        import asyncio
+
+        from partyline.desktop_drive_audio_stream import SessionAudioBridge
+        from partyline.desktop_drive_voice_bridge import queue_voice
+
+        session = self.session()
+        session.audio_stream = bridge = SessionAudioBridge(session)
+        entered = asyncio.Event()
+
+        async def blocker():
+            entered.set()
+            await asyncio.Future()
+        queue_voice(session, blocker)
+        await entered.wait()
+        old = bridge._voice_task
+        old.cancel()
+        delivered = AsyncMock()
+        queue_voice(session, delivered)
+        tail = bridge._voice_task
+        await tail
+        delivered.assert_awaited_once()
+
+    async def test_stream_close_does_not_cancel_push_to_talk(self):
+        import asyncio
+
+        from partyline.desktop_drive_audio_stream import SessionAudioBridge
+        from partyline.desktop_drive_voice_bridge import queue_voice
+
+        session = self.session()
+        session.audio_stream = bridge = SessionAudioBridge(session)
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def pending():
+            entered.set()
+            await finish.wait()
+        queue_voice(session, pending)
+        await entered.wait()
+        task = bridge._voice_task
+        await bridge.close(cancel_hands_free=True)
+        self.assertFalse(task.cancelled())
+        finish.set()
+        await task
+
+    async def test_partial_agent_audio_is_dropped_after_takeover(self):
+        from partyline.desktop_drive_audio_stream import SessionAudioBridge
+        from partyline.desktop_drive_protocol import Audio
+
+        session = self.session()
+        session.id, session.busy = "sid", False
+        session.device = {"owner_id": "u"}
+        session.audio_meta, session.audio = None, bytearray()
+        session.submit_hud = AsyncMock()
+        session.audio_stream = bridge = SessionAudioBridge(session)
+        meta = Audio(session_id="sid", sample_rate=16000, channels=1, format="pcm16", final=False)
+        await bridge.ingest(meta, b"\x00\x00")
+        session.owner = SimpleNamespace(attachment_id=None)
+        session.hud.reset_mock()
+        await bridge.ingest(meta.model_copy(update={"final": True}), b"\x00\x00")
+        session.submit_hud.assert_not_awaited()
+        session.hud.assert_not_awaited()
+        self.assertIsNone(session.audio_meta)

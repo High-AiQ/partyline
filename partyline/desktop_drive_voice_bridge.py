@@ -17,6 +17,10 @@ def is_agent_owned(session):
     return bool(owner and owner.attachment_id and owner.conv_id and owner.valid(session.db))
 
 
+def grant_current(session, owner):
+    return session.owner is owner and not session.stopped and is_agent_owned(session)
+
+
 async def deliver_voice_to_agent(session, text, *, stopped=False):
     cleaned = text.strip()
     if not cleaned or not is_agent_owned(session):
@@ -36,7 +40,8 @@ async def deliver_voice_to_agent(session, text, *, stopped=False):
         await runtime.broadcast(owner.conv_id, MessageEvent(message=MessageResponse.model_validate(msg)))
         await runtime.route_mentions(owner.conv_id, msg)
     summary = f"Stopped — told {agent}" if stopped else f"Sent to {agent}: {cleaned[:120]}"
-    await session.hud("idle", summary, caption="")
+    if grant_current(session, owner):
+        await session.hud("idle", summary, caption="")
     return True
 
 
@@ -49,40 +54,52 @@ async def interrupt_for_voice(session):
 
 
 async def stop_for_voice(session):
+    owner = session.owner
     # Match stop_driving's epoch invalidation and key release without transferring ownership.
     session.__dict__["_live_epoch"] = session.__dict__.get("_live_epoch", 0) + 1
     await interrupt_for_voice(session)
-    if (callable(release := getattr(session, "release_keys", None))
+    if (grant_current(session, owner) and callable(release := getattr(session, "release_keys", None))
             and not session.__dict__.get("_live_failed")):
         with suppress(Exception):
             await release()
 
 
 async def transcribe_for_agent(session, audio):
+    owner = session.owner
     await session.hud("listening", "Transcribing")
+    if not grant_current(session, owner):
+        return
     try:
         settings = DriveSettings.load(session.db, session.device["owner_id"])
         text = await transcribe_drive_audio(session, settings, audio, mime="audio/wav")
-        if not await deliver_voice_to_agent(session, text or ""):
-            await session.hud("idle", "No speech recognized", caption="")
+        if grant_current(session, owner):
+            if not await deliver_voice_to_agent(session, text or "") and grant_current(session, owner):
+                await session.hud("idle", "No speech recognized", caption="")
     except (VoicePresetUnavailableError, RealtimeSTTError) as exc:
-        await session.hud("idle", str(exc), caption="")
+        if grant_current(session, owner):
+            await session.hud("idle", str(exc), caption="")
     except Exception:
         logging.getLogger(__name__).exception("Desktop voice transcription failed")
-        await session.hud("idle", "Speech transcription failed", caption="")
+        if grant_current(session, owner):
+            await session.hud("idle", "Speech transcription failed", caption="")
 
 
 def queue_voice(session, work):
     """Run voice work in order without blocking the helper's ACK reader."""
-    bridge = session.audio_stream
+    bridge, owner = session.audio_stream, session.owner
     previous = getattr(bridge, "_voice_task", None)
     tasks = bridge.__dict__.setdefault("_voice_tasks", set())
 
     async def run():
         if previous is not None:
-            with suppress(Exception):
+            try:
                 await asyncio.shield(previous)
-        if not session.stopped:
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+            except Exception:
+                pass
+        if grant_current(session, owner):
             await work()
 
     task = bridge._voice_task = asyncio.create_task(run())
@@ -90,13 +107,16 @@ def queue_voice(session, work):
 
     def done(finished):
         tasks.discard(finished)
+        if bridge._voice_task is finished:
+            bridge._voice_task = None
         if not finished.cancelled() and (exc := finished.exception()):
             logging.getLogger(__name__).error("Desktop voice task failed: %s", type(exc).__name__)
     task.add_done_callback(done)
 
 
 async def utterance_for_agent(session, text):
+    owner = session.owner
     if session.busy:
         await interrupt_for_voice(session)
-    if not session.stopped:
+    if grant_current(session, owner):
         await deliver_voice_to_agent(session, text)

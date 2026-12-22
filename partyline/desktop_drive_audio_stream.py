@@ -20,13 +20,12 @@ from .desktop_drive_realtime_stt import RealtimeSTTError
 from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import as_wav
 from .desktop_drive_voice_bridge import (
-    deliver_voice_to_agent, interrupt_for_voice, is_agent_owned, queue_voice, stop_for_voice,
+    deliver_voice_to_agent, grant_current, interrupt_for_voice, is_agent_owned, queue_voice, stop_for_voice,
     transcribe_for_agent)
 from .transcriber import DEFAULT_MAX_BYTES
 
 _SOCKET_ERRORS = (OSError, RuntimeError, WebSocketDisconnect, TimeoutError)
 MAX_PENDING_CHUNKS = 64
-
 
 def create_realtime_stream(settings: DriveSettings, **callbacks):
     return stream_class(settings)(settings, **callbacks)
@@ -42,7 +41,6 @@ def _take_wav(buf: bytearray, expected, meta, data: bytes) -> bytes | None:
         buf.clear()
         return audio
     return None
-
 
 class SessionAudioBridge:
     def __init__(self, session):
@@ -67,6 +65,7 @@ class SessionAudioBridge:
             return
         if session.audio_meta is None:
             session.audio_meta = meta
+            self._ptt_owner = session.owner if is_agent_owned(session) else None
             if session.busy:
                 if is_agent_owned(session):
                     queue_voice(session, lambda: interrupt_for_voice(session))
@@ -76,7 +75,10 @@ class SessionAudioBridge:
         audio = _take_wav(session.audio, session.audio_meta, meta, data)
         if meta.final:
             session.audio_meta = None
-            if audio and is_agent_owned(session):
+            owner, self._ptt_owner = self._ptt_owner, None
+            if owner and not grant_current(session, owner):
+                return
+            if audio and owner:
                 queue_voice(session, lambda: transcribe_for_agent(session, audio))
             else:
                 await (session.submit_hud(audio=audio, hands_free=False) if audio else
@@ -290,8 +292,9 @@ class SessionAudioBridge:
         self._send_event.set()
         task, self.start_task = self.start_task, None
         if cancel_hands_free:
-            for voice_task in tuple(getattr(self, "_voice_tasks", ())):
-                await cancel_task(voice_task)
+            if self.session.stopped:
+                for voice_task in tuple(getattr(self, "_voice_tasks", ())):
+                    await cancel_task(voice_task)
             await self._cancel_undecided_hands_free()
         await cancel_task(task)
         await self._release_active()
