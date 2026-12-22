@@ -161,12 +161,13 @@ class Settings(DesktopFixture):
         )
         self.assertNotIn("gemini:gemini-live-duplex-1", LIVE_MULTIMODAL_MODELS)
         self.assertNotIn("gemini:gemini-live-duplex-1", REALTIME_STTS)
+        # Saved/custom duplex stays recognized for routing to the live bridge's explicit error.
+        self.assertTrue(is_live_multimodal_model("gemini:gemini-live-duplex-1"))
         for live_model in LIVE_MULTIMODAL_MODELS:
             self.assertIn(live_model, REALTIME_STTS)
             self.assertTrue(is_live_multimodal_model(live_model))
         for non_live in ("off", "openai:gpt-4o-transcribe", "openai:gpt-transcribe",
-                         "gemini:gemini-live-duplex-1", LOCAL_VOXTRAL_MODEL,
-                         "gemini:gemini-helium", "openai:gpt-6.1-terra"):
+                         LOCAL_VOXTRAL_MODEL, "gemini:gemini-helium", "openai:gpt-6.1-terra"):
             self.assertFalse(is_live_multimodal_model(non_live))
 
         with patch.dict(os.environ, {}, clear=True):

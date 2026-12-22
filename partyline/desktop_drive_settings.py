@@ -101,10 +101,7 @@ def is_live_multimodal_model(model: str) -> bool:
     if vendor == "openai":
         return name.startswith("gpt-realtime")
     if vendor == "gemini":
-        return (
-            (name.startswith("gemini-live") and not name.startswith("gemini-live-duplex"))
-            or name.endswith("-live")
-        )
+        return name.startswith("gemini-live") or name.endswith("-live")
     return False
 
 
