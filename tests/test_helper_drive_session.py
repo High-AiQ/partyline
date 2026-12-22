@@ -34,7 +34,7 @@ class SessionTests(unittest.IsolatedAsyncioTestCase):
         self.session = make_session(FakeSocket())
         self.socket = self.session.socket
         self.drive = self.session.drive
-        self.assertEqual(self.drive.open(), ["drive", "drive_needs_input"])
+        self.assertEqual(self.drive.open(), ["drive", "drive_needs_input", "drive_realtime_input"])
         self.addAsyncCleanup(self.drive.close)
         await self.session.dispatch(dict(type="drive_start", session_id="s", audio_cancel=True))
         self.grant = self.drive.active
@@ -348,7 +348,8 @@ class HubTests(unittest.IsolatedAsyncioTestCase):
         self.helper = asyncio.create_task(self.session.run())
         self.addAsyncCleanup(self.shutdown)
         await until(lambda: "desk" in self.hub.devices)
-        self.assertEqual(self.hub.devices["desk"]["capabilities"], ["drive", "drive_needs_input"])
+        self.assertEqual(self.hub.devices["desk"]["capabilities"],
+                         ["drive", "drive_needs_input", "drive_realtime_input"])
         self.session.status.drive_toggle()
         await until(lambda: self.hub.drive.active and self.hub.drive.active.latest)
         self.remote = self.hub.drive.active

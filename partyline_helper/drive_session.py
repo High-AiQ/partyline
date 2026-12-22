@@ -13,7 +13,7 @@ from .drive_hud_win32 import Window
 from .drive_input import Actions, Injector
 from .drive_overlay import Note
 
-MESSAGES = {"drive_overlay", "drive_start", "drive_stop", "drive_hud", "drive_cmd"}
+MESSAGES = {"drive_overlay", "drive_start", "drive_stop", "drive_hud", "drive_cmd", "drive_capture_config"}
 
 
 class Drive:
@@ -53,7 +53,7 @@ class Drive:
             return []
         self.session.status.drive_toggle = lambda: self.loop.call_soon_threadsafe(
             self.control, {"toggle": True})
-        return ["drive", "drive_needs_input"]
+        return ["drive", "drive_needs_input", "drive_realtime_input"]
 
     def spawn(self, coroutine, grant=None):
         def finished(task):
@@ -147,12 +147,13 @@ class Drive:
                 self.active.update(Card.from_hud(message))
             elif kind == "drive_overlay":
                 self.hud.overlay(Note.from_message(message, self.active.encoder))
+            elif kind == "drive_capture_config":
+                self.active.configure_capture(message)
             elif kind == "drive_cmd":
                 self.active.command(message)
         elif (not self.active and kind == "drive_hud" and message["status"] == "disconnected"
               and ident in ("", self.last_id) and self.hud):
             self.hud.update(Card.from_hud(message))
-
 
 class Grant:
     def __init__(self, drive, options):
@@ -170,6 +171,12 @@ class Grant:
         self.action = self.move = None
         self.paused = False
         self.busy = self.awaiting_pause = False
+
+    def configure_capture(self, options):
+        self.encoder.reconfigure(options)
+        self.actions.geometry = self.encoder.geometry
+        for field in ("width", "height"):
+            object.__setattr__(self.hooks.geometry, field, getattr(self.encoder.geometry, field))
 
     def start(self):
         self.hooks.start()

@@ -51,14 +51,21 @@ class Pixels:
 class Encoder:
     def __init__(self, monitor, options):
         self.session_id = options["session_id"]
+        self.last = None
+        self.seq = 0
+        self.monitor = monitor
+        self.geometry = None
+        self.reconfigure(options)
+
+    def reconfigure(self, options):
         self.edge = int(bounded(options.get("max_long_edge"), 1280, 1, 16384))
         self.quality = int(bounded(options.get("jpeg_quality"), 75, 1, 100))
         self.threshold = bounded(options.get("min_change"), .003, 0, 1)
         self.interval = 1 / bounded(options.get("max_fps"), 8, .1, 120)
-        self.last = None
-        self.seq = 0
-        self.monitor = monitor
-        self.geometry = self.bounds(monitor["width"], monitor["height"])
+        geometry = self.bounds(self.monitor["width"], self.monitor["height"])
+        if geometry != self.geometry:
+            self.last = None
+        self.geometry = geometry
 
     def bounds(self, w, h):
         m = self.monitor
