@@ -259,13 +259,13 @@ class LiveMultimodalSession:
     async def close(self) -> None:
         if self.closed and self.ws is None:
             return
-        self.closed = True
+        self.closed, self._pending = True, {}
         task, ws, self.recv_task, self.ws = self.recv_task, self.ws, None, None
-        for t in (task, *self._calls.values()):
-            if t is not None and t is not asyncio.current_task() and not t.done():
-                t.cancel()
-                with suppress(Exception, asyncio.CancelledError):
-                    await t
+        me = asyncio.current_task()
+        tasks = [t for t in (task, *self._calls.values()) if t is not None and t is not me]
+        for t in tasks:  # Cancel every call first: aborting one must not free the motor lock for another.
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if ws is not None:
             with suppress(Exception):
                 await ws.close()

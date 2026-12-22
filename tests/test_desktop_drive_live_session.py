@@ -654,6 +654,31 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(closing, 1)
         self.assertEqual(sent[-1], "idle")  # The stop still reached the helper.
 
+    async def test_close_cancels_every_queued_call_before_cleanup(self):
+        live = LiveMultimodalSession(
+            OPENAI, on_partial=Mock(), connect=AsyncMock(return_value=FakeWS()),
+            on_tool_call=lambda n, a: execute_live_tool(self.session, n, a),
+            on_close=lambda: release_live(self.session))
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk"}, clear=True):
+            await live.start()
+        self.stall = True
+        for call_id, key in (("a", "a"), ("b", "b")):
+            live._spawn_tool(call_id, "press_key", {"key": key})
+        await settle()
+        self.stall = False
+        await live.close()
+        await settle()
+        self.assertEqual([c["args"]["key"] for c in self.cmds()], ["a"])  # "b" never reaches the helper.
+
+    async def test_close_releases_keys_held_by_live_calls_inside_a_planner_run(self):
+        self.session.task = planner = asyncio.create_task(asyncio.Event().wait())
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"})
+        self.assertEqual(self.session.held, {"shift"})
+        await release_live(self.session)
+        self.assertEqual(self.session.held, set())
+        self.assertEqual([c["verb"] for c in self.cmds()], ["hold", "release"])
+        planner.cancel()
+
     async def test_tool_call_inside_a_planner_run_is_abortable(self):
         self.session.task = planner = asyncio.create_task(asyncio.Event().wait())
         self.assertTrue(self.session.busy)

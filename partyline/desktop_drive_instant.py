@@ -160,14 +160,20 @@ async def _abort(session, task) -> None:
 
 async def release_live(session) -> None:
     """The live stream closed: abort its in-flight motor command and release keys, never a planner run."""
+    session.__dict__["_live_epoch"] = _epoch(session) + 1  # Queued calls must not run after the close.
     with suppress(Exception, asyncio.CancelledError):
         await _abort(session, session.__dict__.pop("_live_task", None))
     if (stop := session.__dict__.get("_live_stop")) is not None and not stop.done():
         with suppress(Exception, asyncio.CancelledError):  # A stuck helper must not hang close.
             await asyncio.wait_for(asyncio.shield(stop), 5.0)
+    owned = session.__dict__.pop("_live_keys", set()) & set(getattr(session, "held", ()))
     if not session.busy and callable(release := getattr(session, "release_keys", None)):
         with suppress(Exception):
             await release()
+    elif owned and not session.stopped:  # A planner owns the session: release only live keys.
+        for key in owned:
+            with suppress(Exception):
+                await session.command("release", {"key": key})
 
 
 async def _primitive(session, verb: str, args: dict) -> dict:
@@ -188,6 +194,9 @@ async def _primitive(session, verb: str, args: dict) -> dict:
     if task.cancelled():
         return {"ok": False, "error": "paused by user"}
     task.result()
+    if verb in ("hold", "release"):
+        keys = session.__dict__.setdefault("_live_keys", set())
+        keys.add(args["key"]) if verb == "hold" else keys.discard(args["key"])
     if result is not None:
         result.ok, result.status = True, "done"
     return {"ok": True}
