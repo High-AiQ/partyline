@@ -714,6 +714,21 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.hub.drop.call_count, 1)
         self.assertEqual([c["verb"] for c in self.cmds()], ["hold", "release"])
 
+    async def test_latched_shutdown_blocks_handoff_and_steer_entry_points_too(self):
+        old = open_live(self.session)
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
+        self.reject = {"release"}
+        new = open_live(self.session)
+        await execute_live_tool(self.session, "press_key", {"key": "b"}, new)
+        self.reject = set()
+        self.session.submit_hud = AsyncMock()
+        before = len(self.cmds())
+        for name, args in (("realtime_mode", {"enabled": True, "goal": "enter"}),
+                           ("realtime_mode", {"enabled": False}), ("steer", {"text": "enter"})):
+            self.assertFalse((await execute_live_tool(self.session, name, args, new))["ok"])
+        self.session.submit_hud.assert_not_awaited()
+        self.assertEqual(len(self.cmds()), before)  # No retry release, no press.
+
     async def test_a_rejected_release_fails_closed(self):
         self.reject = {"release"}
         owner = open_live(self.session)

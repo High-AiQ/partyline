@@ -10,8 +10,7 @@ from .desktop_drive_tools import gemini_tools, openai_tools, validate_tool_call
 
 SHORTCUTS = {
     "left": "left", "right": "right", "up": "up", "down": "down",
-    "enter": "enter", "escape": "escape", "backspace": "backspace",
-    "close window": "alt+f4",
+    "enter": "enter", "escape": "escape", "backspace": "backspace", "close window": "alt+f4",
     "page up": "pageup", "page down": "pagedown",
     "next tab": "ctrl+tab", "previous tab": "ctrl+shift+tab",
     "zoom in": "ctrl+=", "zoom out": "ctrl+-", "reload": "ctrl+r", "refresh": "ctrl+r",
@@ -19,9 +18,8 @@ SHORTCUTS = {
 }
 
 STOP_PHRASES = frozenset((
-    "stop", "stop it", "stop driving", "pause", "wait", "cancel", "abort", "hold on",
-    "never mind", "nevermind", "never mind that",
-))
+    "stop", "stop it", "stop driving", "pause", "wait", "cancel", "abort", "hold on", "never mind",
+    "nevermind", "never mind that"))
 
 
 def is_stop_command(text: str) -> bool:
@@ -104,7 +102,7 @@ async def stop_driving(session) -> None:
     """Pause, drop queued live tool calls and release any keys a live call left held."""
     session.__dict__["_live_epoch"] = _epoch(session) + 1
     await pause_and_settle(session)
-    if callable(release := getattr(session, "release_keys", None)):
+    if callable(release := getattr(session, "release_keys", None)) and not _failed(session):
         with suppress(Exception):
             await release()
 
@@ -119,7 +117,12 @@ async def hand_off(session, text: str) -> None:
     """Replace the running directive (if any) with a fresh planner turn."""
     if session.busy or getattr(session, "held", None):
         await stop_driving(session)
-    await session.submit_hud(text=text, hands_free=False)
+    if not _failed(session):  # Cleanup may have latched shutdown: never start a turn after it.
+        await session.submit_hud(text=text, hands_free=False)
+
+
+def _failed(session) -> bool:  # A live key release failed: the session is shutting down, nothing may act.
+    return bool(session.__dict__.get("_live_failed"))
 
 
 def live_steer(session):
@@ -153,8 +156,7 @@ def _motor_lock(session) -> asyncio.Lock:
     return session.__dict__.setdefault("_live_lock", asyncio.Lock())
 
 
-def _planner_busy(session) -> bool:
-    """A planner directive (not a live motor command) owns the session."""
+def _planner_busy(session) -> bool:  # A planner directive, not a live motor command, owns the session.
     return bool(session.busy and session.task is not session.__dict__.get("_live_current"))
 
 
@@ -168,15 +170,13 @@ def open_live(session) -> dict:
     return owner
 
 
-def _owner(session, owner):
-    if owner is None:  # Direct callers share one lazily registered stream.
-        owner = session.__dict__.get("_live_default") or session.__dict__.setdefault(
-            "_live_default", open_live(session))
-    return owner
+def _owner(session, owner):  # Direct callers share one lazily registered stream.
+    if owner is None and "_live_default" not in session.__dict__:
+        session.__dict__["_live_default"] = open_live(session)
+    return session.__dict__["_live_default"] if owner is None else owner
 
 
-def _due(session, owner, mine: bool) -> list:
-    """Live-held keys still down whose stream is gone, plus this stream's own when it is closing."""
+def _due(session, owner, mine: bool) -> list:  # Keys of gone streams, plus this one's own when closing.
     live, held = session.__dict__.get("_live_open", {}), getattr(session, "held", ())
     return [k for k, who in session.__dict__.get("_live_keys", {}).items()
             if k in held and (who not in live or (mine and who == id(owner)))]
@@ -185,7 +185,7 @@ def _due(session, owner, mine: bool) -> list:
 async def _reconcile(session, owner, mine: bool = False) -> bool:
     """Release due live-held keys; False (session dropped) if one sticks, so callers must not dispatch."""
     for key in _due(session, owner, mine):
-        if session.__dict__.get("_live_failed"):
+        if _failed(session):
             return False
         if key in session.held:
             with suppress(Exception):  # A cancellation propagates: the caller must not dispatch either.
@@ -232,7 +232,7 @@ async def release_live(session, owner=None) -> None:
 
 async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
     """Run one motor command as a tracked mini-directive so pause, stop and user input can interrupt it."""
-    if session.__dict__.get("_live_failed"):  # A key release failed and the session is shutting down.
+    if _failed(session):
         return {"ok": False, "error": "session is shutting down"}
     if _planner_busy(session) and verb in ("hold", "release"):  # Never touch the planner's key state.
         return {"ok": False, "error": "a planner run owns the keyboard; use press instead"}
@@ -242,11 +242,11 @@ async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
     owner["task"] = session.__dict__["_live_current"] = task
     if verb == "hold":  # DriveSession records a hold before its ACK, so ownership starts at dispatch.
         session.__dict__.setdefault("_live_keys", {})[args["key"]] = id(owner)
-    if _planner_busy(session):  # A planner run owns the session: act inside it, but stay abortable.
-        result = None
-    else:
+    result = None  # With a planner run active, act inside it (still abortable) instead of owning the task.
+    if not _planner_busy(session):
         from .desktop_drive_loop import Result  # Deferred: the loop imports this module.
-        session.result, session.task, result = (result := Result()), task, result
+        session.result = result = Result()
+        session.task = task
     try:
         await asyncio.wait({task})
     except asyncio.CancelledError:
@@ -265,16 +265,17 @@ async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
 async def execute_live_tool(session, name: str, args: dict, owner: dict | None = None) -> dict:
     """Run one model tool call against the Drive session with no planner or is_for_me round-trip."""
     args, owner = args if isinstance(args, dict) else {}, _owner(session, owner)
+    down = {"ok": False, "error": "session is shutting down"}
+    if _failed(session):
+        return down
     if name == "realtime_mode":
-        if args.get("enabled", True):
-            await hand_off(session, str(args.get("goal") or "Continue").strip())
-        else:
-            await stop_driving(session)
-        return {"ok": True}
+        await (hand_off(session, str(args.get("goal") or "Continue").strip()) if args.get("enabled", True)
+               else stop_driving(session))
+        return down if _failed(session) else {"ok": True}
     if name == "steer":
         text = str(args.get("text", ""))
         await (steer(text) if (steer := live_steer(session)) else hand_off(session, text))
-        return {"ok": True}
+        return down if _failed(session) else {"ok": True}
     meta = session.latest[0] if session.latest is not None else None
     width, height = (meta.width, meta.height) if meta else (1920, 1080)
     verb, checked = validate_tool_call(name, args, width, height, active_overlay=session.active_overlay)
