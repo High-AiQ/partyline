@@ -585,12 +585,12 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.hub = Mock()
         self.hub.runtime.db.get_setting.return_value = None
-        self.sent, self.stall = [], False
+        self.sent, self.stall, self.reject = [], False, set()
 
         async def send_json(msg):
             self.sent.append(msg)
             if msg["type"] == "drive_cmd" and not self.stall:
-                self.session.ack(Ack(**msg, ok=True))
+                self.session.ack(Ack(**msg, ok=msg["verb"] not in self.reject))
 
         device = {"socket": SimpleNamespace(send_json=send_json), "owner_id": 1}
         self.session = DriveSession(self.hub, device, Owner(owner_label="Me", device_id="d", user_id=1), None)
@@ -671,39 +671,43 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         await settle()
         self.assertEqual([c["args"]["key"] for c in self.cmds()], ["a"])  # "b" never reaches the helper.
 
-    async def test_old_close_leaves_keys_to_a_connected_replacement(self):
-        old, new = open_live(self.session), open_live(self.session)
+    async def test_replacement_releases_dropped_stream_keys_before_its_first_command(self):
+        old = open_live(self.session)
         await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
-        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, new)  # Same key, both streams.
-        await release_live(self.session, old)  # Delayed old close, replacement still connected.
-        self.assertEqual(self.session.held, {"shift"})
-        self.assertEqual([c["verb"] for c in self.cmds()], ["hold", "hold"])  # No release was sent.
-        await release_live(self.session, new)  # The last stream out releases everything.
+        new = open_live(self.session)  # Reconnect: the old stream is dead.
+        await execute_live_tool(self.session, "press_key", {"key": "b"}, new)
+        self.assertEqual([c["verb"] for c in self.cmds()], ["hold", "release", "press"])
+        self.assertEqual(self.session.held, set())
+        await release_live(self.session, old)  # Delayed old close finds nothing left to do.
+        self.assertEqual(len(self.cmds()), 3)
+
+    async def test_same_key_is_released_then_reheld_and_delayed_old_close_leaves_it_alone(self):
+        old = open_live(self.session)
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
+        new = open_live(self.session)
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, new)
+        self.assertEqual([c["verb"] for c in self.cmds()], ["hold", "release", "hold"])
+        await release_live(self.session, old)
+        self.assertEqual(self.session.held, {"shift"})  # The replacement's hold survives.
+        await release_live(self.session, new)
         self.assertEqual(self.session.held, set())
 
-    async def test_last_close_waits_for_an_in_flight_command_however_long_it_takes(self):
-        old, new = open_live(self.session), open_live(self.session)
-        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
-        await release_live(self.session, old)
-        self.stall = True
-        pending = asyncio.create_task(execute_live_tool(self.session, "hold_key", {"key": "ctrl"}, new))
-        await settle()
-        closing = asyncio.create_task(release_live(self.session, new))
-        await settle()
-        self.assertFalse(closing.done())  # No deadline abandons the cleanup.
-        self.stall = False
-        self.session.ack(Ack(**self.cmds()[-1], ok=True))
-        await asyncio.wait_for(asyncio.gather(pending, closing, return_exceptions=True), 1)
-        self.assertEqual(self.session.held, set())
+    async def test_a_rejected_release_fails_closed(self):
+        self.reject = {"release"}
+        owner = open_live(self.session)
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, owner)
+        await release_live(self.session, owner)
+        self.hub.drop.assert_called_once_with(self.session)
 
     async def test_delayed_old_cleanup_never_recreates_a_stop_over_the_replacement(self):
-        old, new = open_live(self.session), open_live(self.session)
+        old = open_live(self.session)
         self.stall = True
         first = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "a"}, old))
         await settle()
         first.cancel()  # Barge-in aborts the old press and idles the helper once.
         with self.assertRaises(asyncio.CancelledError):
             await first
+        new = open_live(self.session)
         second = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "b"}, new))
         await settle()
         self.assertEqual(self.session.status, "driving")
@@ -738,8 +742,9 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         planner.cancel()
 
     async def test_closing_an_old_stream_never_cancels_its_replacements_command(self):
-        old, new = open_live(self.session), open_live(self.session)
+        old = open_live(self.session)
         await execute_live_tool(self.session, "press_key", {"key": "a"}, old)
+        new = open_live(self.session)
         self.stall = True
         call = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "b"}, new))
         await settle()

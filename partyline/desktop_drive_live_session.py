@@ -266,11 +266,11 @@ class LiveMultimodalSession:
         for t in tasks:  # Cancel every call first: aborting one must not free the motor lock for another.
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        with suppress(Exception):
+            await _call(self.on_close)  # Release held keys first: a slow socket close must not delay it.
         if ws is not None:
             with suppress(Exception):
                 await ws.close()
-        with suppress(Exception):
-            await _call(self.on_close)
         if self._audio_s:
             report_usage(self.on_usage, "stt", f"{self.provider}:{self.model}",
                          {"audio_seconds": self._audio_s})

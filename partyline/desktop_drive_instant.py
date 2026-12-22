@@ -160,13 +160,37 @@ def _planner_busy(session) -> bool:
 
 def open_live(session) -> dict:
     """Register a new live stream and return its private cleanup state."""
-    session.__dict__["_live_streams"] = session.__dict__.get("_live_streams", 0) + 1
-    return {"open": True}
+    owner, live = {}, session.__dict__.setdefault("_live_open", {})
+    for old in live.values():  # One live stream at a time: earlier ones are dead and their keys are stale.
+        old["closed"] = True
+    live.clear()
+    live[id(owner)] = owner  # Held by reference: ids stay unique.
+    return owner
 
 
 def _owner(session, owner):
-    """Per-stream live state (task, held keys, stop future); a replacement stream never shares it."""
-    return owner if owner is not None else session.__dict__.setdefault("_live_default", {})
+    if owner is None:  # Direct callers share one lazily registered stream.
+        owner = session.__dict__.get("_live_default") or session.__dict__.setdefault(
+            "_live_default", open_live(session))
+    return owner
+
+
+def _due(session, owner, mine: bool) -> list:
+    """Live-held keys still down whose stream is gone, plus this stream's own when it is closing."""
+    live, held = session.__dict__.get("_live_open", {}), getattr(session, "held", ())
+    return [k for k, who in session.__dict__.get("_live_keys", {}).items()
+            if k in held and (who not in live or (mine and who == id(owner)))]
+
+
+async def _reconcile(session, owner, mine: bool = False) -> None:
+    """Release due live-held keys; fail closed if one sticks so the session is never wedged on it."""
+    for key in _due(session, owner, mine):
+        if key in session.held:
+            with suppress(Exception, asyncio.CancelledError):
+                await _primitive(session, "release", {"key": key}, owner)
+        if key in session.held:  # Rejected or lost.
+            session.hub.drop(session)
+            return
 
 
 async def _abort(session, task, owner) -> None:
@@ -196,16 +220,10 @@ async def release_live(session, owner=None) -> None:
     if (stop := owner.get("stop")) is not None and not stop.done():
         with suppress(Exception, asyncio.CancelledError):  # A stuck helper must not hang close.
             await asyncio.wait_for(asyncio.shield(stop), 5.0)
-    if owner.pop("open", False):
-        session.__dict__["_live_streams"] = session.__dict__.get("_live_streams", 1) - 1
-    if session.__dict__.get("_live_streams", 0) > 0 or _planner_busy(session):
-        return  # A replacement stream is connected and now owns the held keys; it releases them on close.
-    async with _motor_lock(session):  # Waits out a command in flight; its ACK deadline bounds it.
-        for key in sorted(session.__dict__.get("_live_keys", ())):
-            if key in getattr(session, "held", ()):
-                with suppress(Exception, asyncio.CancelledError):
-                    await _primitive(session, "release", {"key": key}, owner)
-        session.__dict__.pop("_live_keys", None)
+    session.__dict__.get("_live_open", {}).pop(id(owner), None)  # Its keys are stale for every stream now.
+    if _due(session, owner, True) and not _planner_busy(session):
+        async with _motor_lock(session):  # FIFO: ahead of any replacement command, which also reconciles.
+            await _reconcile(session, owner, mine=True)
 
 
 async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
@@ -217,7 +235,7 @@ async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
     task = asyncio.create_task(session.command(verb, args))
     owner["task"] = session.__dict__["_live_current"] = task
     if verb == "hold":  # DriveSession records a hold before its ACK, so ownership starts at dispatch.
-        session.__dict__.setdefault("_live_keys", set()).add(args["key"])
+        session.__dict__.setdefault("_live_keys", {})[args["key"]] = id(owner)
     if _planner_busy(session):  # A planner run owns the session: act inside it, but stay abortable.
         result = None
     else:
@@ -232,7 +250,7 @@ async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
         return {"ok": False, "error": "paused by user"}
     task.result()
     if verb == "release":
-        session.__dict__.setdefault("_live_keys", set()).discard(args["key"])
+        session.__dict__.setdefault("_live_keys", {}).pop(args["key"], None)
     if result is not None:
         result.ok, result.status = True, "done"
     return {"ok": True}
@@ -266,5 +284,7 @@ async def execute_live_tool(session, name: str, args: dict, owner: dict | None =
         async with _motor_lock(session):  # Strictly in order; a stop drops the queued calls.
             if _epoch(session) != epoch or owner.get("closed"):
                 return {"ok": False, "error": "stopped by user"}
+            if not _planner_busy(session):  # A dropped stream's keys go up before any new command.
+                await _reconcile(session, owner)
             return await _primitive(session, verb, checked, owner)
     return {"ok": True}
