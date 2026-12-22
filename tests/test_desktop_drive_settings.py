@@ -614,12 +614,33 @@ class SpeechModeRouteTests(DesktopFixture):
                 "decision_model": "local", "motor_model": "openai-compatible:other", "motor_base_url": url}))
             self.assertEqual(self.client.get(PATH).status_code, 200)
             self.assertEqual(self.client.get("/api/desktop/status").status_code, 200)
-            self.assertEqual(DriveSettings.load(self.db, 1).planner_model, "openai:gpt-6-luna")
+            loaded = DriveSettings.load(self.db, 1)
+            self.assertEqual((loaded.planner_model, loaded.motor_model), ("openai:gpt-6-luna", "same"))
+            self.assertEqual((loaded.decision_model, loaded.motor_base_url), ("local", None))
         self.db.set_setting("desktop_drive:1", json.dumps({
             "planner_model": "openai:gpt-6-luna", "decision_model": "local", "realtime_stt_model": "off",
             "realtime_stt_base_url": "ws://127.0.0.1:0"}))
         loaded = DriveSettings.load(self.db, 1)
         self.assertEqual((loaded.planner_model, loaded.realtime_stt_base_url), ("openai:gpt-6-luna", None))
+
+    def test_one_bad_legacy_pair_does_not_reset_unrelated_settings(self):
+        self.db.set_setting("desktop_drive:1", json.dumps({
+            "planner_model": "openai-compatible:local", "planner_base_url": "http://127.0.0.1:0",
+            "decision_model": "local", "realtime_stt_model": LOCAL_NEMOTRON_MODEL,
+            "realtime_stt_base_url": "http://127.0.0.1:8124", "realtime_stt_streaming": False,
+            "motor_model": LOCAL_MOTOR_VLM_MODEL}))
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}):
+            got = self.client.get(PATH).json()
+            self.assertEqual((got["planner_model"], got["decision_model"]), ("openai:gpt-6-luna", "local"))
+            self.assertEqual((got["realtime_stt_model"], got["realtime_stt_streaming"]),
+                             (LOCAL_NEMOTRON_MODEL, False))
+            self.assertEqual(got["motor_model"], LOCAL_MOTOR_VLM_MODEL)
+            body = {key: got[key] for key in DriveSettings.model_fields}
+            body.update(motor_model="same", motor_base_url=None)
+            saved = self.client.put(PATH, json=body).json()
+        self.assertEqual(
+            (saved["decision_model"], saved["realtime_stt_model"]), ("local", LOCAL_NEMOTRON_MODEL))
+        self.assertFalse(saved["realtime_stt_streaming"])
 
     def test_out_of_range_motor_port_is_a_422_and_never_persisted(self):
         bad = {"motor_model": LOCAL_MOTOR_VLM_MODEL, "motor_base_url": "http://127.0.0.1:99999"}

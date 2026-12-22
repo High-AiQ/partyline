@@ -227,11 +227,17 @@ class DriveSettings(BaseModel):
 
     @classmethod
     def _recover(cls, raw: str):
-        """Rows saved before ports were validated must still load: drop their unusable URLs."""
+        """Rows saved before ports were validated must still load: repair only the affected pairs."""
         data = json.loads(raw)
-        for key in ("planner_base_url", "decision_base_url", "realtime_stt_base_url", "motor_base_url"):
-            if isinstance(data.get(key), str) and _bad_port(urlsplit(data[key])):
-                data[key] = None
+        for model_key, url_key in (("planner_model", "planner_base_url"),
+                                   ("decision_model", "decision_base_url"),
+                                   ("realtime_stt_model", "realtime_stt_base_url"),
+                                   ("motor_model", "motor_base_url")):
+            if isinstance(data.get(url_key), str) and _bad_port(urlsplit(data[url_key])):
+                data[url_key] = None
+                model = str(data.get(model_key, ""))
+                if model.startswith("openai-compatible:") and model not in LOCAL_REALTIME_DEFAULTS:
+                    data.pop(model_key, None)  # A custom endpoint without a URL falls back to its default.
         try:
             return cls.model_validate(data)
         except ValueError:
