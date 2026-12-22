@@ -27,9 +27,14 @@ def tool_list():
             "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600}}, ["instruction"]),
         tool("desktop_look", "See your approved desktop: UI Automation controls with text and exact "
              "(cx, cy) click coordinates, plus an optional screenshot. Also returns recent human clicks "
-             "and chat. Pass include_image=false once you know the layout and only need updated control "
-             "text/coordinates (saves tokens); pass crop={x,y,width,height} for sharp zooms. Read-only.", {
-                 "crop": {"type": "object", "properties": {
+             "and chat. Prefer a tight crop={x,y,width,height} around the window, form, table or region "
+             "you are inspecting instead of a full-screen screenshot: fewer image tokens and sharper "
+             "small text. Pass include_image=false when the UIA elements already give the text and "
+             "(cx, cy) click coordinates you need. Read-only.", {
+                 "crop": {"type": "object", "description":
+                     "Crop the screenshot to {x, y, width, height} around just the relevant window, form, "
+                     "table or region. Preferred over a full-screen screenshot: saves image tokens and "
+                     "keeps small text sharp.", "properties": {
                      "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0},
                      "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}},
                      "required": ["x", "y", "width", "height"], "additionalProperties": False},
@@ -43,6 +48,8 @@ def tool_list():
              "without re-attaching a screenshot when UIA controls are available (falls back to attaching "
              "the screenshot on canvas/game/non-UIA screens); pass include_image=true to force pixels, "
              "include_image=false to skip pixels, or look_after=false between chained action batches. "
+             "To verify a small region afterwards, prefer desktop_look(crop={x,y,width,height}) over "
+             "a full-screen screenshot. "
              "Names: click, double_click, move, drag, scroll, type_text, press_key, hold_key, "
              "release_key, wait, key_burst, set_keys, move_relative, overlay, clear_overlay, say. "
              "A person can interrupt.", {
