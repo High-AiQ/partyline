@@ -22,15 +22,17 @@ from partyline.desktop_drive_providers import stream_plan
 from partyline.desktop_drive_settings import (
     DECIDERS,
     DEFAULT_LOCAL_NEMOTRON_URL,
-    DEFAULT_LOCAL_VOXTRAL_URL,
+    DEFAULT_LOCAL_MOTOR_VLM_URL,
     LIVE_MULTIMODAL_MODELS,
     LOCAL_NEMOTRON_MODEL,
-    LOCAL_VOXTRAL_MODEL,
+    LOCAL_MOTOR_VLM_MODEL,
+    MOTOR_MODELS,
     PLANNERS,
     REALTIME_STTS,
     DriveSettings,
     is_live_multimodal_model,
     realtime_stt_configured,
+    realtime_stt_streaming_enabled,
 )
 from partyline.desktop_drive_stt import transcribe
 from tests.test_desktop_drive_routes import DesktopFixture
@@ -66,25 +68,23 @@ class Settings(DesktopFixture):
             "planner_base_url": "https://example.test/v1",
             "decision_model": "openai-compatible:fast-judge",
             "decision_base_url": "https://decisions.example.test/v1",
-            "realtime_stt_model": LOCAL_VOXTRAL_MODEL,
-            "realtime_stt_base_url": "ws://127.0.0.1:8123",
+            "realtime_stt_model": LOCAL_NEMOTRON_MODEL,
+            "realtime_stt_base_url": "ws://127.0.0.1:8124",
         }
         self.assertEqual(self.client.put(PATH, json=values).status_code, 200)
         for key, value in values.items():
             self.assertEqual(self.client.get(PATH).json()[key], value)
-        # Local Voxtral and Nemotron presets default cleanly to :8123 / :8124 when base URL is omitted.
-        vox_resp = self.client.put(PATH, json={"realtime_stt_model": LOCAL_VOXTRAL_MODEL})
-        self.assertEqual(vox_resp.status_code, 200)
-        self.assertEqual(vox_resp.json()["realtime_stt_base_url"], DEFAULT_LOCAL_VOXTRAL_URL)
-        self.assertEqual(vox_resp.json()["realtime_stt_state"]["state"], "not_loaded")
-        self.assertIn(LOCAL_VOXTRAL_MODEL, vox_resp.json()["realtime_stt_states"])
-        self.assertIn(LOCAL_NEMOTRON_MODEL, vox_resp.json()["realtime_stt_states"])
+        # The local Nemotron preset defaults cleanly to :8124 when the base URL is omitted.
         self.assertTrue(realtime_stt_configured(DriveSettings.load(self.db, 1)))
 
         nem_resp = self.client.put(PATH, json={"realtime_stt_model": LOCAL_NEMOTRON_MODEL})
         self.assertEqual(nem_resp.status_code, 200)
         self.assertEqual(nem_resp.json()["realtime_stt_base_url"], DEFAULT_LOCAL_NEMOTRON_URL)
         self.assertEqual(nem_resp.json()["realtime_stt_state"]["state"], "not_loaded")
+        self.assertIn(LOCAL_MOTOR_VLM_MODEL, nem_resp.json()["realtime_stt_states"])
+        self.assertTrue(nem_resp.json()["realtime_stt_streaming"])
+        self.assertEqual(nem_resp.json()["motor_model"], "same")
+        self.assertEqual([item["model"] for item in nem_resp.json()["motor_options"]], list(MOTOR_MODELS))
 
         status_resp = self.client.get("/api/desktop/status").json()
         self.assertEqual(status_resp["realtime_stt_state"]["state"], "not_loaded")
@@ -127,7 +127,7 @@ class Settings(DesktopFixture):
             rt_avail = {item["model"]: item["available"] for item in listing["realtime_stt_options"]}
             self.assertTrue(rt_avail["off"])
             self.assertFalse(rt_avail["openai:gpt-4o-transcribe"])
-            self.assertTrue(rt_avail[LOCAL_VOXTRAL_MODEL])
+            self.assertTrue(rt_avail[LOCAL_NEMOTRON_MODEL])
             avail = {item["model"]: item["available"] for item in listing["decision_options"]}
             self.assertFalse(avail["openai:gpt-6-luna"])
             self.assertFalse(avail["gemini:gemini-decision-2"])
@@ -167,7 +167,7 @@ class Settings(DesktopFixture):
             self.assertIn(live_model, REALTIME_STTS)
             self.assertTrue(is_live_multimodal_model(live_model))
         for non_live in ("off", "openai:gpt-4o-transcribe", "openai:gpt-transcribe",
-                         LOCAL_VOXTRAL_MODEL, "gemini:gemini-helium", "openai:gpt-6.1-terra"):
+                         LOCAL_NEMOTRON_MODEL, "gemini:gemini-helium", "openai:gpt-6.1-terra"):
             self.assertFalse(is_live_multimodal_model(non_live))
 
         with patch.dict(os.environ, {}, clear=True):
@@ -581,3 +581,58 @@ class Decisions(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.MockTransport(server_err)) as client:
                 with self.assertRaises(DecisionError):
                     await ask_decisions(client, "openai:gpt-6-luna", "goal", b"jpeg", self.QUESTIONS[:1])
+
+
+class SpeechModeRouteTests(DesktopFixture):
+    def test_changing_speech_mode_on_an_active_session_resets_its_audio_stream(self):
+        closed = []
+
+        async def close():
+            closed.append(True)
+
+        active = SimpleNamespace(
+            owner=SimpleNamespace(user_id=1),  # The first person created owns the request.
+            realtime_stt_model="off", realtime_stt_streaming=True, audio_stream=SimpleNamespace(close=close))
+        self.hub.drive.active = active
+        self.assertEqual(self.client.put(PATH, json={"realtime_stt_model": "off"}).status_code, 200)
+        self.assertEqual(closed, [])  # Nothing relevant changed.
+        body = {"realtime_stt_model": LOCAL_NEMOTRON_MODEL, "realtime_stt_streaming": False}
+        self.assertEqual(self.client.put(PATH, json=body).status_code, 200)
+        self.assertEqual(closed, [True])
+        self.assertEqual((active.realtime_stt_model, active.realtime_stt_streaming),
+                         (LOCAL_NEMOTRON_MODEL, False))
+        back = {**body, "realtime_stt_streaming": True}
+        self.assertEqual(self.client.put(PATH, json=back).status_code, 200)
+        self.assertEqual(closed, [True, True])
+        self.assertTrue(active.realtime_stt_streaming)
+
+
+class SpeechModeAndMotorSettingsTests(unittest.TestCase):
+    def test_saved_voxtral_settings_migrate_to_off(self):
+        raw = ('{"realtime_stt_model": "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602",'
+               ' "realtime_stt_base_url": "http://127.0.0.1:8123", "decision_model": "local"}')
+        settings = DriveSettings.model_validate_json(raw)
+        self.assertEqual(settings.realtime_stt_model, "off")
+        self.assertIsNone(settings.realtime_stt_base_url)
+        self.assertFalse(realtime_stt_configured(settings))
+
+    def test_streaming_defaults_on_and_needs_a_configured_model(self):
+        self.assertTrue(DriveSettings(decision_model="local").realtime_stt_streaming)
+        nemotron = DriveSettings(decision_model="local", realtime_stt_model=LOCAL_NEMOTRON_MODEL)
+        self.assertTrue(realtime_stt_streaming_enabled(nemotron))
+        batch = nemotron.model_copy(update={"realtime_stt_streaming": False})
+        self.assertFalse(realtime_stt_streaming_enabled(batch))
+        self.assertFalse(realtime_stt_streaming_enabled(DriveSettings(decision_model="local")))
+
+    def test_motor_model_defaults_and_local_vlm_preset(self):
+        settings = DriveSettings(decision_model="local")
+        self.assertEqual((settings.planner_model, settings.motor_model), ("openai:gpt-6-luna", "same"))
+        local = DriveSettings(decision_model="local", motor_model=LOCAL_MOTOR_VLM_MODEL)
+        self.assertEqual(local.motor_base_url, DEFAULT_LOCAL_MOTOR_VLM_URL)
+        with self.assertRaises(ValueError):
+            DriveSettings(decision_model="local", motor_model="openai-compatible:other")
+        with self.assertRaises(ValueError):
+            DriveSettings(decision_model="local", motor_model="unknown:model")
+        with self.assertRaises(ValueError):
+            DriveSettings(decision_model="local", motor_model="openai:gpt-6-luna",
+                          motor_base_url="https://user:pass@example.test")

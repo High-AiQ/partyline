@@ -16,7 +16,7 @@ from partyline.desktop_drive_log import (
     elapsed_ms, error_meta, log_decision, log_gate, log_realtime, log_stt, session_tag, text_stats)
 from partyline.desktop_drive_protocol import decode_binary
 from partyline.desktop_drive_realtime_stt import RealtimeSTTError, RealtimeTranscriptionStream
-from partyline.desktop_drive_settings import LOCAL_VOXTRAL_MODEL, DriveSettings
+from partyline.desktop_drive_settings import LOCAL_NEMOTRON_MODEL, DriveSettings
 from partyline.desktop_drive_tools import ToolCall, decode_plan_item
 from tests.test_desktop_drive_engine import EngineTestCase, packet
 
@@ -109,7 +109,7 @@ class RealtimeSttLoggingTests(unittest.IsolatedAsyncioTestCase):
 
         async with websockets.serve(handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
-            settings = DriveSettings(realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+            settings = DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL,
                                      realtime_stt_base_url=f"http://127.0.0.1:{port}")
             finals, errors, err_done = [], [], asyncio.Event()
 
@@ -170,7 +170,7 @@ class RealtimeSttLoggingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stt_connect_failure_logs_warning(self):
         stream = RealtimeTranscriptionStream(
-            DriveSettings(realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+            DriveSettings(realtime_stt_model=LOCAL_NEMOTRON_MODEL,
                           realtime_stt_base_url="http://127.0.0.1:8123"),
             on_partial=_noop, on_final=_noop)
         with patch("partyline.desktop_drive_realtime_stt.websockets.connect",
@@ -196,7 +196,7 @@ class GateDecisionAndSupervisorLoggingTests(EngineTestCase):
         async with websockets.serve(handler, "127.0.0.1", 0) as server:
             port = server.sockets[0].getsockname()[1]
             self.hub.runtime.db.get_setting.return_value = DriveSettings(
-                decision_model="local", realtime_stt_model=LOCAL_VOXTRAL_MODEL,
+                decision_model="local", realtime_stt_model=LOCAL_NEMOTRON_MODEL,
                 realtime_stt_base_url=f"http://127.0.0.1:{port}").model_dump_json()
             await self.session.start()
             self.session.task = asyncio.create_task(asyncio.Event().wait())
@@ -277,23 +277,23 @@ class GateDecisionAndSupervisorLoggingTests(EngineTestCase):
                 "s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
                 "s.bind((os.environ['HOST'], int(os.environ['PORT'])))\ns.listen(5)\n"
                 "threading.Event().wait(5)\n", encoding="utf-8")
-            env_map = json.dumps({LOCAL_VOXTRAL_MODEL: [sys.executable, str(script)]})
+            env_map = json.dumps({LOCAL_NEMOTRON_MODEL: [sys.executable, str(script)]})
             sup = LocalRealtimeSupervisor(idle_stop_s=0.1, startup_timeout_s=3.0, stop_grace_s=0.5)
             with patch.dict(os.environ, {"PARTYLINE_REALTIME_STT_LAUNCHERS": env_map}), \
                     self.assertLogs("partyline.desktop_drive_log", level="INFO") as cm:
-                lease = await sup.acquire(LOCAL_VOXTRAL_MODEL, f"http://127.0.0.1:{port}")
+                lease = await sup.acquire(LOCAL_NEMOTRON_MODEL, f"http://127.0.0.1:{port}")
                 sup2 = LocalRealtimeSupervisor()
-                lease2 = await sup2.acquire(LOCAL_VOXTRAL_MODEL, f"http://127.0.0.1:{port}")
+                lease2 = await sup2.acquire(LOCAL_NEMOTRON_MODEL, f"http://127.0.0.1:{port}")
                 await sup2.release(lease2)
                 await sup.release(lease)
                 await sup.close()
             for tok in ("event=spawn", "event=ready", "external=false", "external=true"):
                 self.assertIn(tok, "\n".join(cm.output))
             with patch.dict(os.environ, {"PARTYLINE_REALTIME_STT_LAUNCHERS": json.dumps(
-                    {LOCAL_VOXTRAL_MODEL: ["/nonexistent/launcher/bin"]})}), \
+                    {LOCAL_NEMOTRON_MODEL: ["/nonexistent/launcher/bin"]})}), \
                     self.assertLogs("partyline.desktop_drive_log", level="WARNING") as err_cm, \
                     self.assertRaises(RealtimeSTTError):
-                await sup.acquire(LOCAL_VOXTRAL_MODEL, f"http://127.0.0.1:{port}")
+                await sup.acquire(LOCAL_NEMOTRON_MODEL, f"http://127.0.0.1:{port}")
             self.assertIn("desktop_drive_realtime event=error", "\n".join(err_cm.output))
             await sup.close()
 

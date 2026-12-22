@@ -13,7 +13,7 @@ from .desktop_drive_realtime_vad import (
     COMPATIBLE_SAMPLE_RATE, DEFAULT_MAX_IDLE_AUDIO_S, DEFAULT_SILENCE_RMS, DEFAULT_SILENCE_S,
     DEFAULT_TRANSCRIPT_IDLE_S, DELTA_EVENTS, DONE_EVENTS, OPENAI_REALTIME_URL, OPENAI_SAMPLE_RATE,
     AdaptiveEndpoint, event_has_turn_detection, openai_session_update)
-from .desktop_drive_settings import DEFAULT_LOCAL_VOXTRAL_URL, DriveSettings, key_for
+from .desktop_drive_settings import DEFAULT_LOCAL_NEMOTRON_URL, DriveSettings, key_for
 from .desktop_drive_stt import RealtimeSTTError, pcm16_mono, pcm16_rms, realtime_ws_url, resample_pcm16
 from .desktop_drive_usage_capture import SpeechMeter
 
@@ -54,7 +54,7 @@ class RealtimeTranscriptionStream:
             raise RealtimeSTTError(
                 "Missing API key for openai on the server. Check Settings → Desktop Drive.")
         if self.provider == "openai-compatible":
-            return realtime_ws_url(self.settings.realtime_stt_base_url or DEFAULT_LOCAL_VOXTRAL_URL), {}
+            return realtime_ws_url(self.settings.realtime_stt_base_url or DEFAULT_LOCAL_NEMOTRON_URL), {}
         raise RealtimeSTTError("Unsupported live transcription provider. Check Settings → Desktop Drive.")
 
     async def start(self) -> None:

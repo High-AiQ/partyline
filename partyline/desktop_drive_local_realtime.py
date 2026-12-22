@@ -18,12 +18,12 @@ STARTUP_TIMEOUT_S = 120.0
 STOP_GRACE_S = 5.0
 LAUNCHER_ENV_MAP = "PARTYLINE_REALTIME_STT_LAUNCHERS"
 MODEL_ENV_VARS = {
-    "mistralai/Voxtral-Mini-4B-Realtime-2602": "PARTYLINE_VOXTRAL_REALTIME_CMD",
     "nvidia/nemotron-speech-streaming-en-0.6b": "PARTYLINE_NEMOTRON_REALTIME_CMD",
+    "Qwen/Qwen3-VL-4B-Instruct": "PARTYLINE_LOCAL_VLM_CMD",
 }
 DEFAULT_LAUNCHER_PATHS = {
-    "mistralai/Voxtral-Mini-4B-Realtime-2602": "/mnt/ai/run-voxtral-realtime.sh",
     "nvidia/nemotron-speech-streaming-en-0.6b": "/mnt/ai/run-nemotron-realtime.sh",
+    "Qwen/Qwen3-VL-4B-Instruct": "/mnt/ai/run-local-vlm.sh",
 }
 
 

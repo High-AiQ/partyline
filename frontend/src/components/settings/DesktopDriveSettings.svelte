@@ -4,6 +4,7 @@
   import SettingsSection from "./SettingsSection.svelte";
   import DesktopDrivePlannerRow from "./DesktopDrivePlannerRow.svelte";
   import DesktopDriveDecisionRow from "./DesktopDriveDecisionRow.svelte";
+  import DesktopDriveMotorRow from "./DesktopDriveMotorRow.svelte";
   import DesktopDriveRealtimeRow from "./DesktopDriveRealtimeRow.svelte";
   import DesktopDriveVoiceRow from "./DesktopDriveVoiceRow.svelte";
   import DesktopDriveUsageSection from "./DesktopDriveUsageSection.svelte";
@@ -13,6 +14,9 @@
   import type { DesktopDriveSettings, DesktopDriveSettingsListing } from "../../lib/desktop-drive-contracts";
   import {
     DECISION_CUSTOM_VALUE,
+    LOCAL_MOTOR_VLM_MODEL,
+    MOTOR_CUSTOM_VALUE,
+    MOTOR_SAME_VALUE,
     PLANNER_CUSTOM_VALUE,
     REALTIME_STT_CUSTOM_VALUE,
     buildDecisionGroups,
@@ -44,6 +48,10 @@
   let realtimeChoice = $state("off");
   let customRealtime = $state("");
   let realtimeBaseUrl = $state("");
+  let realtimeStreaming = $state(true);
+  let motorChoice = $state(MOTOR_SAME_VALUE);
+  let customMotor = $state("");
+  let motorBaseUrl = $state("");
   let save = $state<SaveSnapshot>({ phase: "idle", message: "" });
   let tried = $state(false);
   let loadedVoiceRevision = $state(0);
@@ -66,6 +74,8 @@
   const resolvedRealtimeBaseUrl = $derived(
     needsRealtimeUrl ? (normalizeBaseUrl(realtimeBaseUrl) ?? defaultRealtimeUrlFor(effectiveRealtime)) : null,
   );
+  const effectiveMotor = $derived(motorChoice === MOTOR_CUSTOM_VALUE ? customMotor.trim() : motorChoice);
+  const needsMotorUrl = $derived(isCompatibleRealtimeStt(effectiveMotor));
   const draft = $derived<DesktopDriveSettings>({
     planner_model: effectivePlanner,
     planner_base_url: needsPlannerUrl ? normalizeBaseUrl(plannerBaseUrl) : null,
@@ -73,6 +83,11 @@
     decision_base_url: needsDecisionUrl ? normalizeBaseUrl(decisionBaseUrl) : null,
     realtime_stt_model: effectiveRealtime,
     realtime_stt_base_url: resolvedRealtimeBaseUrl,
+    realtime_stt_streaming: realtimeStreaming,
+    motor_model: effectiveMotor,
+    motor_base_url: needsMotorUrl
+      ? (normalizeBaseUrl(motorBaseUrl) ?? defaultRealtimeUrlFor(effectiveMotor))
+      : null,
   });
   const errors = $derived(listing ? validateDriveSettings(draft) : {});
   const shown = $derived(tried ? errors : {});
@@ -84,7 +99,10 @@
         draft.decision_model !== listing.decision_model ||
         draft.decision_base_url !== listing.decision_base_url ||
         draft.realtime_stt_model !== listing.realtime_stt_model ||
-        draft.realtime_stt_base_url !== listing.realtime_stt_base_url),
+        draft.realtime_stt_base_url !== listing.realtime_stt_base_url ||
+        draft.realtime_stt_streaming !== listing.realtime_stt_streaming ||
+        draft.motor_model !== listing.motor_model ||
+        draft.motor_base_url !== listing.motor_base_url),
     ),
   );
   const busy = $derived(!listing || save.phase === "saving");
@@ -117,6 +135,7 @@
         decision_options: fresh.decision_options,
         realtime_stt_providers: fresh.realtime_stt_providers,
         realtime_stt_options: fresh.realtime_stt_options,
+        motor_options: fresh.motor_options,
         realtime_stt_state: fresh.realtime_stt_state,
         realtime_stt_states: fresh.realtime_stt_states,
         voice_preset: fresh.voice_preset,
@@ -165,6 +184,12 @@
       ? [next.realtime_stt_model, ""]
       : [REALTIME_STT_CUSTOM_VALUE, next.realtime_stt_model];
     realtimeBaseUrl = next.realtime_stt_base_url ?? "";
+    realtimeStreaming = next.realtime_stt_streaming;
+    const knownMotors = new Set(["same", LOCAL_MOTOR_VLM_MODEL, ...next.motor_options.map((o) => o.model)]);
+    [motorChoice, customMotor] = knownMotors.has(next.motor_model)
+      ? [next.motor_model, ""]
+      : [MOTOR_CUSTOM_VALUE, next.motor_model];
+    motorBaseUrl = next.motor_base_url ?? "";
     tried = false;
     desktopDrive.settings = {
       planner_model: next.planner_model,
@@ -173,6 +198,9 @@
       decision_base_url: next.decision_base_url,
       realtime_stt_model: next.realtime_stt_model,
       realtime_stt_base_url: next.realtime_stt_base_url,
+      realtime_stt_streaming: next.realtime_stt_streaming,
+      motor_model: next.motor_model,
+      motor_base_url: next.motor_base_url,
     };
     if (next.realtime_stt_states && Object.keys(next.realtime_stt_states).length > 0) {
       desktopDrive.realtimeSttStates = {
@@ -209,6 +237,17 @@
       baseUrlError={shown.planner_base_url}
     />
 
+    <DesktopDriveMotorRow
+      {listing}
+      bind:choice={motorChoice}
+      bind:custom={customMotor}
+      bind:baseUrl={motorBaseUrl}
+      needsBaseUrl={needsMotorUrl}
+      {busy}
+      modelError={shown.motor_model}
+      baseUrlError={shown.motor_base_url}
+    />
+
     <DesktopDriveDecisionRow
       {listing}
       bind:choice={decisionChoice}
@@ -225,6 +264,7 @@
       bind:choice={realtimeChoice}
       bind:custom={customRealtime}
       bind:baseUrl={realtimeBaseUrl}
+      bind:streaming={realtimeStreaming}
       needsBaseUrl={needsRealtimeUrl}
       {busy}
       modelError={shown.realtime_stt_model}

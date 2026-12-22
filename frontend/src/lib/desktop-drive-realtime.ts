@@ -5,20 +5,24 @@ import type {
   DesktopRealtimeSttState,
 } from "./desktop-drive-contracts";
 import {
+  DEFAULT_LOCAL_MOTOR_VLM_URL,
   DEFAULT_LOCAL_NEMOTRON_URL,
-  DEFAULT_LOCAL_VOXTRAL_URL,
+  LOCAL_MOTOR_VLM_MODEL,
   LOCAL_NEMOTRON_MODEL,
   LOCAL_REALTIME_DEFAULTS,
-  LOCAL_VOXTRAL_MODEL,
+  MOTOR_CLOUD_MODELS,
+  MOTOR_SAME_VALUE,
   REALTIME_STT_PRESETS,
 } from "./desktop-drive-presets";
 
 export {
+  DEFAULT_LOCAL_MOTOR_VLM_URL,
   DEFAULT_LOCAL_NEMOTRON_URL,
-  DEFAULT_LOCAL_VOXTRAL_URL,
+  LOCAL_MOTOR_VLM_MODEL,
   LOCAL_NEMOTRON_MODEL,
   LOCAL_REALTIME_DEFAULTS,
-  LOCAL_VOXTRAL_MODEL,
+  MOTOR_CLOUD_MODELS,
+  MOTOR_SAME_VALUE,
   REALTIME_STT_PRESETS,
 };
 
@@ -118,9 +122,6 @@ export function knownRealtimeSttModels(groups: readonly RealtimeSttOptionGroup[]
 
 export function formatRealtimeSttLabel(option: DesktopRealtimeSttOption): string {
   if (option.model === "off") return "Off (use Settings → Voice)";
-  if (option.model === LOCAL_VOXTRAL_MODEL) {
-    return "Local Voxtral Realtime (mistralai/Voxtral-Mini-4B-Realtime-2602)";
-  }
   if (option.model === LOCAL_NEMOTRON_MODEL) {
     return "Local Nemotron Realtime (nvidia/nemotron-speech-streaming-en-0.6b)";
   }
@@ -130,12 +131,14 @@ export function formatRealtimeSttLabel(option: DesktopRealtimeSttOption): string
   return `${option.model} (${option.available ? "API key set" : `${label} key not configured`})`;
 }
 
-function isValidRealtimeUrl(baseUrl: string): boolean {
+function isValidRealtimeUrl(baseUrl: string, allowWs = true): boolean {
   if (baseUrl.length > 1024 || baseUrl.includes("\\")) return false;
   try {
     const p = new URL(baseUrl);
     return (
-      (p.protocol === "http:" || p.protocol === "https:" || p.protocol === "ws:" || p.protocol === "wss:") &&
+      (p.protocol === "http:" ||
+        p.protocol === "https:" ||
+        (allowWs && (p.protocol === "ws:" || p.protocol === "wss:"))) &&
       Boolean(p.hostname) &&
       !p.username &&
       !p.password &&
@@ -164,6 +167,37 @@ export function validateRealtimeStt(
   } else if (url && !isValidRealtimeUrl(url)) {
     errors.realtime_stt_base_url =
       "Use an HTTP(S) or WS(S) base URL without credentials, query, or fragment.";
+  }
+  return errors;
+}
+
+export const MOTOR_CUSTOM_VALUE = "__custom__";
+const MOTOR_MODEL_PATTERN = /^(?:same|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$/;
+const MOTOR_PROVIDERS = new Set(["openai", "anthropic", "gemini", "openrouter", "openai-compatible", "fake"]);
+
+export function formatMotorLabel(model: string, available = true): string {
+  if (model === MOTOR_SAME_VALUE) return "Same as planner (default)";
+  if (model === LOCAL_MOTOR_VLM_MODEL) return "Local RTX 4090 VLM (Qwen/Qwen3-VL-4B-Instruct)";
+  if (model.startsWith("openai-compatible:")) return `${model} (custom URL)`;
+  return `${model} (${available ? "API key set" : "key not configured"})`;
+}
+
+export function validateMotor(
+  rawModel: string,
+  rawBaseUrl: string | null | undefined,
+): { motor_model?: string; motor_base_url?: string } {
+  const errors: { motor_model?: string; motor_base_url?: string } = {};
+  const model = rawModel.trim();
+  if (!MOTOR_MODEL_PATTERN.test(model) || model.length > 200) {
+    errors.motor_model = "Use same or vendor:model (for example openai:gpt-6-luna).";
+  } else if (model !== MOTOR_SAME_VALUE && !MOTOR_PROVIDERS.has(modelProvider(model))) {
+    errors.motor_model = "Unsupported motor provider.";
+  }
+  const url = (rawBaseUrl ?? "").trim();
+  if (isCompatibleRealtimeStt(model) && !url && !defaultRealtimeUrlFor(model)) {
+    errors.motor_base_url = "OpenAI-compatible motor models require an HTTP(S) base URL.";
+  } else if (url && !isValidRealtimeUrl(url, false)) {
+    errors.motor_base_url = "Use an HTTP(S) base URL without credentials, query, or fragment.";
   }
   return errors;
 }

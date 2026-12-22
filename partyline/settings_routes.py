@@ -37,9 +37,11 @@ def settings_router(runtime) -> APIRouter:
         if screen_hub := getattr(runtime, "screen_hub", None):
             active = screen_hub.drive.active
             if active and active.owner.user_id == owner:
-                if active.realtime_stt_model != body.realtime_stt_model:
+                if (active.realtime_stt_model != body.realtime_stt_model
+                        or active.realtime_stt_streaming != body.realtime_stt_streaming):
                     await active.audio_stream.close()
                     active.realtime_stt_model = body.realtime_stt_model
+                    active.realtime_stt_streaming = body.realtime_stt_streaming
                 screen_hub.drive.changed(owner)
             states = await screen_hub.drive.realtime_supervisor.refresh_states(
                 local_realtime_targets(body)

@@ -41,14 +41,23 @@ DECIDERS = (
     "openai-compatible:local",
     "local",
 )
-DEFAULT_LOCAL_VOXTRAL_URL = "http://127.0.0.1:8123"
 DEFAULT_LOCAL_NEMOTRON_URL = "http://127.0.0.1:8124"
-LOCAL_VOXTRAL_MODEL = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602"
+DEFAULT_LOCAL_MOTOR_VLM_URL = "http://127.0.0.1:8125"
 LOCAL_NEMOTRON_MODEL = "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b"
+LOCAL_MOTOR_VLM_MODEL = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct"
+LEGACY_VOXTRAL_MODEL = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602"
 LOCAL_REALTIME_DEFAULTS = {
-    LOCAL_VOXTRAL_MODEL: DEFAULT_LOCAL_VOXTRAL_URL,
     LOCAL_NEMOTRON_MODEL: DEFAULT_LOCAL_NEMOTRON_URL,
+    LOCAL_MOTOR_VLM_MODEL: DEFAULT_LOCAL_MOTOR_VLM_URL,
 }
+MOTOR_MODELS = (
+    "same",
+    LOCAL_MOTOR_VLM_MODEL,
+    "openai:gpt-6-luna",
+    "openai:gpt-5.4-nano",
+    "gemini:gemini-4-hydrogen",
+    "openai-compatible:local",
+)
 LIVE_MULTIMODAL_MODELS = (
     "openai:gpt-realtime-2.1",
     "gemini:gemini-live-1",
@@ -61,13 +70,13 @@ REALTIME_STTS = (
     "openai:gpt-transcribe",
     "gemini:gemini-live-1",
     "gemini:gemini-4-live",
-    LOCAL_VOXTRAL_MODEL,
     LOCAL_NEMOTRON_MODEL,
 )
 REALTIME_STT_PROVIDERS = ("openai", "gemini", "openai-compatible")
 MODEL_PATTERN = r"^[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*$"
 DECISION_MODEL_PATTERN = r"^(?:local|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$"
 REALTIME_STT_MODEL_PATTERN = r"^(?:off|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$"
+MOTOR_MODEL_PATTERN = r"^(?:same|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$"
 
 
 def key_for(provider):
@@ -119,12 +128,17 @@ def realtime_stt_configured(settings: "DriveSettings") -> bool:
     return False
 
 
+def realtime_stt_streaming_enabled(settings: "DriveSettings") -> bool:
+    return settings.realtime_stt_streaming and realtime_stt_configured(settings)
+
+
 def local_realtime_targets(settings: "DriveSettings | None" = None) -> dict[str, str | None]:
     targets: dict[str, str | None] = dict(LOCAL_REALTIME_DEFAULTS)
-    if settings and settings.realtime_stt_model.startswith("openai-compatible:"):
-        targets[settings.realtime_stt_model] = (
-            settings.realtime_stt_base_url or LOCAL_REALTIME_DEFAULTS.get(settings.realtime_stt_model)
-        )
+    if settings:
+        for model, url in ((settings.realtime_stt_model, settings.realtime_stt_base_url),
+                           (settings.motor_model, settings.motor_base_url)):
+            if model.startswith("openai-compatible:"):
+                targets[model] = url or LOCAL_REALTIME_DEFAULTS.get(model)
     return targets
 
 
@@ -137,12 +151,18 @@ class DriveSettings(BaseModel):
     decision_base_url: str | None = Field(default=None, max_length=1024)
     realtime_stt_model: str = Field(default="off", max_length=200, pattern=REALTIME_STT_MODEL_PATTERN)
     realtime_stt_base_url: str | None = Field(default=None, max_length=1024)
+    realtime_stt_streaming: bool = True
+    motor_model: str = Field(default="same", max_length=200, pattern=MOTOR_MODEL_PATTERN)
+    motor_base_url: str | None = Field(default=None, max_length=1024)
 
     @model_validator(mode="before")
     @classmethod
     def drop_legacy_stt(cls, data):
-        if isinstance(data, dict) and "stt_model" in data:
-            return {key: value for key, value in data.items() if key != "stt_model"}
+        if not isinstance(data, dict):
+            return data
+        data = {key: value for key, value in data.items() if key != "stt_model"}
+        if data.get("realtime_stt_model") == LEGACY_VOXTRAL_MODEL:  # Voxtral is no longer supported.
+            data.update(realtime_stt_model="off", realtime_stt_base_url=None)
         return data
 
     @model_validator(mode="after")
@@ -172,6 +192,17 @@ class DriveSettings(BaseModel):
                 else:
                     raise ValueError("compatible realtime transcription models require a base URL")
         _validate_base_url(self.realtime_stt_base_url, allow_ws=True)
+
+        if self.motor_model not in ("same", "fake"):
+            motor_provider = self.motor_model.split(":", 1)[0]
+            if motor_provider not in (*KEYS, "fake"):
+                raise ValueError("unsupported motor model")
+            if motor_provider == "openai-compatible" and not self.motor_base_url:
+                if default_url := LOCAL_REALTIME_DEFAULTS.get(self.motor_model):
+                    self.motor_base_url = default_url
+                else:
+                    raise ValueError("compatible motor models require a base URL")
+        _validate_base_url(self.motor_base_url)
         return self
 
     def save(self, db, owner):
@@ -215,6 +246,14 @@ class DriveSettings(BaseModel):
                     else model.split(":", 1)[0] in rt_providers,
                 }
                 for model in REALTIME_STTS
+            ],
+            "motor_options": [
+                {
+                    "model": model,
+                    "available": True if model == "same" or model.startswith("openai-compatible:")
+                    else model.split(":", 1)[0] in providers,
+                }
+                for model in MOTOR_MODELS
             ],
             "realtime_stt_state": current_state,
             "realtime_stt_states": states,

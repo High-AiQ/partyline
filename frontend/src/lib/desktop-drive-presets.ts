@@ -79,14 +79,22 @@ export const DECISION_PRESETS = [
   { provider: "local", label: "Local (offline heuristics)", requiresKey: false, models: ["local"] },
 ] as const;
 
-export const DEFAULT_LOCAL_VOXTRAL_URL = "http://127.0.0.1:8123";
 export const DEFAULT_LOCAL_NEMOTRON_URL = "http://127.0.0.1:8124";
-export const LOCAL_VOXTRAL_MODEL = "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602";
+export const DEFAULT_LOCAL_MOTOR_VLM_URL = "http://127.0.0.1:8125";
 export const LOCAL_NEMOTRON_MODEL = "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b";
+export const LOCAL_MOTOR_VLM_MODEL = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct";
 export const LOCAL_REALTIME_DEFAULTS: Readonly<Record<string, string>> = {
-  [LOCAL_VOXTRAL_MODEL]: DEFAULT_LOCAL_VOXTRAL_URL,
   [LOCAL_NEMOTRON_MODEL]: DEFAULT_LOCAL_NEMOTRON_URL,
+  [LOCAL_MOTOR_VLM_MODEL]: DEFAULT_LOCAL_MOTOR_VLM_URL,
 };
+
+/** Real-time motor model choices; "same" reuses the planner and cloud entries are fast hosted models. */
+export const MOTOR_SAME_VALUE = "same";
+export const MOTOR_CLOUD_MODELS = [
+  "openai:gpt-6-luna",
+  "openai:gpt-5.4-nano",
+  "gemini:gemini-4-hydrogen",
+] as const;
 
 export const REALTIME_STT_PRESETS = [
   { provider: "off", label: "Off (use Settings → Voice)", requiresKey: false, models: ["off"] },
@@ -106,6 +114,6 @@ export const REALTIME_STT_PRESETS = [
     provider: "openai-compatible",
     label: "Local Realtime (OpenAI-compatible)",
     requiresKey: false,
-    models: [LOCAL_VOXTRAL_MODEL, LOCAL_NEMOTRON_MODEL],
+    models: [LOCAL_NEMOTRON_MODEL],
   },
 ] as const;

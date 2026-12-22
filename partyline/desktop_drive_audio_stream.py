@@ -8,6 +8,7 @@ from contextlib import suppress
 import httpx
 from fastapi import WebSocketDisconnect
 
+from .desktop_drive_batch_stt import transcribe_drive_audio
 from .desktop_drive_decisions import evaluate_addressed
 from .desktop_drive_instant import (
     cancel_task, is_stop_command, live_steer, pause_and_settle, stop_driving, wait_shielded)
@@ -17,7 +18,7 @@ from .desktop_drive_log import elapsed_ms, log_gate, session_tag, text_stats
 from .desktop_drive_loop import Result
 from .desktop_drive_realtime_stt import RealtimeSTTError
 from .desktop_drive_settings import DriveSettings
-from .desktop_drive_stt import as_wav, transcribe
+from .desktop_drive_stt import as_wav
 from .transcriber import DEFAULT_MAX_BYTES
 
 _SOCKET_ERRORS = (OSError, RuntimeError, WebSocketDisconnect, TimeoutError)
@@ -118,15 +119,14 @@ class SessionAudioBridge:
         try:
             settings = DriveSettings.load(session.db, session.device["owner_id"])
             if audio is not None:
-                text = await transcribe(session.db, audio, mime="audio/wav", on_usage=session.record_usage)
+                text = await transcribe_drive_audio(session, settings, audio, mime="audio/wav")
             if session.stopped or gen != self._hf_gen:
                 return
             if not (text and text.strip()) or len(text) > 4096:
                 self._log("hands_free_drop", reason="too_long" if text and len(text) > 4096 else "empty",
                           chars=len(text or ""))
                 return await self._record_ignored(gen)
-            n = text_stats(text)
-            stats = dict(chars=n[0], words=n[1], awaiting_input=bool(session.awaiting_input))
+            stats = dict(chars=(n := text_stats(text))[0], words=n[1], awaiting_input=session.awaiting_input)
             if is_stop_command(text) and (session.busy or session.held):  # No is_for_me or planner.
                 self._log("hands_free", **stats, addressed=True, barge_in=True, ms=elapsed_ms(started))
                 await stop_driving(session)

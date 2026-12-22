@@ -9,19 +9,23 @@ import type {
 } from "./desktop-drive-contracts";
 
 import { DECISION_PRESETS, DESKTOP_DRIVE_PROVIDERS } from "./desktop-drive-presets";
-import { validateRealtimeStt } from "./desktop-drive-realtime";
+import { validateMotor, validateRealtimeStt } from "./desktop-drive-realtime";
 export { DECISION_PRESETS, DESKTOP_DRIVE_PROVIDERS } from "./desktop-drive-presets";
 export type { ProviderMeta } from "./desktop-drive-presets";
 export {
+  DEFAULT_LOCAL_MOTOR_VLM_URL,
   DEFAULT_LOCAL_NEMOTRON_URL,
-  DEFAULT_LOCAL_VOXTRAL_URL,
+  LOCAL_MOTOR_VLM_MODEL,
   LOCAL_NEMOTRON_MODEL,
   LOCAL_REALTIME_DEFAULTS,
-  LOCAL_VOXTRAL_MODEL,
+  MOTOR_CLOUD_MODELS,
+  MOTOR_CUSTOM_VALUE,
+  MOTOR_SAME_VALUE,
   REALTIME_STT_CUSTOM_VALUE,
   REALTIME_STT_PRESETS,
   buildRealtimeSttGroups,
   defaultRealtimeUrlFor,
+  formatMotorLabel,
   formatRealtimeSttLabel,
   isCompatibleRealtimeStt,
   knownRealtimeSttModels,
@@ -60,6 +64,8 @@ export interface DriveSettingsValidationErrors {
   decision_base_url?: string;
   realtime_stt_model?: string;
   realtime_stt_base_url?: string;
+  motor_model?: string;
+  motor_base_url?: string;
 }
 
 export function plannerProvider(model: string): string {
@@ -213,6 +219,7 @@ export function validateDriveSettings(draft: DesktopDriveSettings): DriveSetting
   if (decUrlErr) errors.decision_base_url = decUrlErr;
 
   Object.assign(errors, validateRealtimeStt(draft.realtime_stt_model, draft.realtime_stt_base_url));
+  Object.assign(errors, validateMotor(draft.motor_model, draft.motor_base_url));
   return errors;
 }
 
