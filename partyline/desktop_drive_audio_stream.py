@@ -21,15 +21,13 @@ from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import as_wav
 from .desktop_drive_voice_bridge import (
     deliver_voice_to_agent, grant_current, interrupt_for_voice, is_agent_owned, queue_voice, stop_for_voice,
-    transcribe_for_agent)
+    transcribe_for_agent, voice_stale)
 from .transcriber import DEFAULT_MAX_BYTES
-
 _SOCKET_ERRORS = (OSError, RuntimeError, WebSocketDisconnect, TimeoutError)
 MAX_PENDING_CHUNKS = 64
 
 def create_realtime_stream(settings: DriveSettings, **callbacks):
     return stream_class(settings)(settings, **callbacks)
-
 
 def _take_wav(buf: bytearray, expected, meta, data: bytes) -> bytes | None:
     if (expected.model_dump(exclude={"final"}) != meta.model_dump(exclude={"final"})
@@ -41,14 +39,12 @@ def _take_wav(buf: bytearray, expected, meta, data: bytes) -> bytes | None:
         buf.clear()
         return audio
     return None
-
 class SessionAudioBridge:
     def __init__(self, session):
         self.session, self.stream, self.lease_key, self.start_task = session, None, None, None
         self._send_queue, self._send_event = deque(maxlen=MAX_PENDING_CHUNKS), asyncio.Event()
         self._gen, self._hf_gen, self._hf_audio, self._hf_meta = 0, 0, bytearray(), None
         self._hf_worker, self._hf_retired = None, set()
-
     def _log(self, event: str, **kw) -> None:
         log_gate(event=event, session=session_tag(self.session.id), **kw)
     async def ingest(self, meta, data: bytes) -> None:
@@ -93,25 +89,25 @@ class SessionAudioBridge:
                 await session.hud("idle", "Listening stopped" if meta.stop_listening else "Connected")
             return
         if self._hf_meta is None:
-            self._hf_meta = meta
+            self._hf_meta, self._hf_owner = meta, getattr(session, "owner", None)
             if not session.busy:
                 await session.hud("listening", "Listening")
         audio = _take_wav(self._hf_audio, self._hf_meta, meta, data)
         if meta.final:
             self._hf_meta = None
             if audio:
-                self._enqueue_hands_free(audio=audio)
+                self._enqueue_hands_free(audio=audio, owner=self._hf_owner)
             elif not session.busy and session.status == "listening":
                 await session.hud("idle", "Connected")
-
-    def _enqueue_hands_free(self, *, text: str | None = None, audio: bytes | None = None) -> None:
+    def _enqueue_hands_free(self, *, text: str | None = None, audio: bytes | None = None, owner=None) -> None:
         if not self.session.stopped:
             self._hf_gen += 1
             if (prev := self._hf_worker) is not None and not prev.done():
                 self._hf_retired.add(prev)
                 prev.add_done_callback(self._hf_retired.discard)
                 prev.cancel()
-            self._hf_worker = asyncio.create_task(self._process_hands_free_item(self._hf_gen, text, audio))
+            self._hf_worker = asyncio.create_task(self._process_hands_free_item(
+                self._hf_gen, text, audio, owner or getattr(self.session, "owner", None)))
     async def _cancel_undecided_hands_free(self) -> None:
         self._hf_gen += 1
         self._hf_audio, self._hf_meta = bytearray(), None
@@ -119,13 +115,15 @@ class SessionAudioBridge:
         self._hf_retired.clear()
         for task in tasks:
             await cancel_task(task)
-    async def _process_hands_free_item(self, gen: int, text: str | None, audio: bytes | None) -> None:
+    async def _process_hands_free_item(
+            self, gen: int, text: str | None, audio: bytes | None, owner=None) -> None:
         session, started = self.session, time.monotonic()
+        owner = owner or getattr(session, "owner", None)
         try:
             settings = DriveSettings.load(session.db, session.device["owner_id"])
             if audio is not None:
                 text = await transcribe_drive_audio(session, settings, audio, mime="audio/wav")
-            if session.stopped or gen != self._hf_gen:
+            if session.stopped or gen != self._hf_gen or voice_stale(session, owner):
                 return
             if not (text and text.strip()) or len(text) > 4096:
                 self._log("hands_free_drop", reason="too_long" if text and len(text) > 4096 else "empty",
@@ -136,9 +134,10 @@ class SessionAudioBridge:
                 self._log("hands_free", **stats, addressed=True, barge_in=True, ms=elapsed_ms(started))
                 owned = is_agent_owned(session)
                 await (stop_for_voice(session) if owned else stop_driving(session))
-                if owned and not session.stopped and gen == self._hf_gen:
+                if owned and not session.stopped and gen == self._hf_gen and not voice_stale(session, owner):
                     await deliver_voice_to_agent(session, text, stopped=True)
-                elif not session.stopped and gen == self._hf_gen:
+                elif (not owned and not session.stopped and gen == self._hf_gen
+                      and not voice_stale(session, owner)):
                     await self._safe_hud("idle", "Stopped", caption="")
                 return
             jpeg = session.latest[1] if session.latest is not None else b""
@@ -147,7 +146,7 @@ class SessionAudioBridge:
                     client, settings, transcript=text, instruction_context=session.conversation_history(),
                     awaiting_input=session.awaiting_input, jpeg=jpeg, on_usage=session.record_usage,
                     busy=session.busy)
-            if session.stopped or gen != self._hf_gen:
+            if session.stopped or gen != self._hf_gen or voice_stale(session, owner):
                 return
             steer = live_steer(session)  # Read after the decision: the run may have ended meanwhile.
             self._log("hands_free", **stats, addressed=bool(addressed),
@@ -159,14 +158,15 @@ class SessionAudioBridge:
             owned = is_agent_owned(session)
             if session.busy:
                 await (interrupt_for_voice(session) if owned else pause_and_settle(session))
-            if not session.stopped and gen == self._hf_gen:
+            if not session.stopped and gen == self._hf_gen and not voice_stale(session, owner):
                 await (deliver_voice_to_agent(session, text) if owned else
                        session.submit_hud(text=text, hands_free=False))
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             self._log("hands_free_error", ms=elapsed_ms(started), exc=exc)
-            await self._record_ignored(gen)
+            if not voice_stale(session, owner):
+                await self._record_ignored(gen)
         finally:
             if self._hf_worker is asyncio.current_task():
                 self._hf_worker = None
@@ -207,7 +207,6 @@ class SessionAudioBridge:
                 return
             self._gen += 1
             self.start_task = asyncio.create_task(self._run_stream(self._gen, settings))
-
     def _stale(self, gen: int) -> bool:
         return self.session.stopped or gen != self._gen
     async def _cleanup_partial(self, stream, supervisor, lease_key) -> None:
@@ -276,10 +275,11 @@ class SessionAudioBridge:
     async def _on_final(self, transcript: str, gen: int | None = None) -> None:
         if not self._stale(active := (self._gen if gen is None else gen)):
             self._log("on_final", chars=text_stats(transcript)[0], words=text_stats(transcript)[1])
+            owner = getattr(self.session, "owner", None)
             with suppress(*_SOCKET_ERRORS):
                 await self.session.set_caption("")
                 if not self._stale(active):
-                    self._enqueue_hands_free(text=transcript)
+                    self._enqueue_hands_free(text=transcript, owner=owner)
     async def _on_error(self, message: str, gen: int | None = None) -> None:
         if not self._stale(active := (self._gen if gen is None else gen)):
             self._log("stream_error", reason="realtime_error", error_type="RealtimeError")

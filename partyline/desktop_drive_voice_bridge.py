@@ -14,11 +14,24 @@ from .desktop_drive_stt import RealtimeSTTError, VoicePresetUnavailableError
 
 def is_agent_owned(session):
     owner = getattr(session, "owner", None)
-    return bool(owner and owner.attachment_id and owner.conv_id and owner.valid(session.db))
+    try:
+        return bool(owner and owner.attachment_id and owner.conv_id and owner.valid(session.db))
+    except (AttributeError, TypeError):
+        return False
 
 
 def grant_current(session, owner):
     return session.owner is owner and not session.stopped and is_agent_owned(session)
+
+
+def voice_stale(session, owner):
+    return owner is not None and (session.owner is not owner or
+                                  (owner.attachment_id and not grant_current(session, owner)))
+
+
+async def voice_hud(session, owner, status, text, **kwargs):
+    if grant_current(session, owner) and not session.busy:
+        await session.hud(status, text, **kwargs)
 
 
 async def deliver_voice_to_agent(session, text, *, stopped=False):
@@ -40,8 +53,7 @@ async def deliver_voice_to_agent(session, text, *, stopped=False):
         await runtime.broadcast(owner.conv_id, MessageEvent(message=MessageResponse.model_validate(msg)))
         await runtime.route_mentions(owner.conv_id, msg)
     summary = f"Stopped — told {agent}" if stopped else f"Sent to {agent}: {cleaned[:120]}"
-    if grant_current(session, owner):
-        await session.hud("idle", summary, caption="")
+    await voice_hud(session, owner, "idle", summary, caption="")
     return True
 
 
@@ -66,7 +78,7 @@ async def stop_for_voice(session):
 
 async def transcribe_for_agent(session, audio):
     owner = session.owner
-    await session.hud("listening", "Transcribing")
+    await voice_hud(session, owner, "listening", "Transcribing")
     if not grant_current(session, owner):
         return
     try:
@@ -74,14 +86,14 @@ async def transcribe_for_agent(session, audio):
         text = await transcribe_drive_audio(session, settings, audio, mime="audio/wav")
         if grant_current(session, owner):
             if not await deliver_voice_to_agent(session, text or "") and grant_current(session, owner):
-                await session.hud("idle", "No speech recognized", caption="")
+                await voice_hud(session, owner, "idle", "No speech recognized", caption="")
     except (VoicePresetUnavailableError, RealtimeSTTError) as exc:
         if grant_current(session, owner):
-            await session.hud("idle", str(exc), caption="")
+            await voice_hud(session, owner, "idle", str(exc), caption="")
     except Exception:
         logging.getLogger(__name__).exception("Desktop voice transcription failed")
         if grant_current(session, owner):
-            await session.hud("idle", "Speech transcription failed", caption="")
+            await voice_hud(session, owner, "idle", "Speech transcription failed", caption="")
 
 
 def queue_voice(session, work):

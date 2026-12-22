@@ -1607,6 +1607,8 @@ class IsForMeAndSessionStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.session.owner = Owner(
             owner_label="agent-1", device_id="d", user_id=1, conv_id="c", attachment_id="att-1",
         )
+        self.hub.runtime.db.get_attachment.return_value = {
+            "status": "running", "conv_id": "c", "runtime_owner": None}
         self.hub.runtime.db.get_setting.return_value = DriveSettings(decision_model="local").model_dump_json()
         in_plan = asyncio.Event()
         finish_plan = asyncio.Event()

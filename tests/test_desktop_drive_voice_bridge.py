@@ -12,7 +12,7 @@ class VoiceBridgeTests(unittest.IsolatedAsyncioTestCase):
         db = SimpleNamespace(get_attachment=Mock(return_value={"name": "agent"}))
         return SimpleNamespace(owner=owner, db=db, hub=SimpleNamespace(runtime=SimpleNamespace(db=db)),
                                record_chat=Mock(), hud=AsyncMock(), task=None, interrupt=Mock(),
-                               queued=None, stopped=False)
+                               queued=None, stopped=False, busy=False)
 
     async def test_delivery_and_invalid_owner(self):
         session = self.session()
@@ -314,3 +314,87 @@ class VoiceBridgeTests(unittest.IsolatedAsyncioTestCase):
         session.submit_hud.assert_not_awaited()
         session.hud.assert_not_awaited()
         self.assertIsNone(session.audio_meta)
+
+    async def test_hands_free_takeover_during_address_check_drops_utterance(self):
+        import asyncio
+        from unittest.mock import patch
+
+        from partyline.desktop_drive_audio_stream import SessionAudioBridge
+
+        session = self.session()
+        session.id, session.device = "sid", {"owner_id": "u"}
+        session.held, session.awaiting_input, session.latest = set(), False, None
+        session.conversation_history = Mock(return_value=[])
+        session.record_usage, session.submit_hud = Mock(), AsyncMock()
+        session.set_caption = AsyncMock()
+        session.audio_stream = bridge = SessionAudioBridge(session)
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def decide(*args, **kwargs):
+            entered.set()
+            await finish.wait()
+            return True
+        with patch("partyline.desktop_drive_audio_stream.DriveSettings.load"), \
+                patch("partyline.desktop_drive_audio_stream.evaluate_addressed", decide):
+            await bridge._on_final("open menu")
+            task = bridge._hf_worker
+            await entered.wait()
+            session.owner = SimpleNamespace(attachment_id=None)
+            session.busy = True
+            finish.set()
+            await task
+        session.interrupt.assert_not_called()
+        session.submit_hud.assert_not_awaited()
+        session.record_chat.assert_not_called()
+
+    async def test_routing_feedback_does_not_interrupt_new_directive(self):
+        import asyncio
+        from unittest.mock import patch
+
+        session = self.session()
+        runtime = session.hub.runtime
+        runtime.db.add_message = Mock(return_value={"id": "message"})
+        entered, finish = asyncio.Event(), asyncio.Event()
+
+        async def broadcast(*args):
+            entered.set()
+            await finish.wait()
+        runtime.broadcast, runtime.route_mentions = broadcast, AsyncMock()
+        with patch("partyline.desktop_drive_voice_bridge.MessageResponse.model_validate",
+                   return_value=Mock()), \
+                patch("partyline.desktop_drive_voice_bridge.MessageEvent", return_value="event"):
+            task = asyncio.create_task(deliver_voice_to_agent(session, "hello"))
+            await entered.wait()
+            session.busy = True
+            finish.set()
+            await task
+        runtime.route_mentions.assert_awaited_once()
+        session.hud.assert_not_awaited()
+
+    async def test_transcription_feedback_does_not_interrupt_new_directive(self):
+        import asyncio
+        from unittest.mock import patch
+
+        from partyline.desktop_drive_stt import RealtimeSTTError
+        from partyline.desktop_drive_voice_bridge import transcribe_for_agent
+
+        for outcome in ("hello", "", RealtimeSTTError("unavailable")):
+            session = self.session()
+            session.device = {"owner_id": "u"}
+            entered, finish = asyncio.Event(), asyncio.Event()
+
+            async def transcribe(*args, entered=entered, finish=finish, outcome=outcome, **kwargs):
+                entered.set()
+                await finish.wait()
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return outcome
+            with patch("partyline.desktop_drive_voice_bridge.DriveSettings.load"), \
+                    patch("partyline.desktop_drive_voice_bridge.transcribe_drive_audio", transcribe):
+                task = asyncio.create_task(transcribe_for_agent(session, b"audio"))
+                await entered.wait()
+                session.hud.reset_mock()
+                session.busy = True
+                finish.set()
+                await task
+            session.hud.assert_not_awaited()
