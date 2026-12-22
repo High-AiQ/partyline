@@ -116,8 +116,7 @@ binary audio packets (`stream: true` on kind-2 `Audio` metadata).
   `openai-compatible:` endpoints, `LocalRealtimeSupervisor` first probes whether a
   user-managed server is already listening; if not and a launcher is configured
   (`PARTYLINE_REALTIME_STT_LAUNCHERS` JSON map, `PARTYLINE_NEMOTRON_REALTIME_CMD`,
-  `PARTYLINE_LOCAL_VLM_CMD`, or executable `/mnt/ai/run-nemotron-realtime.sh` /
-  `/mnt/ai/run-local-vlm.sh`), it spawns the server on demand (showing
+  or executable `/mnt/ai/run-nemotron-realtime.sh`), it spawns the server on demand (showing
   `"Loading speech model…"`), tracks active session leases, unloads the managed process
   group after 30 s idle so 0 MB VRAM stays occupied when unused, and cleans up on server
   shutdown. Live model state (`not_loaded`, `loading`, `loaded`, `error`) is returned by
@@ -130,9 +129,10 @@ binary audio packets (`stream: true` on kind-2 `Audio` metadata).
   and released afterwards) or otherwise the Settings → Voice preset. A change applies when
   Desktop Drive reconnects; saving it mid-session closes the current audio stream.
 * **Real-time motor model (`motor_model`, `motor_base_url`, default `same`):** optional faster
-  model for real-time actions. `openai-compatible:Qwen/Qwen3-VL-4B-Instruct` defaults to
-  `http://127.0.0.1:8125` and reports the same `not_loaded` / `loading` / `loaded` / `error` state.
-  Saved Voxtral speech settings migrate to `off` on load.
+  model for real-time actions (`same`, fast cloud models, or a custom `openai-compatible:` endpoint
+  with an HTTP(S) `motor_base_url`, which reports the same `not_loaded` / `loading` / `loaded` /
+  `error` state). Saved legacy Qwen3-VL-4B motor settings migrate to `same` on load, and saved
+  Voxtral speech settings migrate to `off`.
 * Streaming realtime sockets close cleanly on session stop, hands-free toggle off
   (`cancel: true`), or disconnect.
 

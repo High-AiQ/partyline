@@ -2018,7 +2018,7 @@ class LocalRealtimeSupervisorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resolve_launcher(LOCAL_MOTOR_VLM_MODEL), ["/bin/echo", "mapped-vlm"])
             self.assertEqual(resolve_launcher(LOCAL_NEMOTRON_MODEL), ["/bin/echo", "nemotron"])
         with patch.dict(os.environ, {"PARTYLINE_LOCAL_VLM_CMD": "/bin/echo env-vlm"}, clear=True):
-            self.assertEqual(resolve_launcher(LOCAL_MOTOR_VLM_MODEL), ["/bin/echo", "env-vlm"])
+            self.assertIsNone(resolve_launcher(LOCAL_MOTOR_VLM_MODEL))
 
     async def test_on_demand_spawn_idle_unload_reuse_and_shutdown(self):
         with tempfile.TemporaryDirectory() as tmp:
