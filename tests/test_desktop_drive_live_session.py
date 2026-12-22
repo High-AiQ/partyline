@@ -10,12 +10,16 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 from partyline.desktop_drive_audio_stream import SessionAudioBridge, create_realtime_stream
+from partyline.desktop_drive_events import Owner
+from partyline.desktop_drive_instant import execute_live_tool, live_steer
 from partyline.desktop_drive_live_session import (
-    LiveMultimodalSession, execute_live_tool, is_live_multimodal_model, live_callbacks, live_steer,
-    live_tools, realtime_ready)
+    LiveMultimodalSession, is_live_multimodal_model, live_callbacks, live_tools, realtime_ready)
+from partyline.desktop_drive_protocol import Ack, decode_binary
+from partyline.desktop_drive_session import DriveSession
 from partyline.desktop_drive_realtime_stt import RealtimeTranscriptionStream
 from partyline.desktop_drive_settings import DriveSettings
 from partyline.desktop_drive_stt import RealtimeSTTError
+from tests.test_desktop_drive_engine import frame
 
 OPENAI = SimpleNamespace(realtime_stt_model="openai:gpt-realtime-2.1")
 GEMINI = SimpleNamespace(realtime_stt_model="gemini:gemini-live-duplex-1")
@@ -74,7 +78,8 @@ class FakeDriveSession:
         self.db.get_setting.return_value = DriveSettings(realtime_stt_model=model).model_dump_json()
         self.latest = SimpleNamespace(seq=1, width=1920, height=1080), b"jpeg"
         self.latest = (self.latest[0], b"jpeg")
-        self.active_overlay, self.task = None, None
+        self.active_overlay, self.task, self.held = None, None, set()
+        self.release_keys = AsyncMock()
         self.record_usage, self.conversation_history = Mock(), Mock(return_value=[])
         self.command, self.set_overlay, self.clear_overlay = AsyncMock(), AsyncMock(), AsyncMock()
         self.submit_hud, self.hud, self.set_caption = AsyncMock(), AsyncMock(), AsyncMock()
@@ -153,7 +158,8 @@ class OpenAILiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(update["type"], "session.update")
         session = update["session"]
         self.assertEqual(session["model"], "gpt-realtime-2.1")
-        self.assertEqual(session["reasoning_effort"], "low")
+        self.assertEqual(session["reasoning"], {"effort": "low"})
+        self.assertIn("transcription", session["audio"]["input"])
         self.assertEqual(session["audio"]["input"]["format"], {"type": "audio/pcm", "rate": 24000})
         self.assertEqual(session["audio"]["input"]["turn_detection"]["type"], "semantic_vad")
         names = {t["name"] for t in session["tools"]}
@@ -195,6 +201,36 @@ class OpenAILiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(output["output"]), {"ok": True, "clicked": 1})
         self.assertEqual(self.ws.sent[-1], {"type": "response.create"})
 
+    async def test_response_create_waits_for_active_response_and_all_parallel_tools(self):
+        gate = asyncio.Event()
+
+        async def slow_tool(name, args):
+            if name == "wait":
+                await gate.wait()
+            return {"ok": True}
+
+        self.on_tool.side_effect = slow_tool
+        self.ws.push({"type": "response.created"})
+        for call_id, name in (("a", "press_key"), ("b", "wait")):
+            self.ws.push({"type": "response.function_call_arguments.done", "call_id": call_id,
+                          "name": name, "arguments": "{}"})
+        await settle()
+        self.assertEqual(len(self.ws.of("conversation.item.create")), 1)  # Output "a" is sent at once.
+        self.ws.push({"type": "response.done"})
+        await settle()
+        self.assertEqual(self.ws.of("response.create"), [])  # Tool "b" is still running.
+        gate.set()
+        await settle()
+        self.assertEqual(len(self.ws.of("conversation.item.create")), 2)
+        self.assertEqual(len(self.ws.of("response.create")), 1)
+        self.ws.push({"type": "response.function_call_arguments.done", "call_id": "c",
+                      "name": "press_key", "arguments": "{}"})
+        await settle()
+        self.assertEqual(len(self.ws.of("response.create")), 1)  # Held until response.done again.
+        self.ws.push({"type": "response.done"})
+        await settle()
+        self.assertEqual(len(self.ws.of("response.create")), 2)
+
     async def test_tool_failure_is_reported_to_the_model(self):
         self.on_tool.side_effect = ValueError("bad coordinates")
         self.ws.push({"type": "response.function_call_arguments.done", "call_id": "c2",
@@ -215,10 +251,10 @@ class OpenAILiveTests(unittest.IsolatedAsyncioTestCase):
         self.on_final.assert_awaited_once_with("go left")
         self.assertEqual(self.live.partial, "")
 
-    async def test_connection_loss_and_server_error_report_once(self):
-        self.ws.push({"type": "error", "error": {"message": "rate limited"}})
+    async def test_server_error_event_is_not_fatal_but_hang_up_reports(self):
+        self.ws.push({"type": "error", "error": {"message": "no active response"}})
         await settle()
-        self.on_error.assert_awaited_once_with("rate limited")
+        self.on_error.assert_not_awaited()
         await self.ws.close()  # Remote hang-up while open.
         await settle()
         self.assertEqual(self.on_error.await_args.args[0], "Live session closed.")
@@ -263,7 +299,19 @@ class GeminiLiveTests(unittest.IsolatedAsyncioTestCase):
             on_barge_in=self.on_barge_in, on_tool_call=self.on_tool, get_frame=lambda: self.frame,
             clock=self.clock)
         await self.live.start()
+        self.ws.push({"setupComplete": {}})
         self.addAsyncCleanup(self.live.close)
+
+    async def test_media_waits_for_setup_complete(self):
+        live, _ = make_live(GEMINI, FakeWS())
+        await live.start()
+        sender = asyncio.create_task(live.send_audio(pcm(160), 16000, 1))
+        await settle()
+        self.assertFalse(sender.done())
+        live.ws.push({"setupComplete": {}})
+        await asyncio.wait_for(sender, 1)
+        self.assertEqual(len(live.ws.of("realtimeInput")), 1)
+        await live.close()
 
     async def test_setup_message(self):
         self.assertEqual(self.seen["uri"], (
@@ -296,15 +344,22 @@ class GeminiLiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["id"] for r in replies], ["t1", "t2"])
         self.assertEqual(replies[0], {"id": "t1", "name": "press_key", "response": {"ok": True}})
 
-    async def test_interrupted_is_native_barge_in_and_turns_finish(self):
+    async def test_interrupted_is_native_barge_in_and_keeps_the_transcript(self):
         self.ws.push({"serverContent": {"inputTranscription": {"text": "stop "}}})
         self.ws.push({"serverContent": {"interrupted": True}})
         self.ws.push({"serverContent": {"inputTranscription": {"text": "now"}}})
         self.ws.push({"serverContent": {"turnComplete": True}})
         await settle()
         self.on_barge_in.assert_awaited_once()
-        self.assertEqual([c.args[0] for c in self.on_partial.await_args_list], ["stop ", "now"])
-        self.on_final.assert_awaited_once_with("now")
+        self.assertEqual([c.args[0] for c in self.on_partial.await_args_list], ["stop ", "stop now"])
+        self.on_final.assert_awaited_once_with("stop now")
+
+    async def test_transcript_is_final_as_soon_as_the_model_acts(self):
+        self.ws.push({"serverContent": {"inputTranscription": {"text": "stop"}}})
+        call = {"id": "x", "name": "steer", "args": {"text": "stop"}}
+        self.ws.push({"toolCall": {"functionCalls": [call]}})
+        await settle()
+        self.on_final.assert_awaited_once_with("stop")
 
     async def test_hang_up_reports_connection_lost_not_when_closed_by_us(self):
         await self.ws.close()
@@ -343,7 +398,8 @@ class ExecuteLiveToolTests(unittest.IsolatedAsyncioTestCase):
         s = FakeDriveSession(busy=True)
         await execute_live_tool(s, "steer", {"text": "higher"})
         s.submit_hud.assert_awaited_once_with(text="higher", hands_free=False)
-        s.submit_hud.reset_mock()
+        s.pause.assert_awaited_once()  # Not a realtime run: replace the directive.
+        s = FakeDriveSession(busy=True)
         s.realtime_active, s.steer = True, AsyncMock()
         self.assertIsNotNone(live_steer(s))
         await execute_live_tool(s, "steer", {"text": "higher"})
@@ -397,3 +453,95 @@ class BridgeWiringTests(unittest.IsolatedAsyncioTestCase):
         idle = FakeDriveSession(model="openai:gpt-realtime-2.1")
         await live_callbacks(SessionAudioBridge(idle), DriveSettings.load(idle.db, 1), 0)["on_barge_in"]()
         idle.hud.assert_awaited_once_with("listening", "Listening")
+
+
+class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
+    """Live tools against a real DriveSession, so dispatch and pause semantics are not mocked."""
+
+    async def asyncSetUp(self):
+        self.hub = Mock()
+        self.hub.runtime.db.get_setting.return_value = None
+        self.sent, self.stall = [], False
+
+        async def send_json(msg):
+            self.sent.append(msg)
+            if msg["type"] == "drive_cmd" and not self.stall:
+                self.session.ack(Ack(**msg, ok=True))
+
+        device = {"socket": SimpleNamespace(send_json=send_json), "owner_id": 1}
+        self.session = DriveSession(self.hub, device, Owner(owner_label="Me", device_id="d", user_id=1), None)
+        self.session.frame(*decode_binary(frame(self.session.id)))
+
+    def cmds(self):
+        return [m for m in self.sent if m["type"] == "drive_cmd"]
+
+    async def test_motor_tool_runs_with_no_active_directive(self):
+        self.assertIsNone(self.session.task)
+        self.assertEqual(await execute_live_tool(self.session, "press_key", {"key": "enter"}), {"ok": True})
+        self.assertEqual([c["verb"] for c in self.cmds()], ["press"])
+        self.assertFalse(self.session.busy)
+
+    async def test_pausing_a_running_tool_reports_back_and_the_next_tool_still_works(self):
+        self.stall = True
+        call = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "enter"}))
+        await settle()
+        self.assertTrue(self.session.busy)  # A running motor command is an interruptible directive.
+        await self.session.pause()
+        self.assertEqual(await asyncio.wait_for(call, 1), {"ok": False, "error": "paused by user"})
+        self.stall = False
+        self.assertEqual(await execute_live_tool(self.session, "press_key", {"key": "enter"}), {"ok": True})
+
+    async def test_parallel_motor_calls_run_in_order(self):
+        calls = [asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": k}))
+                 for k in ("a", "b", "c")]
+        self.assertEqual([r["ok"] for r in await asyncio.wait_for(asyncio.gather(*calls), 1)], [True] * 3)
+        self.assertEqual([c["args"]["key"] for c in self.cmds()], ["a", "b", "c"])
+
+    async def _start_slow_plan(self):
+        started = asyncio.Event()
+
+        async def slow_plan(*args):
+            started.set()
+            await asyncio.Event().wait()
+            yield 'done "never"\n'
+
+        patcher = patch("partyline.desktop_drive_loop.stream_plan", slow_plan)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        first = self.session.task, asyncio.create_task(self.session.run(text="drive"))
+        await asyncio.wait_for(started.wait(), 1)
+        return first[1]
+
+    async def test_steer_during_realtime_run_keeps_the_motor_loop_running(self):
+        run = await self._start_slow_plan()
+        task = self.session.task
+        self.session.realtime_active, self.session.steer = True, AsyncMock()
+        await execute_live_tool(self.session, "steer", {"text": "left"})
+        self.session.steer.assert_awaited_once_with("left")
+        self.assertTrue(self.session.busy)
+        self.assertIs(self.session.task, task)
+        self.session.interrupt("aborted", "done")
+        await run
+
+    async def test_steer_without_realtime_run_pauses_then_replans(self):
+        run = await self._start_slow_plan()
+        first = self.session.task
+        await execute_live_tool(self.session, "steer", {"text": "left"})
+        self.assertTrue(first.done())
+        self.assertTrue((await run).paused_by_user)
+        self.assertIsNot(self.session.task, first)  # A fresh planner turn replaced it.
+        self.session.interrupt("aborted", "done")
+        await asyncio.gather(self.session.task, return_exceptions=True)
+
+    async def test_stop_after_hold_key_releases_the_key(self):
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"})
+        self.assertEqual(self.session.held, {"shift"})
+        bridge = self.session.audio_stream
+        bridge._hf_gen = 1
+        judge = AsyncMock(return_value=True)
+        with patch("partyline.desktop_drive_audio_stream.evaluate_addressed", judge):
+            await bridge._process_hands_free_item(1, "stop", None)
+        judge.assert_not_awaited()
+        self.assertEqual(self.session.held, set())
+        self.assertEqual([c["verb"] for c in self.cmds()], ["hold", "release"])
+        self.assertEqual(self.session.text, "Stopped")

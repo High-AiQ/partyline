@@ -9,13 +9,13 @@ import httpx
 from fastapi import WebSocketDisconnect
 
 from .desktop_drive_decisions import evaluate_addressed
-from .desktop_drive_instant import cancel_task, fast_steer, is_stop_command, pause_and_settle, wait_shielded
-from .desktop_drive_live_session import (
-    LiveMultimodalSession, is_live_multimodal_model, live_callbacks, live_steer, realtime_ready)
+from .desktop_drive_instant import (
+    cancel_task, fast_steer, is_stop_command, live_steer, pause_and_settle, stop_driving, wait_shielded)
+from .desktop_drive_live_session import live_callbacks, realtime_ready, stream_class
 from .desktop_drive_local_realtime import LocalRealtimeSupervisor
 from .desktop_drive_log import elapsed_ms, log_gate, session_tag, text_stats
 from .desktop_drive_loop import Result
-from .desktop_drive_realtime_stt import RealtimeSTTError, RealtimeTranscriptionStream
+from .desktop_drive_realtime_stt import RealtimeSTTError
 from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import as_wav, transcribe
 from .transcriber import DEFAULT_MAX_BYTES
@@ -25,8 +25,7 @@ MAX_PENDING_CHUNKS = 64
 
 
 def create_realtime_stream(settings: DriveSettings, **callbacks):
-    live = is_live_multimodal_model(settings.realtime_stt_model)
-    return (LiveMultimodalSession if live else RealtimeTranscriptionStream)(settings, **callbacks)
+    return stream_class(settings)(settings, **callbacks)
 
 
 def _take_wav(buf: bytearray, expected, meta, data: bytes) -> bytes | None:
@@ -122,20 +121,19 @@ class SessionAudioBridge:
                 text = await transcribe(session.db, audio, mime="audio/wav", on_usage=session.record_usage)
             if session.stopped or gen != self._hf_gen:
                 return
-            if not text or not text.strip() or len(text) > 4096:
+            if not (text and text.strip()) or len(text) > 4096:
                 self._log("hands_free_drop", reason="too_long" if text and len(text) > 4096 else "empty",
                           chars=len(text or ""))
                 return await self._record_ignored(gen)
-            stats = dict(chars=text_stats(text)[0], words=text_stats(text)[1],
-                         awaiting_input=bool(session.awaiting_input))
-            if session.busy and is_stop_command(text):  # Zero-LLM barge-in: no is_for_me, no planner turn.
+            n = text_stats(text)
+            stats = dict(chars=n[0], words=n[1], awaiting_input=bool(session.awaiting_input))
+            if is_stop_command(text) and (session.busy or session.held):  # No is_for_me or planner.
                 self._log("hands_free", **stats, addressed=True, barge_in=True, ms=elapsed_ms(started))
-                await pause_and_settle(session)
+                await stop_driving(session)
                 if not session.stopped and gen == self._hf_gen:
                     await self._safe_hud("idle", "Stopped", caption="")
                 return
-            steer = live_steer(session)
-            if steer and fast_steer(text):
+            if (steer := live_steer(session)) and fast_steer(text):
                 addressed = True
             else:
                 jpeg = session.latest[1] if session.latest is not None else b""
@@ -146,6 +144,7 @@ class SessionAudioBridge:
                         busy=session.busy)
             if session.stopped or gen != self._hf_gen:
                 return
+            steer = live_steer(session)  # Re-read: the run may have ended during the decision.
             self._log("hands_free", **stats, addressed=bool(addressed),
                       barge_in=bool(addressed and session.busy and not steer), ms=elapsed_ms(started))
             if not addressed:

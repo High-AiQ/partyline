@@ -10,10 +10,11 @@ from contextlib import suppress
 import websockets
 
 from . import desktop_drive_settings as _settings
-from .desktop_drive_instant import is_stop_command
+from .desktop_drive_instant import execute_live_tool, is_stop_command, stop_driving
 from .desktop_drive_log import log_stt
+from .desktop_drive_realtime_stt import RealtimeTranscriptionStream
 from .desktop_drive_stt import RealtimeSTTError, resample_pcm16
-from .desktop_drive_tools import gemini_tools, openai_tools, validate_tool_call
+from .desktop_drive_tools import gemini_tools, openai_tools
 from .desktop_drive_usage_capture import report_usage
 
 OPENAI_LIVE_URL = "wss://api.openai.com/v1/realtime"
@@ -48,6 +49,12 @@ def realtime_ready(settings) -> bool:
     return _settings.realtime_stt_configured(settings)
 
 
+def stream_class(settings):
+    """The live multimodal session for live models, otherwise the transcription-only stream."""
+    return LiveMultimodalSession if is_live_multimodal_model(settings.realtime_stt_model) else \
+        RealtimeTranscriptionStream
+
+
 def live_tools(provider: str) -> list[dict]:
     if provider == "openai":
         return [t for t in openai_tools() if t["name"] != "zoom"] + [
@@ -78,6 +85,7 @@ class LiveMultimodalSession:
         self.frame_interval_s = frame_interval_s
         self.ws = self.recv_task = None
         self.closed, self.has_pending_audio, self.partial, self._tools = False, False, "", set()
+        self._running, self._responding, self._owed, self._ready = 0, False, False, asyncio.Event()
         self._tail, self._frame_seq, self._frame_at, self._audio_s = None, -1, float("-inf"), 0.0
 
     def _endpoint(self) -> tuple[str, dict[str, str]]:
@@ -91,9 +99,10 @@ class LiveMultimodalSession:
         if self.provider == "openai":
             return {"type": "session.update", "session": {
                 "type": "realtime", "model": self.model, "instructions": INSTRUCTIONS,
-                "output_modalities": ["text"], "reasoning_effort": "low", "tools": live_tools("openai"),
+                "output_modalities": ["text"], "reasoning": {"effort": "low"}, "tools": live_tools("openai"),
                 "tool_choice": "auto", "audio": {"input": {
                     "format": {"type": "audio/pcm", "rate": OPENAI_RATE},
+                    "transcription": {"model": "gpt-4o-transcribe"},
                     "turn_detection": {"type": "semantic_vad", "eagerness": "high",
                                        "create_response": True, "interrupt_response": True}}}}}
         return {"setup": {
@@ -131,6 +140,8 @@ class LiveMultimodalSession:
     async def send_audio(self, data: bytes, sample_rate: int, channels: int, *, final: bool = False) -> None:
         if self.closed or self.ws is None or not data:
             return
+        if self.provider == "gemini":  # Media is accepted only after the server confirms the setup.
+            await asyncio.wait_for(self._ready.wait(), 10)
         pcm, self._tail = resample_pcm16(data, sample_rate, self.rate, channels, self._tail)
         if pcm:
             self._audio_s += len(pcm) / (2 * self.rate)
@@ -169,35 +180,48 @@ class LiveMultimodalSession:
         if text:
             await _call(self.on_final, text)
 
-    async def _barge_in(self) -> None:
-        self.partial = ""
-        await _call(self.on_barge_in)
-
     async def _handle(self, event: dict) -> None:
         if self.provider == "openai":
             kind = event.get("type", "")
             if kind == "input_audio_buffer.speech_started":
-                await self._barge_in()
+                self.partial = ""
+                await _call(self.on_barge_in)
             elif kind == "conversation.item.input_audio_transcription.delta":
                 await self._partial(event.get("delta") or "")
             elif kind == "conversation.item.input_audio_transcription.completed":
                 await self._finish_turn(event.get("transcript") or "")
+            elif kind == "response.created":
+                self._responding = True
+            elif kind == "response.done":
+                self._responding = False
+                await self._respond()
             elif kind == "response.function_call_arguments.done":
                 self._spawn_tool(event.get("call_id"), event.get("name"), event.get("arguments"))
-            elif kind == "error":
-                await _call(self.on_error, (event.get("error") or {}).get("message") or "Live session error.")
+            elif kind == "error":  # Not fatal: socket closure alone reports a lost session.
+                log_stt(event="fail", provider=self.provider, model=self.model, reason="server_error")
             return
+        content = event.get("serverContent") or {}
+        if "setupComplete" in event:
+            self._ready.set()
+        if event.get("toolCall") or content.get("modelTurn"):
+            await self._finish_turn()  # The user's words are complete once the model acts on them.
         for call in (event.get("toolCall") or {}).get("functionCalls") or ():
             self._spawn_tool(call.get("id"), call.get("name"), call.get("args"))
-        content = event.get("serverContent") or {}
         if content.get("interrupted"):
-            await self._barge_in()
+            await _call(self.on_barge_in)  # Native barge-in; the user's transcript keeps accumulating.
         if text := (content.get("inputTranscription") or {}).get("text"):
             await self._partial(text)
         if content.get("turnComplete"):
             await self._finish_turn()
 
+    async def _respond(self) -> None:
+        """One response.create, only once no response is active and every tool output is in."""
+        if self._owed and not self._responding and not self._running:
+            self._owed, self._responding = False, True
+            await self._send({"type": "response.create"})
+
     def _spawn_tool(self, call_id, name, args) -> None:
+        self._running += 1
         task = asyncio.create_task(self._run_tool(call_id, name, args))
         self._tools.add(task)
         task.add_done_callback(self._tools.discard)
@@ -210,12 +234,15 @@ class LiveMultimodalSession:
             raise
         except Exception as exc:
             result = {"ok": False, "error": str(exc)[:200] or "tool failed"}
+        finally:
+            self._running -= 1
         with suppress(Exception):
             if self.provider == "openai":
                 out = json.dumps(result, default=str)
                 await self._send({"type": "conversation.item.create", "item": {
                     "type": "function_call_output", "call_id": call_id, "output": out}})
-                await self._send({"type": "response.create"})
+                self._owed = True
+                await self._respond()
             else:
                 await self._send({"toolResponse": {"functionResponses": [
                     {"id": call_id, "name": name, "response": result}]}})
@@ -225,10 +252,11 @@ class LiveMultimodalSession:
             return
         self.closed = True
         task, ws, self.recv_task, self.ws = self.recv_task, self.ws, None, None
-        if task is not None and task is not asyncio.current_task() and not task.done():
-            task.cancel()
-            with suppress(Exception, asyncio.CancelledError):
-                await task
+        for t in (task, *self._tools):
+            if t is not None and t is not asyncio.current_task() and not t.done():
+                t.cancel()
+                with suppress(Exception, asyncio.CancelledError):
+                    await t
         if ws is not None:
             with suppress(Exception):
                 await ws.close()
@@ -236,43 +264,6 @@ class LiveMultimodalSession:
             report_usage(self.on_usage, "stt", f"{self.provider}:{self.model}",
                          {"audio_seconds": self._audio_s})
             self._audio_s = 0.0
-
-
-async def execute_live_tool(session, name: str, args: dict) -> dict:
-    """Run one model tool call against the Drive session without any separate planner round-trip."""
-    args = args if isinstance(args, dict) else {}
-    if name == "realtime_mode":
-        if args.get("enabled", True):
-            await session.submit_hud(text=str(args.get("goal") or "Continue").strip(), hands_free=False)
-        else:
-            await session.pause()
-        return {"ok": True}
-    if name == "steer":
-        text = str(args.get("text", ""))
-        steer = live_steer(session)
-        await (steer(text) if steer else session.submit_hud(text=text, hands_free=False))
-        return {"ok": True}
-    meta = session.latest[0] if session.latest is not None else None
-    width, height = (meta.width, meta.height) if meta else (1920, 1080)
-    verb, checked = validate_tool_call(name, args, width, height, active_overlay=session.active_overlay)
-    if verb in ("say", "ask", "done", "note"):
-        session.awaiting_input = verb == "ask" or session.awaiting_input
-        await session.set_overlay(text=checked["text"])
-    elif verb == "overlay":
-        await session.set_overlay(**checked)
-    elif verb == "clear":
-        await session.clear_overlay()
-    else:
-        await session.command(verb, checked)
-    return {"ok": True}
-
-
-def live_steer(session):
-    """The session's steer callable when a live realtime run is active, else None."""
-    steer = getattr(session, "steer", None)
-    if session.busy and getattr(session, "realtime_active", False) and callable(steer):
-        return lambda text: _call(steer, text)
-    return None
 
 
 def live_callbacks(bridge, settings, gen: int) -> dict:
@@ -284,8 +275,8 @@ def live_callbacks(bridge, settings, gen: int) -> dict:
     async def on_final(text: str) -> None:
         if not bridge._stale(gen):
             await session.set_caption("")
-            if is_stop_command(text) and session.busy:
-                await session.pause()
+            if is_stop_command(text) and (session.busy or getattr(session, "held", None)):
+                await stop_driving(session)
 
     async def on_barge_in() -> None:
         if not bridge._stale(gen) and not session.busy and session.status == "idle":

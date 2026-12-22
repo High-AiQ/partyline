@@ -1,10 +1,12 @@
 """Single, unambiguous directives executed at the current pointer."""
 
 import asyncio
+import inspect
 import re
 from contextlib import suppress
 
 from .desktop_drive_commands import parse_command
+from .desktop_drive_tools import validate_tool_call
 
 SHORTCUTS = {
     "left": "left", "right": "right", "up": "up", "down": "down",
@@ -81,3 +83,76 @@ async def pause_and_settle(session, timeout: float = 4.0) -> None:
     prev = session.task
     await session.pause()
     await wait_shielded(prev, timeout)
+
+
+async def stop_driving(session) -> None:
+    """Pause and release any keys a live tool call left held, so nothing stays down after a stop."""
+    await pause_and_settle(session)
+    if callable(release := getattr(session, "release_keys", None)):
+        with suppress(Exception):
+            await release()
+
+
+async def hand_off(session, text: str) -> None:
+    """Replace the running directive (if any) with a fresh planner turn."""
+    if session.busy or getattr(session, "held", None):
+        await stop_driving(session)
+    await session.submit_hud(text=text, hands_free=False)
+
+
+def live_steer(session):
+    """An awaitable steer(text) when a live realtime run is active, else None."""
+    steer = getattr(session, "steer", None)
+    if not (session.busy and getattr(session, "realtime_active", False) and callable(steer)):
+        return None
+
+    async def call(text: str) -> None:
+        if inspect.isawaitable(result := steer(text)):
+            await result
+    return call
+
+
+async def _primitive(session, verb: str, args: dict) -> dict:
+    """Run one motor command as a tracked mini-directive so pause, stop and user input can interrupt it."""
+    if session.busy:  # A planner directive owns the session: act inside it.
+        await session.command(verb, args)
+        return {"ok": True}
+    from .desktop_drive_loop import Result  # Deferred: the loop imports this module.
+    session.result = result = Result()
+    session.task = task = asyncio.create_task(session.command(verb, args))
+    await asyncio.wait({task})
+    if task.cancelled():
+        return {"ok": False, "error": "paused by user"}
+    task.result()
+    result.ok, result.status = True, "done"
+    return {"ok": True}
+
+
+async def execute_live_tool(session, name: str, args: dict) -> dict:
+    """Run one model tool call against the Drive session with no planner or is_for_me round-trip."""
+    args = args if isinstance(args, dict) else {}
+    if name == "realtime_mode":
+        if args.get("enabled", True):
+            await hand_off(session, str(args.get("goal") or "Continue").strip())
+        else:
+            await stop_driving(session)
+        return {"ok": True}
+    if name == "steer":
+        text = str(args.get("text", ""))
+        await (steer(text) if (steer := live_steer(session)) else hand_off(session, text))
+        return {"ok": True}
+    meta = session.latest[0] if session.latest is not None else None
+    width, height = (meta.width, meta.height) if meta else (1920, 1080)
+    verb, checked = validate_tool_call(name, args, width, height, active_overlay=session.active_overlay)
+    if verb in ("say", "ask", "done"):
+        session.awaiting_input = verb == "ask" or session.awaiting_input
+        await session.set_overlay(text=checked["text"])
+    elif verb == "overlay":
+        await session.set_overlay(**checked)
+    elif verb == "clear":
+        await session.clear_overlay()
+    elif verb != "note":
+        lock = session.__dict__.setdefault("_live_lock", asyncio.Lock())
+        async with lock:  # Motor commands run strictly in order.
+            return await _primitive(session, verb, checked)
+    return {"ok": True}
