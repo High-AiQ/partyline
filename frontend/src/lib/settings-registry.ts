@@ -36,7 +36,7 @@ export const SECTIONS: readonly SectionInfo[] = [
   {
     id: "desktop-drive",
     label: "Desktop control",
-    blurb: "Paired computers, planner, and decision models for live desktop control",
+    blurb: "Live speech transcription, voice fallback, and paired computers for desktop control",
   },
   { id: "advanced", label: "Advanced", blurb: "Feature flags this server runs with" },
   { id: "about", label: "About", blurb: "Version, build and checkout" },
@@ -175,41 +175,26 @@ export const SETTINGS: readonly SettingInfo[] = [
     keywords: "disk space clear cache media",
   },
   {
-    id: "setting-desktop-drive-usage",
+    id: "setting-desktop-drive-realtime-stt",
     section: "desktop-drive",
-    label: "Usage and cost",
-    description: "Desktop Drive calls, tokens, voice minutes and model rates",
-    keywords: "desktop usage pricing cost history audio stt",
+    label: "Live transcription",
+    description: "Live speech streaming (Local Nemotron, OpenAI Realtime, Gemini Live) and speech mode",
+    keywords:
+      "desktop drive control computer use live speech transcription nemotron realtime stt streaming captions send when done talking",
+  },
+  {
+    id: "setting-desktop-drive-voice",
+    section: "desktop-drive",
+    label: "Voice transcription",
+    description: "Fallback batch speech recognizer configured in Settings → Voice",
+    keywords: "desktop drive control computer use stt speech transcription voice fallback recognizer",
   },
   {
     id: "setting-screen-devices",
     section: "desktop-drive",
     label: "Paired computers",
     description: "Pairing codes and paired computers for Desktop Drive and local tools",
-    keywords: "desktop drive control local tools desktop helper pair device computers",
-  },
-  {
-    id: "setting-desktop-drive-planner",
-    section: "desktop-drive",
-    label: "Planner model",
-    description: "Model that plans pointer and keyboard actions for live desktop control",
-    keywords:
-      "desktop drive control planner llm model provider openai anthropic gemini openrouter compatible",
-  },
-  {
-    id: "setting-desktop-drive-decision",
-    section: "desktop-drive",
-    label: "Decision model",
-    description: "Fast model that checks completion and replanning between desktop actions",
-    keywords:
-      "desktop drive control decision model openai gemini anthropic openrouter compatible local replan fast",
-  },
-  {
-    id: "setting-desktop-drive-voice",
-    section: "desktop-drive",
-    label: "Voice transcription",
-    description: "Uses the default speech recognizer configured in Settings → Voice",
-    keywords: "desktop drive control stt speech transcription voice recognizer",
+    keywords: "desktop drive control computer use local tools desktop helper pair device computers",
   },
   {
     id: "setting-feature-flags",

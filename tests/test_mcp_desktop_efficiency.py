@@ -143,6 +143,13 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         self.assertIn("(cx, cy)", look["description"])
         self.assertIn("include_image=false", look["description"])
         self.assertIn("crop=", look["description"])
+        self.assertIn("window, form, table or region", look["description"])
+        self.assertIn("full-screen screenshot", look["description"])
+        self.assertIn("sharper", look["description"])
+        crop_description = look_props["crop"]["description"]
+        self.assertIn("relevant window, form, table or region", crop_description)
+        self.assertIn("saves image tokens", crop_description)
+        self.assertIn("keeps small text sharp", crop_description)
         self.assertIn("description", look_props["include_image"])
         self.assertIn("false", look_props["include_image"]["description"])
 
@@ -152,6 +159,9 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         self.assertIn("include_image", act["description"])
         self.assertIn("UIA", act["description"])
         self.assertIn("look_after=false", act["description"])
+        self.assertIn("desktop_look(crop=", act["description"])
+        self.assertIn("full-screen screenshot", act["description"])
+        self.assertNotIn("crop", act_props)
         self.assertIn("Batch up to 12", act_props["actions"]["description"])
         self.assertIn("false", act_props["look_after"]["description"])
         self.assertIn("UIA", act_props["include_image"]["description"])

@@ -30,4 +30,20 @@ describe("settings registry", () => {
     expect(counts.get("resources")).toBeGreaterThan(3);
     expect(counts.get("voice")).toBeUndefined();
   });
+
+  it("indexes Live transcription, Voice fallback, and Paired computers without removed Planner, Decision, or Usage rows", () => {
+    const desktopSettings = SETTINGS.filter((s) => s.section === "desktop-drive");
+    expect(desktopSettings.map((s) => s.id)).toEqual([
+      "setting-desktop-drive-realtime-stt",
+      "setting-desktop-drive-voice",
+      "setting-screen-devices",
+    ]);
+    expect(sectionInfo("desktop-drive").blurb.toLowerCase()).not.toContain("planner");
+    expect(sectionInfo("desktop-drive").blurb.toLowerCase()).not.toContain("decision");
+    expect(searchSettings("planner").filter((s) => s.section === "desktop-drive")).toEqual([]);
+    expect(searchSettings("decision").filter((s) => s.section === "desktop-drive")).toEqual([]);
+    expect(searchSettings("usage and cost").filter((s) => s.section === "desktop-drive")).toEqual([]);
+    expect(searchSettings("nemotron").map((s) => s.id)).toEqual(["setting-desktop-drive-realtime-stt"]);
+    expect(searchSettings("live speech").map((s) => s.id)).toEqual(["setting-desktop-drive-realtime-stt"]);
+  });
 });
