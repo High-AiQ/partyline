@@ -6,7 +6,7 @@ import asyncio
 import base64
 import json
 from contextlib import suppress
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from .desktop_drive_realtime_grammar import planner_grammar, realtime_dispatch_ready
 from .desktop_drive_settings import key_for
@@ -88,7 +88,18 @@ def _request(
             "messages": [{"role": "system", "content": grammar}, {"role": "user", "content": content}]}
     if max_output_tokens is not None:
         body["max_tokens"] = max_output_tokens
-    return (base.rstrip("/") + "/chat/completions", {"Authorization": f"Bearer {key}"} if key else {}, body)
+    return (chat_completions_url(base), {"Authorization": f"Bearer {key}"} if key else {}, body)
+
+
+def chat_completions_url(base: str) -> str:
+    """OpenAI-compatible chat endpoint for a base URL; a bare host root implies /v1."""
+    parsed = urlsplit((base or "").strip())
+    path = parsed.path.rstrip("/")
+    if not path:
+        path = "/v1/chat/completions"
+    elif not path.endswith("/chat/completions"):
+        path += "/chat/completions"
+    return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
 
 
 def _request_attempts(vendor: str, body: dict, *, fast: bool) -> tuple[dict, ...]:

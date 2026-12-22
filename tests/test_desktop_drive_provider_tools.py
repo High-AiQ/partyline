@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import httpx
 
-from partyline.desktop_drive_providers import stream_plan
+from partyline.desktop_drive_providers import chat_completions_url, stream_plan
 from partyline.desktop_drive_realtime_grammar import REALTIME_GRAMMAR
 from partyline.desktop_drive_settings import DriveSettings
 from partyline.desktop_drive_tools import ToolCall, realtime_tools_for_vendor
@@ -473,3 +473,17 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gm_bodies[1]["generationConfig"], {"maxOutputTokens": 192})
         self.assertEqual(gm_bodies[0]["systemInstruction"]["parts"][0]["text"], REALTIME_GRAMMAR)
         self.assertEqual(len(gm_bodies[0]["tools"][0]["functionDeclarations"]), 8)
+
+class ChatCompletionsUrlTests(unittest.TestCase):
+    def test_base_url_shapes_normalize_to_chat_completions(self):
+        for base, expected in (
+            ("http://127.0.0.1:8125", "http://127.0.0.1:8125/v1/chat/completions"),
+            ("http://127.0.0.1:8125/", "http://127.0.0.1:8125/v1/chat/completions"),
+            ("http://127.0.0.1:8125/v1", "http://127.0.0.1:8125/v1/chat/completions"),
+            ("https://openrouter.ai/api/v1", "https://openrouter.ai/api/v1/chat/completions"),
+            ("https://openrouter.ai/api/v1/", "https://openrouter.ai/api/v1/chat/completions"),
+            ("http://127.0.0.1:8125/v1/chat/completions", "http://127.0.0.1:8125/v1/chat/completions"),
+            (" http://127.0.0.1:8125/v1/chat/completions/ ", "http://127.0.0.1:8125/v1/chat/completions"),
+        ):
+            self.assertEqual(chat_completions_url(base), expected, base)
+

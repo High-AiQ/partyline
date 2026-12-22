@@ -3,6 +3,8 @@
 import json
 from urllib.parse import quote
 
+from .desktop_drive_providers import chat_completions_url
+
 OPENAI_DECISIONS_URL = "https://api.openai.com/v1/decisions"
 GEMINI_DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 JSON_SYSTEM = (
@@ -163,7 +165,7 @@ def build_json_request(vendor: str, model: str, key: str | None, base_url: str |
     if vendor == "openrouter":
         body["response_format"] = {"type": "json_object"}
     headers = {"Authorization": f"Bearer {key}"} if vendor == "openrouter" and key else {}
-    return base.rstrip("/") + "/chat/completions", headers, body
+    return chat_completions_url(base), headers, body
 
 
 def _extract_text(vendor: str, payload: dict) -> str:
