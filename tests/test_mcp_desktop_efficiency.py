@@ -53,6 +53,28 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         self.assertEqual(body["elements"], elements)
         self.assertEqual(body["file"], {"id": "frame-1"})
 
+    def test_desktop_act_oversized_frame_without_image_b64_respects_uia_default_and_explicit_true(self):
+        cap_message = "frame too large to inline; crop or fetch `file`"
+        elements = _uia_elements(4)
+        client = StubDesktopClient(lambda *_: {
+            "ok": True,
+            "file": {"id": "frame-big"},
+            "elements": list(elements),
+            "image_omitted": cap_message,
+        })
+        default_result = tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertNotIn("_mcp_image", default_result)
+        self.assertEqual(default_result["image_omitted"], tools_desktop.UIA_IMAGE_OMITTED)
+        self.assertEqual(default_result["file"], {"id": "frame-big"})
+        self.assertEqual(default_result["elements"], elements)
+
+        explicit_result = tools_desktop.call(client, "desktop_act", {
+            "actions": [{"name": "wait"}], "include_image": True})
+        self.assertNotIn("_mcp_image", explicit_result)
+        self.assertEqual(explicit_result["image_omitted"], cap_message)
+        self.assertEqual(explicit_result["file"], {"id": "frame-big"})
+        self.assertEqual(explicit_result["elements"], elements)
+
     def test_desktop_act_default_attaches_image_when_uia_sparse_missing_or_errored(self):
         cases = [
             ("empty_elements", {"elements": []}),

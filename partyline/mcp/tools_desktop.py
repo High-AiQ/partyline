@@ -94,9 +94,9 @@ def with_image(value, *, auto_omit_image=False):
     if isinstance(value, dict):
         image = value.pop("image_b64", None)
         budget_snapshot(value)
+        if auto_omit_image and _has_rich_uia(value):
+            value["image_omitted"] = UIA_IMAGE_OMITTED
+            return value
         if isinstance(image, str) and image:
-            if auto_omit_image and _has_rich_uia(value):
-                value["image_omitted"] = UIA_IMAGE_OMITTED
-            else:
-                value["_mcp_image"] = {"data": image, "mimeType": "image/jpeg"}
+            value["_mcp_image"] = {"data": image, "mimeType": "image/jpeg"}
     return value
