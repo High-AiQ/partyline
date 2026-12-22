@@ -254,3 +254,13 @@ Report only physical user activity as `drive_user_input`. On interruption cancel
 local actions immediately. Acknowledge cleanup releases even when paused. The
 server waits for those acknowledgements before starting another directive and
 ends the session if cleanup fails. Release held keys on stop or socket loss.
+
+`desktop_look` and `desktop_act` accept `include_elements` (default true) and
+`max_elements` (1–250, default 120). When the helper supports Windows UI Automation,
+the look includes `window`, `elements`, and `elements_truncated`; elements contain
+visible control text and full-screen click coordinates `cx` and `cy`. A crop limits
+the requested controls. If controls cannot be retrieved, `elements_error` describes
+the problem and the screenshot remains available. Older helpers return the screenshot
+without these fields. Set `include_elements` to false to skip the request.
+MCP may return fewer controls to keep its response within the client size limit;
+`elements_truncated` indicates that controls were omitted.

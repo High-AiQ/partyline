@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from .desktop_drive_loop import Result
 from .desktop_drive_motor import clip_overlay
 from .desktop_drive_session import SOCKET_ERRORS
+from .desktop_drive_uia import budget_snapshot, request_uia, uia_supported
 from .desktop_drive_tools import crop_roi_jpeg, validate_tool_call
 from .media_formats import MediaError
 from .screen_frame_store import store_frame
@@ -37,6 +38,8 @@ class CropBox(BaseModel):
 class LookIn(BaseModel):
     crop: CropBox | None = None
     include_image: bool = True
+    include_elements: bool = True
+    max_elements: int = Field(default=120, ge=1, le=250)
     max_image_bytes: int | None = Field(default=None, gt=0)  # a caller with a small reply budget (MCP)
 
 
@@ -49,6 +52,8 @@ class ActIn(BaseModel):
     actions: list[ActionStep] = Field(min_length=1, max_length=12)
     look_after: bool = True
     include_image: bool = True
+    include_elements: bool = True
+    max_elements: int = Field(default=120, ge=1, le=250)
     max_image_bytes: int | None = Field(default=None, gt=0)
     timeout_s: float = Field(default=60, gt=0, le=300)
 
@@ -87,7 +92,7 @@ async def _persist(session, store, jpeg):
 
 
 async def snapshot(session, store, frame, jpeg, *, crop=None, include_image=True, max_image=None,
-                   screen_changed=None):
+                   screen_changed=None, include_elements=False, max_elements=120):
     """What the agent sees: state, an optional crop, a stored `file` reference and the inline JPEG."""
     meta, region = frame, None
     if crop is not None:
@@ -104,8 +109,15 @@ async def snapshot(session, store, frame, jpeg, *, crop=None, include_image=True
         out["screen_changed"] = screen_changed
     if region is not None:
         out["crop_region"] = region
+    if include_elements and uia_supported(session):
+        uia = await request_uia(session, max_elements=max_elements,
+                                crop=crop.model_dump() if crop is not None else None)
+        if uia:
+            out.update(uia)
     if (file := await _persist(session, store, jpeg)) is not None:
         out["file"] = file
+    if max_image is not None:
+        budget_snapshot(out)
     if include_image:
         if max_image is None or len(jpeg) <= max_image:
             out["image_b64"] = base64.b64encode(jpeg).decode("ascii")
@@ -117,7 +129,8 @@ async def snapshot(session, store, frame, jpeg, *, crop=None, include_image=True
 async def look(session, store, body):
     frame, jpeg = await current_frame(session)
     return await snapshot(session, store, frame, jpeg, crop=body.crop, include_image=body.include_image,
-                          max_image=body.max_image_bytes)
+                          max_image=body.max_image_bytes, include_elements=body.include_elements,
+                          max_elements=body.max_elements)
 
 
 def validate_batch(session, frame, steps):
@@ -220,8 +233,14 @@ async def act(session, store, body, receive=None):
         try:
             after, jpeg = await current_frame(session, 1)
             seen = await snapshot(session, store, after, jpeg, include_image=body.include_image,
-                                  max_image=body.max_image_bytes, screen_changed=after.seq > before)
+                                  max_image=body.max_image_bytes, screen_changed=after.seq > before,
+                                  include_elements=body.include_elements, max_elements=body.max_elements)
             out = {**seen, **out}  # the batch outcome wins over the session's own status
         except HTTPException as exc:  # the actions already ran: report them, not a bare error
             out["look_error"] = exc.detail
+    if body.max_image_bytes is not None:
+        image = out.pop("image_b64", None)
+        budget_snapshot(out)
+        if image is not None:
+            out["image_b64"] = image
     return out

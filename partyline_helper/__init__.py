@@ -1,3 +1,3 @@
-"""Standalone desktop sender with realtime input and configurable screen capture."""
+"""Standalone desktop sender with realtime input, UIA snapshots and configurable screen capture."""
 
-__version__ = "1.16.0"
+__version__ = "1.17.0"

@@ -9,6 +9,7 @@ from .desktop_drive_events import Approval, BrowserUpdates, DesktopEvent, Owner
 from .desktop_drive_local_realtime import LocalRealtimeSupervisor
 from .desktop_drive_protocol import Ack, Frame, Hud, UserInput, Utterance, decode_binary
 from .desktop_drive_session import SOCKET_ERRORS, DriveSession
+from .desktop_drive_uia import cancel_uia, resolve_uia
 from .desktop_drive_voice_bridge import is_agent_owned, queue_voice, utterance_for_agent
 from .mention_relay import post_private
 from .op_timing import pushed
@@ -160,6 +161,7 @@ class DesktopDriveHub:
         async with self.lock:
             if self.active is session:
                 self.active = None
+                cancel_uia(session)
                 try:
                     await session.stop(reason, online)
                 finally:
@@ -217,7 +219,9 @@ class DesktopDriveHub:
         if kind == "drive_disconnect" and message.get("session_id", session.id) == session.id:
             await self.stop(session, "Disconnected")
         elif message.get("session_id") == session.id:
-            if kind == "drive_cmd_ack":
+            if kind == "drive_uia_result":
+                resolve_uia(session, message)
+            elif kind == "drive_cmd_ack":
                 session.ack(Ack.model_validate(message))
             elif kind == "drive_user_input":
                 event = UserInput.model_validate(message)

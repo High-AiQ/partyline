@@ -2,6 +2,8 @@
 
 from urllib.parse import quote
 
+from ..desktop_drive_uia import budget_snapshot
+
 OPERATIONS = {"desktop_request": "request", "desktop_drive": "drive", "desktop_look": "look",
               "desktop_act": "act", "desktop_release": "release"}
 
@@ -11,6 +13,9 @@ def tool_list():
         return {"name": name, "description": description, "inputSchema": {
             "type": "object", "properties": properties, "required": required, "additionalProperties": False}}
 
+    elements = {"include_elements": {"type": "boolean", "default": True, "description":
+                "Windows UI Automation controls with text and exact (cx, cy) click coordinates."},
+                "max_elements": {"type": "integer", "minimum": 1, "maximum": 250, "default": 120}}
     return [
         tool("desktop_request", "Request exclusive desktop control and wait for private human approval.", {
             "reason": {"type": "string", "minLength": 1, "maxLength": 500},
@@ -24,7 +29,7 @@ def tool_list():
                      "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0},
                      "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}},
                      "required": ["x", "y", "width", "height"], "additionalProperties": False},
-                 "include_image": {"type": "boolean"}}, []),
+                 "include_image": {"type": "boolean"}, **elements}, []),
         tool("desktop_act", "Run up to 12 desktop actions in order, then look. All are validated first. "
              "Names: click, double_click, move, drag, scroll, type_text, press_key, hold_key, "
              "release_key, wait, key_burst, set_keys, move_relative, overlay, clear_overlay, say. "
@@ -33,7 +38,8 @@ def tool_list():
                      "type": "object", "properties": {"name": {"type": "string"}, "args": {"type": "object"}},
                      "required": ["name"], "additionalProperties": False}},
                  "look_after": {"type": "boolean"}, "include_image": {"type": "boolean"},
-                 "timeout_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 300}}, ["actions"]),
+                 "timeout_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 300},
+                 **elements}, ["actions"]),
         tool("desktop_release", "Release your exclusive desktop grant.", {}, []),
     ]
 
@@ -52,8 +58,12 @@ def call(client, name, args):
     return client.request("POST", path, args)
 
 
+
 def with_image(value):
     """Hand the JPEG to the MCP server as an image block, keeping base64 out of the JSON text."""
-    if isinstance(value, dict) and isinstance(image := value.pop("image_b64", None), str) and image:
-        value["_mcp_image"] = {"data": image, "mimeType": "image/jpeg"}
+    if isinstance(value, dict):
+        image = value.pop("image_b64", None)
+        budget_snapshot(value)
+        if isinstance(image, str) and image:
+            value["_mcp_image"] = {"data": image, "mimeType": "image/jpeg"}
     return value
