@@ -185,10 +185,13 @@ def _due(session, owner, mine: bool) -> list:
 async def _reconcile(session, owner, mine: bool = False) -> bool:
     """Release due live-held keys; False (session dropped) if one sticks, so callers must not dispatch."""
     for key in _due(session, owner, mine):
+        if session.__dict__.get("_live_failed"):
+            return False
         if key in session.held:
             with suppress(Exception):  # A cancellation propagates: the caller must not dispatch either.
                 await _primitive(session, "release", {"key": key}, owner)
-        if key in session.held:  # Rejected or lost.
+        if key in session.held:  # Rejected or lost: latch shutdown so no later dispatch can slip past it.
+            session.__dict__["_live_failed"] = True
             session.hub.drop(session)
             return False
     return True
@@ -229,6 +232,8 @@ async def release_live(session, owner=None) -> None:
 
 async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
     """Run one motor command as a tracked mini-directive so pause, stop and user input can interrupt it."""
+    if session.__dict__.get("_live_failed"):  # A key release failed and the session is shutting down.
+        return {"ok": False, "error": "session is shutting down"}
     if _planner_busy(session) and verb in ("hold", "release"):  # Never touch the planner's key state.
         return {"ok": False, "error": "a planner run owns the keyboard; use press instead"}
     if session.status != "driving":  # The helper only accepts commands while the HUD says driving.

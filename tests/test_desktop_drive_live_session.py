@@ -702,6 +702,18 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         self.hub.drop.assert_called_once_with(self.session)
         self.assertNotIn("press", [c["verb"] for c in self.cmds()])  # Never dispatched over a stuck key.
 
+    async def test_shutdown_latches_so_a_retry_cannot_slip_a_command_past_a_pending_drop(self):
+        old = open_live(self.session)
+        await execute_live_tool(self.session, "hold_key", {"key": "shift"}, old)
+        self.reject = {"release"}
+        new = open_live(self.session)
+        await execute_live_tool(self.session, "press_key", {"key": "b"}, new)  # Release rejected: drop.
+        self.reject = set()  # The helper would now accept a retry, but shutdown is already scheduled.
+        out = await execute_live_tool(self.session, "press_key", {"key": "c"}, new)
+        self.assertFalse(out["ok"])
+        self.assertEqual(self.hub.drop.call_count, 1)
+        self.assertEqual([c["verb"] for c in self.cmds()], ["hold", "release"])
+
     async def test_a_rejected_release_fails_closed(self):
         self.reject = {"release"}
         owner = open_live(self.session)
