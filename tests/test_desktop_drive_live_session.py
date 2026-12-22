@@ -670,6 +670,37 @@ class RealSessionToolTests(unittest.IsolatedAsyncioTestCase):
         await settle()
         self.assertEqual([c["args"]["key"] for c in self.cmds()], ["a"])  # "b" never reaches the helper.
 
+    async def test_delayed_old_cleanup_never_recreates_a_stop_over_the_replacement(self):
+        old, new = {}, {}
+        self.stall = True
+        first = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "a"}, old))
+        await settle()
+        first.cancel()  # Barge-in aborts the old press and idles the helper once.
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        second = asyncio.create_task(execute_live_tool(self.session, "press_key", {"key": "b"}, new))
+        await settle()
+        self.assertEqual(self.session.status, "driving")
+        await release_live(self.session, old)  # The old socket finally closes.
+        self.assertEqual(self.session.status, "driving")
+        self.assertFalse(second.done())
+        second.cancel()
+        await release_live(self.session, new)
+
+    async def test_closing_a_pending_hold_releases_the_key_so_new_directives_are_accepted(self):
+        owner = {}
+        self.stall = True
+        call = asyncio.create_task(execute_live_tool(self.session, "hold_key", {"key": "shift"}, owner))
+        await settle()
+        self.assertEqual(self.session.held, {"shift"})  # Recorded before any ACK.
+        call.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await call
+        self.stall = False
+        await release_live(self.session, owner)
+        self.assertEqual(self.session.held, set())
+        self.assertEqual(self.cmds()[-1]["verb"], "release")
+
     async def test_live_hold_is_refused_during_a_planner_run_and_never_releases_its_keys(self):
         self.session.task = planner = asyncio.create_task(asyncio.Event().wait())
         self.session.held.add("shift")  # The planner's own key.

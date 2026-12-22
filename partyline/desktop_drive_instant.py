@@ -156,10 +156,14 @@ async def _abort(session, task, owner) -> None:
             await task
     if task is None or not task.cancelled():
         return
-    stop = owner.get("stop")
-    if stop is None or stop.done():  # Leaving "driving" halts the helper; shielded against re-cancel.
-        stop = owner["stop"] = asyncio.ensure_future(session.hud("idle", "Stopped", caption=""))
-    await asyncio.shield(stop)
+    live = session.__dict__.get("_live_current")
+    if owner.get("stopped") is not task and (live is task or live is None or live.done()):
+        # Leaving "driving" halts the helper: once per command, never over a newer stream's command,
+        # and shielded so a second cancel cannot skip it.
+        owner["stopped"] = task
+        owner["stop"] = asyncio.ensure_future(session.hud("idle", "Stopped", caption=""))
+    if (stop := owner.get("stop")) is not None:
+        await asyncio.shield(stop)
 
 
 async def release_live(session, owner=None) -> None:
@@ -183,7 +187,10 @@ async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
         return {"ok": False, "error": "a planner run owns the keyboard; use press instead"}
     if session.status != "driving":  # The helper only accepts commands while the HUD says driving.
         await session.hud("driving", verb.capitalize(), args if "x" in args else None)
-    task = owner["task"] = asyncio.create_task(session.command(verb, args))
+    task = asyncio.create_task(session.command(verb, args))
+    owner["task"] = session.__dict__["_live_current"] = task
+    if verb == "hold":  # DriveSession records a hold before its ACK, so ownership starts at dispatch.
+        owner.setdefault("keys", set()).add(args["key"])
     if session.busy:  # A planner directive owns the session: act inside it, but stay abortable.
         result = None
     else:
@@ -197,9 +204,8 @@ async def _primitive(session, verb: str, args: dict, owner: dict) -> dict:
     if task.cancelled():
         return {"ok": False, "error": "paused by user"}
     task.result()
-    if verb in ("hold", "release"):
-        keys = owner.setdefault("keys", set())
-        keys.add(args["key"]) if verb == "hold" else keys.discard(args["key"])
+    if verb == "release":
+        owner.setdefault("keys", set()).discard(args["key"])
     if result is not None:
         result.ok, result.status = True, "done"
     return {"ok": True}
