@@ -90,7 +90,9 @@
                   : `${group.label} (local / custom URL)`}
               >
                 {#each group.options as option (option.model)}
-                  <option value={option.model}>{formatRealtimeSttLabel(option)}</option>
+                  <option value={option.model} disabled={!option.available && option.model !== choice}>
+                    {formatRealtimeSttLabel(option)}
+                  </option>
                 {/each}
               </optgroup>
             {/if}

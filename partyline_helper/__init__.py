@@ -1,3 +1,3 @@
-"""Native desktop sender; independent of the Partyline server package."""
+"""Standalone desktop sender with realtime input and configurable screen capture."""
 
-__version__ = "1.15.1"
+__version__ = "1.16.0"

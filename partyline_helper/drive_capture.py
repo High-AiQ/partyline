@@ -1,6 +1,7 @@
 """One full monitor selected at start. WGC arranges the initial frame and change events."""
 import asyncio
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass
 from io import BytesIO
@@ -50,15 +51,27 @@ class Pixels:
 
 class Encoder:
     def __init__(self, monitor, options):
+        self.lock = threading.Lock()
         self.session_id = options["session_id"]
+        self.last = None
+        self.seq = 0
+        self.monitor = monitor
+        self.geometry = None
+        self.reconfigure(options)
+
+    def reconfigure(self, options):
+        with self.lock:
+            self._reconfigure(options)
+
+    def _reconfigure(self, options):
         self.edge = int(bounded(options.get("max_long_edge"), 1280, 1, 16384))
         self.quality = int(bounded(options.get("jpeg_quality"), 75, 1, 100))
         self.threshold = bounded(options.get("min_change"), .003, 0, 1)
         self.interval = 1 / bounded(options.get("max_fps"), 8, .1, 120)
-        self.last = None
-        self.seq = 0
-        self.monitor = monitor
-        self.geometry = self.bounds(monitor["width"], monitor["height"])
+        geometry = self.bounds(self.monitor["width"], self.monitor["height"])
+        if geometry != self.geometry:
+            self.last = None
+        self.geometry = geometry
 
     def bounds(self, w, h):
         m = self.monitor
@@ -66,6 +79,10 @@ class Encoder:
         return Geometry(m["x"], m["y"], w, h, max(1, round(w * ratio)), max(1, round(h * ratio)))
 
     def encode(self, image, ts):
+        with self.lock:
+            return self._encode(image, ts)
+
+    def _encode(self, image, ts):
         if image.size != (self.monitor["width"], self.monitor["height"]):
             raise RuntimeError("Monitor layout changed")
         if isinstance(image, Pixels):

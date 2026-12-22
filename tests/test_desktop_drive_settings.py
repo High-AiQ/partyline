@@ -23,11 +23,13 @@ from partyline.desktop_drive_settings import (
     DECIDERS,
     DEFAULT_LOCAL_NEMOTRON_URL,
     DEFAULT_LOCAL_VOXTRAL_URL,
+    LIVE_MULTIMODAL_MODELS,
     LOCAL_NEMOTRON_MODEL,
     LOCAL_VOXTRAL_MODEL,
     PLANNERS,
     REALTIME_STTS,
     DriveSettings,
+    is_live_multimodal_model,
     realtime_stt_configured,
 )
 from partyline.desktop_drive_stt import transcribe
@@ -55,7 +57,7 @@ class Settings(DesktopFixture):
         self.assertEqual([item["model"] for item in body["decision_options"]], list(DECIDERS))
         self.assertEqual(body["realtime_stt_model"], "off")
         self.assertIsNone(body["realtime_stt_base_url"])
-        self.assertEqual(body["realtime_stt_providers"], ["openai"])
+        self.assertEqual(body["realtime_stt_providers"], ["openai", "gemini"])
         self.assertEqual([item["model"] for item in body["realtime_stt_options"]], list(REALTIME_STTS))
         self.assertIn("voice_preset", body)
         self.assertIn("name", body["voice_preset"])
@@ -137,6 +139,8 @@ class Settings(DesktopFixture):
             self.assertEqual(DriveSettings.load(self.db, 1).decision_model, "gemini:gemini-decision-2")
 
     def test_planner_presets_match_latest_catalog(self):
+        self.assertEqual(PLANNERS[0], "openai:gpt-6-luna")
+        self.assertIn("openai:gpt-6.1-terra", PLANNERS)
         for expected in (
             "openai:gpt-6-luna", "openai:gpt-6.1-terra", "openai:gpt-6.2-sol", "openai:gpt-6.3-astra",
             "anthropic:claude-haiku-5-5", "anthropic:claude-sonnet-5-5",
@@ -149,6 +153,55 @@ class Settings(DesktopFixture):
         for excluded in ("gemini:gemini-3.8-flash", "gemini:gemini-3.5-flash-lite",
                          "gemini:gemini-4-carbon", "openrouter:google/gemini-3.8-flash"):
             self.assertNotIn(excluded, PLANNERS)
+
+    def test_live_multimodal_models_and_gemini_realtime_configuration(self):
+        self.assertEqual(
+            LIVE_MULTIMODAL_MODELS,
+            ("openai:gpt-realtime-2.1", "gemini:gemini-live-1", "gemini:gemini-4-live"),
+        )
+        self.assertNotIn("gemini:gemini-live-duplex-1", LIVE_MULTIMODAL_MODELS)
+        self.assertNotIn("gemini:gemini-live-duplex-1", REALTIME_STTS)
+        # Saved/custom duplex stays recognized for routing to the live bridge's explicit error.
+        self.assertTrue(is_live_multimodal_model("gemini:gemini-live-duplex-1"))
+        for live_model in LIVE_MULTIMODAL_MODELS:
+            self.assertIn(live_model, REALTIME_STTS)
+            self.assertTrue(is_live_multimodal_model(live_model))
+        for non_live in ("off", "openai:gpt-4o-transcribe", "openai:gpt-transcribe",
+                         LOCAL_VOXTRAL_MODEL, "gemini:gemini-helium", "openai:gpt-6.1-terra"):
+            self.assertFalse(is_live_multimodal_model(non_live))
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(realtime_stt_configured(
+                DriveSettings(realtime_stt_model="gemini:gemini-4-live")))
+            self.assertFalse(realtime_stt_configured(
+                DriveSettings(realtime_stt_model="openai:gpt-realtime-2.1")))
+            empty_avail = {item["model"]: item["available"]
+                           for item in DriveSettings().listing(self.db)["realtime_stt_options"]}
+            for live_model in LIVE_MULTIMODAL_MODELS:
+                self.assertFalse(empty_avail[live_model])
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "gm-k"}, clear=True):
+            gem = DriveSettings(realtime_stt_model="gemini:gemini-4-live")
+            self.assertTrue(realtime_stt_configured(gem))
+            listing = gem.listing(self.db)
+            self.assertEqual(listing["realtime_stt_providers"], ["gemini"])
+            rt_avail = {item["model"]: item["available"] for item in listing["realtime_stt_options"]}
+            self.assertTrue(rt_avail["gemini:gemini-live-1"])
+            self.assertTrue(rt_avail["gemini:gemini-4-live"])
+            self.assertFalse(rt_avail["openai:gpt-realtime-2.1"])
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "oa-k"}, clear=True):
+            oa = DriveSettings(realtime_stt_model="openai:gpt-realtime-2.1")
+            self.assertTrue(realtime_stt_configured(oa))
+            self.assertFalse(realtime_stt_configured(
+                DriveSettings(realtime_stt_model="gemini:gemini-live-1")))
+            oa_avail = {item["model"]: item["available"]
+                        for item in oa.listing(self.db)["realtime_stt_options"]}
+            self.assertTrue(oa_avail["openai:gpt-realtime-2.1"])
+            self.assertTrue(oa_avail["openai:gpt-4o-transcribe"])
+            self.assertFalse(oa_avail["gemini:gemini-4-live"])
+        with patch.dict(os.environ, {"GOOGLE_API_KEY": "g-k"}, clear=True):
+            resp = self.client.put(PATH, json={"realtime_stt_model": "gemini:gemini-live-1"})
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json()["realtime_stt_model"], "gemini:gemini-live-1")
 
 
 class Providers(unittest.IsolatedAsyncioTestCase):

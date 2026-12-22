@@ -40,6 +40,29 @@ class EngineDecisionTests(EngineTestCase):
         self.assertEqual(plan_calls, 1)
         self.assertEqual([a["verb"] for a in result.actions], ["click"])
 
+    async def test_no_pre_turn_decision_check_after_a_turn_without_actions(self):
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "openai:gpt-6-luna",
+        })
+        plan_calls = 0
+
+        async def plan(client, settings, prompt, jpeg):
+            nonlocal plan_calls
+            plan_calls += 1
+            if plan_calls == 1:
+                yield "note the page is loading\n"
+                self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"fresh")
+            else:
+                yield 'done "Planned turn 2"\n'
+
+        ask = Mock(side_effect=AssertionError("a note-only turn must not trigger a decision check"))
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_decisions.ask_decisions", ask):
+            result = await self.session.run(text="wait for it")
+        self.assertEqual((result.status, result.summary, plan_calls), ("done", "Planned turn 2", 2))
+        ask.assert_not_called()
+
     async def test_pre_ack_frame_never_triggers_decision_completion(self):
         self.hub.runtime.db.get_setting.return_value = json.dumps({
             "planner_model": "openai:gpt-6-luna",

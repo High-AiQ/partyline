@@ -74,6 +74,14 @@ class Start(SessionMessage):
     live_audio: bool = False
 
 
+class CaptureConfig(SessionMessage):
+    type: Literal["drive_capture_config"] = "drive_capture_config"
+    max_long_edge: int = 1280
+    jpeg_quality: int = 75
+    min_change: float = 0.0002
+    max_fps: int = 8
+
+
 class Overlay(SessionMessage):
     type: Literal["drive_overlay"] = "drive_overlay"
     action: Literal["set", "clear"]
@@ -93,7 +101,8 @@ class Stop(SessionMessage):
 class Command(SessionMessage):
     type: Literal["drive_cmd"] = "drive_cmd"
     cmd_id: str
-    verb: Literal["move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait"]
+    verb: Literal["move", "click", "double", "drag", "scroll", "type", "press", "hold", "release", "wait",
+                  "move_relative", "key_burst", "set_keys", "game_tick"]
     args: dict
 
 

@@ -12,25 +12,18 @@ from .desktop_drive_audio_stream import SessionAudioBridge
 from .desktop_drive_events import Owner
 from .desktop_drive_local_realtime import LocalRealtimeSupervisor
 from .desktop_drive_loop import Result, execute
+from .desktop_drive_motor import RT_VERBS, RealtimeMixin, fallback_steps, rt_keys, rt_wire
 from .desktop_drive_protocol import (
-    HUD_CHAT_ENTRIES,
-    MAX_CHAT_ENTRY_CHARS,
-    ChatEntry,
-    Command,
-    Hud,
-    Overlay,
-    Start,
-    Stop,
+    HUD_CHAT_ENTRIES, MAX_CHAT_ENTRY_CHARS, ChatEntry, Command, Hud, Overlay, Start, Stop,
 )
 from .desktop_drive_settings import DriveSettings, realtime_stt_configured
 from .desktop_drive_usage import SessionMeter, session_usage
-from .op_timing import pushed
 
 SOCKET_ERRORS = (OSError, RuntimeError, WebSocketDisconnect, TimeoutError)
 MAX_TYPE_CHUNK = 250  # At 15 ms per character, allow 3.75 s of the 8 s ACK window for typing.
 
 
-class DriveSession(SessionMeter):
+class DriveSession(SessionMeter, RealtimeMixin):
     def __init__(self, hub, device, owner, line_name):
         self.hub = hub
         self.db = hub.runtime.db
@@ -42,8 +35,8 @@ class DriveSession(SessionMeter):
         self.active_overlay, self.realtime_stt_model = None, "off"
         self.stopped, self.releasing, self.awaiting_input = False, False, False
         self.task = self.result = self.queued = self.latest = self.audio_meta = None
-        self.held, self.pending = set(), {}
-        self.ack_seq = -1
+        self.held, self.pending, self.ack_seq, self.realtime_active = set(), {}, -1, False
+        self._steer = deque(maxlen=8)
         self.changed = asyncio.Event()
         self.clicks, self.chat = deque(maxlen=16), deque(maxlen=24)
         self.audio = bytearray()
@@ -75,8 +68,7 @@ class DriveSession(SessionMeter):
                 "messages": [entry.model_dump() for entry in self.recent_messages()]}
 
     async def send(self, message):
-        async with asyncio.timeout(3):
-            await pushed("screen", self.device["socket"].send_json(message.model_dump()))
+        await self._send_raw(message.model_dump())
 
     async def start(self):
         settings = DriveSettings.load(self.db, self.device["owner_id"])
@@ -137,7 +129,7 @@ class DriveSession(SessionMeter):
         elif turn:
             # A stationary desktop may produce no new frame.
             with suppress(TimeoutError):
-                await asyncio.wait_for(self.changed.wait(), 0.85)
+                await asyncio.wait_for(self.changed.wait(), 0.30)
         self.changed.clear()
         return self.latest
 
@@ -254,7 +246,10 @@ class DriveSession(SessionMeter):
             future.set_result(message.ok)
 
     async def command(self, verb, args):
-        if verb == "type" and len(args["text"]) > MAX_TYPE_CHUNK:
+        if verb in RT_VERBS and not self.realtime_input:
+            for step_verb, step_args in fallback_steps(self.held, verb, args):
+                await self._checked_dispatch(step_verb, step_args)
+        elif verb == "type" and len(args["text"]) > MAX_TYPE_CHUNK:
             text = args["text"]
             for start in range(0, len(text), MAX_TYPE_CHUNK):
                 await self._checked_dispatch(verb, {"text": text[start:start + MAX_TYPE_CHUNK]})
@@ -270,18 +265,25 @@ class DriveSession(SessionMeter):
         await self._dispatch(verb, args)
 
     async def _dispatch(self, verb, args):
-        cmd = Command(session_id=self.id, cmd_id=uuid4().hex, verb=verb, args=args)
-        future = self.pending[cmd.cmd_id] = asyncio.get_running_loop().create_future()
+        cmd_id, keys = uuid4().hex, rt_keys(verb, args)
+        future = self.pending[cmd_id] = asyncio.get_running_loop().create_future()
         if verb == "hold":
             self.held.add(args["key"])
+        elif keys is not None:
+            self.held |= keys  # fail closed until the helper ACKs the new key set
         try:
-            await self.send(cmd)
+            if verb in RT_VERBS:
+                await self._send_raw(rt_wire(self.id, cmd_id, verb, args))
+            else:
+                await self.send(Command(session_id=self.id, cmd_id=cmd_id, verb=verb, args=args))
             if not await asyncio.wait_for(future, 8):
                 raise ValueError("helper rejected command")
             if verb == "release":
                 self.held.discard(args["key"])
+            elif keys is not None:
+                self.held = keys
         finally:
-            self.pending.pop(cmd.cmd_id, None)
+            self.pending.pop(cmd_id, None)
 
     async def release_keys(self):
         if not self.held or self.stopped:

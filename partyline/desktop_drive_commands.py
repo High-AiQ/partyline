@@ -37,8 +37,9 @@ def build_turn_prompt(session, frame, instruction, actions, notes, active_zoom, 
 KEY = r"[a-zA-Z0-9_=-]{1,32}"
 NUM = re.compile(r"-?\d{1,9}(?:\.\d{1,16})?")
 KNOWN_VERBS = frozenset({
-    "move", "click", "double", "drag", "scroll", "type", "press",
-    "hold", "release", "wait", "zoom", "note", "say", "ask", "overlay", "clear", "done",
+    "move", "move_relative", "click", "double", "drag", "scroll", "type", "press",
+    "hold", "release", "key_burst", "set_keys", "wait", "zoom", "note", "say",
+    "ask", "overlay", "clear", "realtime_mode", "done",
 })
 _COMMAND_LIKE_PREFIX = re.compile(r"^(" + "|".join(sorted(KNOWN_VERBS)) + r")[\(\[\{:=]", re.IGNORECASE)
 _SINGLE_QUOTED = re.compile(r"'(?:\\.|[^'\\])*'")
@@ -55,22 +56,20 @@ The user speaks to you via live microphone transcription (arriving in instructio
 as floating desktop text overlays. Never claim you cannot hear audio or are text-only; respond naturally.
 
 ACT, DO NOT JUST NARRATE:
-- When the user asks you to perform desktop work (click, scroll, read a document, switch windows, fill a
-  form), invoke desktop action tools (click, double_click, move, drag, scroll, type_text, press_key,
-  hold_key, release_key, wait, zoom, note) IMMEDIATELY in the same turn (optionally preceded by a brief say).
-- NEVER call done or emit a say-only turn promising future actions ("I'll bring it forward...", "I'll review
-  the instructions first...") without actually executing them in the same turn.
-- Use note(text) to record concise key details (<=500 chars) while scrolling through long documents before
-  switching windows; notes persist across turns without appearing on the user's screen.
-- Use zoom(x, y, width, height) whenever small text or controls are hard to read or click reliably; always
-  click using full-screen pixel coordinates (origin top left; positive scroll dy is up).
-- Check actions and screen_changed before repeating an action: if an action (such as ctrl+t or clicking a
-  new-tab + button) already ran or screen_changed is false, do not repeat it blindly — move to the next step
-  or call ask if stuck.
+- When asked for desktop work (click, scroll, read a document, switch windows, fill a form), invoke
+  desktop action tools IMMEDIATELY in the same turn (optionally preceded by a brief say). Batch visible
+  multi-step actions (up to 6 per turn, e.g. press_key("ctrl+t") + type_text(...) + press_key("enter")
+  in ONE turn) instead of taking one turn per keystroke.
+- NEVER call done or emit a say-only turn promising future actions without executing them now.
+- Use note(text) to record concise key details (<=500 chars) across turns without showing them on screen;
+  use zoom(x, y, width, height) when small text or controls are hard to read or click reliably (always
+  click using full-screen pixel coordinates; origin top left; positive scroll dy is up).
+- Check actions and screen_changed before repeating an action: if an action already ran or screen_changed
+  is false, do not repeat it blindly — move to the next step or call ask if stuck.
 - Communicate proactively with say, ask, and done: give brief status updates during multi-step work and
   clearly explain whenever you are stuck, unsure, retrying, or waiting on the user.
-- Only call done when the task is actually complete or answering a pure question; call ask when genuinely
-  blocked or before high-impact/confirmation-needed actions (spending money, deleting data, submitting).
+- Only call done when the task is complete or answering a pure question; call ask when genuinely blocked
+  or before high-impact/confirmation-needed actions (spending money, deleting data, submitting).
 
 OVERLAYS & HISTORY:
 - Every say, ask, and done automatically clears and replaces the previous desktop overlay text.

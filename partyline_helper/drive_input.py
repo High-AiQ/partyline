@@ -41,9 +41,9 @@ class Input(c.Structure):
     _fields_ = [("type", c.c_uint32), ("data", Record)]
 
 
-def keyboard(code, up=False, unicode=False):
+def keyboard(code, up=False, unicode=False, scan=0):
     flags = (4 if unicode else int(code in EXTENDED)) | (2 if up else 0)
-    key, scan = (0, code) if unicode else (code, 0)
+    key, scan = (0, code) if unicode else (code, scan)
     return Input(1, Record(ki=Keyboard(key, scan, flags, 0, EVENT_TAG)))
 
 
@@ -63,6 +63,14 @@ class Injector:
         self.user.SendInput.argtypes = [c.c_uint, c.POINTER(Input), c.c_int]
         self.user.SendInput.restype = c.c_uint
 
+        self.map_key = getattr(self.user, "MapVirtualKeyW", None)
+        if self.map_key is not None:
+            self.map_key.argtypes = [c.c_uint, c.c_uint]
+            self.map_key.restype = c.c_uint
+
+    def scan(self, code):
+        return self.map_key(code, 0) if self.map_key else 0
+
     def send(self, record):
         if self.user.SendInput(1, c.byref(record), c.sizeof(Input)) != 1:
             raise OSError("Input refused")
@@ -71,6 +79,9 @@ class Injector:
         metric = self.user.GetSystemMetrics
         # Absolute virtual desktop, including monitors left of or above the primary.
         self.send(mouse(0xC001, absolute(x, metric(76), metric(78)), absolute(y, metric(77), metric(79))))
+
+    def move_relative(self, dx, dy):
+        self.send(mouse(0x0001, dx, dy))
 
 
 class Actions:
@@ -103,18 +114,54 @@ class Actions:
         if failure:
             raise failure
 
+    def key_down(self, code):
+        scan = self.injector.scan(code) if hasattr(self.injector, "scan") else 0
+        scan = scan if isinstance(scan, int) else 0
+        self.down(code, keyboard(code, scan=scan), keyboard(code, True, scan=scan))
+
     def chord(self, verb, name):
-        codes = [vk(key) for key in name.split("+")] if verb == "press" else [vk(name)]
+        codes = [vk(key) for key in name.split("+")]
         if verb == "release":
-            self.release(codes[0])
-            return
+            for code in reversed(codes):
+                self.release(code)
+        else:
+            for code in codes:
+                self.key_down(code)
+
+    async def tap(self, names, ms):
+        codes = [vk(key) for name in names for key in name.split("+")]
         previous = set(self.held)
-        for code in codes:
-            self.down(code, keyboard(code), keyboard(code, True))
-        if verb == "press":
+        try:
+            for code in codes:
+                self.key_down(code)
+            if ms:
+                await self.delay(ms / 1000)
+        finally:
             for code in reversed(codes):
                 if code not in previous:
                     self.release(code)
+
+    def set_keys(self, names):
+        if not isinstance(names, list) or len(names) > 8:
+            raise ValueError("Expected at most eight keys")
+        codes = [vk(name) for name in names]
+        for code in tuple(self.held):
+            if isinstance(code, int) and code not in codes:
+                self.release(code)
+        for code in codes:
+            self.key_down(code)
+
+    async def move_relative(self, dx, dy):
+        dx, dy = (max(-4000, min(4000, int(v))) for v in (dx, dy))
+        magnitude = max(abs(dx), abs(dy))
+        steps = min(4, max(2, (magnitude + 79) // 80)) if magnitude > 80 else 1
+        x = y = 0
+        for i in range(1, steps + 1):
+            nx, ny = round(dx * i / steps), round(dy * i / steps)
+            self.injector.move_relative(nx - x, ny - y)
+            x, y = nx, ny
+            if i < steps:
+                await self.delay(.008)
 
     def button(self, name):
         down, up = BUTTONS[name]
@@ -153,8 +200,26 @@ class Actions:
                 await self.delay(min(interval, max(0, remaining)))
 
     async def _act(self, verb, a):
-        if verb in ("press", "hold", "release"):
+        if verb == "press":
+            await self.tap([a["key"]], max(0, min(5000, int(a.get("ms", 35)))))
+        elif verb in ("hold", "release"):
             self.chord(verb, a["key"])
+        elif verb == "key_burst":
+            await self.tap([a["key"]], max(10, min(2000, int(a["ms"]))))
+        elif verb == "set_keys":
+            self.set_keys(a["keys"])
+        elif verb == "move_relative":
+            await self.move_relative(a["dx"], a["dy"])
+        elif verb == "game_tick":
+            if "keys" in a:
+                self.set_keys(a["keys"])
+            if a.get("dx") or a.get("dy"):
+                await self.move_relative(a.get("dx", 0), a.get("dy", 0))
+            if a.get("button"):
+                self.button(a["button"])
+                self.release(a["button"])
+            if a.get("tap"):
+                await self.tap(a["tap"], max(0, min(5000, int(a.get("hold_ms", 35)))))
         elif verb == "wait":
             await self.delay(a["ms"] / 1000)
         elif verb == "type":

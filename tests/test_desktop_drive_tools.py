@@ -1,10 +1,18 @@
 import io
 import json
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
-from partyline.desktop_drive_commands import MAX_NOTE_TEXT
+from partyline.desktop_drive_commands import GRAMMAR, KNOWN_VERBS, MAX_NOTE_TEXT
+from partyline.desktop_drive_realtime_grammar import (
+    REALTIME_GRAMMAR,
+    REALTIME_TOOL_NAMES,
+    planner_grammar,
+    realtime_dispatch_ready,
+    realtime_tools_for_vendor as grammar_realtime_tools,
+)
 from partyline.desktop_drive_tools import (
     MAX_TEXT_LEN,
     TOOL_TO_VERB,
@@ -13,6 +21,8 @@ from partyline.desktop_drive_tools import (
     crop_roi_jpeg,
     gemini_tools,
     openai_tools,
+    realtime_tools_for_vendor,
+    tools_for_vendor,
     validate_tool_call,
 )
 
@@ -30,7 +40,8 @@ def make_test_jpeg(width: int = 800, height: int = 600, color=(40, 80, 120)) -> 
 class ToolSchemaAndValidationTests(unittest.TestCase):
     def test_provider_tool_schemas_cover_all_canonical_tools(self):
         expected = set(TOOL_TO_VERB)
-        self.assertEqual(len(expected), 17)
+        self.assertEqual(len(expected), 21)
+        self.assertTrue({"move_relative", "key_burst", "set_keys", "realtime_mode"}.issubset(KNOWN_VERBS))
 
         oa = openai_tools()
         self.assertEqual({t["name"] for t in oa}, expected)
@@ -115,6 +126,19 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             ("clear_overlay", {}, ("clear", {})),
             ("clear_overlay", None, ("clear", {})),
             ("done", {"text": "All set"}, ("done", {"text": "All set"})),
+            ("move_relative", {"dx": -4000, "dy": 4000}, ("move_relative", {"dx": -4000, "dy": 4000})),
+            ("move_relative", {"dx": 12, "dy": -3}, ("move_relative", {"dx": 12, "dy": -3})),
+            ("key_burst", {"key": "Ctrl + E", "ms": 120}, ("key_burst", {"key": "ctrl+e", "ms": 120})),
+            ("key_burst", {"key": "space", "ms": 10}, ("key_burst", {"key": "space", "ms": 10})),
+            ("key_burst", {"key": "e", "ms": 2000}, ("key_burst", {"key": "e", "ms": 2000})),
+            ("set_keys", {"keys": []}, ("set_keys", {"keys": []})),
+            ("set_keys", {"keys": ["W", "Shift", "w"]}, ("set_keys", {"keys": ["w", "shift"]})),
+            ("set_keys", {"keys": ["a", "b", "c", "d", "e", "f", "g", "h"]},
+             ("set_keys", {"keys": ["a", "b", "c", "d", "e", "f", "g", "h"]})),
+            ("realtime_mode", {"enabled": True, "objective": "steer and collect coins"},
+             ("realtime_mode", {"enabled": True, "objective": "steer and collect coins"})),
+            ("realtime_mode", {"enabled": False}, ("realtime_mode", {"enabled": False})),
+            ("realtime_mode", {"enabled": False, "objective": "   "}, ("realtime_mode", {"enabled": False})),
         )
         for name, args, expected in cases:
             with self.subTest(name=name, args=args):
@@ -155,6 +179,29 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             ("overlay", {"color": "red"}),
             ("overlay", {"text": "ok", "color": "javascript:alert(1)"}),
             ("clear_overlay", {"extra": True}),
+            ("move_relative", {"dx": 4001, "dy": 0}),
+            ("move_relative", {"dx": 0, "dy": -4001}),
+            ("move_relative", {"dx": 12.6, "dy": 0}),
+            ("move_relative", {"dx": 0, "dy": -3.2}),
+            ("move_relative", {"dx": 12.0, "dy": 0}),
+            ("move_relative", {"dx": True, "dy": 0}),
+            ("move_relative", {"dx": float("nan"), "dy": 0}),
+            ("move_relative", {"dx": 10}),
+            ("key_burst", {"key": "e", "ms": 9}),
+            ("key_burst", {"key": "e", "ms": 2001}),
+            ("key_burst", {"key": "e", "ms": 120.4}),
+            ("key_burst", {"key": "e", "ms": 100.0}),
+            ("key_burst", {"key": ";rm -rf", "ms": 100}),
+            ("key_burst", {"key": "e", "ms": True}),
+            ("set_keys", {"keys": "w"}),
+            ("set_keys", {"keys": ["a", "b", "c", "d", "e", "f", "g", "h", "i"]}),
+            ("set_keys", {"keys": ["ctrl+c"]}),
+            ("set_keys", {"keys": [123]}),
+            ("realtime_mode", {"enabled": "yes"}),
+            ("realtime_mode", {"enabled": 1}),
+            ("realtime_mode", {"enabled": True, "objective": 42}),
+            ("realtime_mode", {"enabled": True, "objective": "\ud800"}),
+            ("realtime_mode", {"enabled": True, "extra": 1}),
         )
         for name, args in bad_cases:
             with self.subTest(name=name, args=args):
@@ -173,6 +220,36 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
             with self.subTest(scroll_invalid=args):
                 with self.assertRaisesRegex(ValueError, "^invalid scroll$"):
                     validate_tool_call("scroll", args, 1280, 720)
+
+    def test_realtime_subset_schemas_and_grammars(self):
+        expected_rt = {
+            "set_keys", "move_relative", "key_burst", "click",
+            "press_key", "say", "realtime_mode", "done",
+        }
+        self.assertEqual(REALTIME_TOOL_NAMES, expected_rt)
+        self.assertEqual({t["name"] for t in realtime_tools_for_vendor("openai")}, expected_rt)
+        self.assertEqual({t["name"] for t in realtime_tools_for_vendor("anthropic")}, expected_rt)
+        gm_rt = realtime_tools_for_vendor("gemini")
+        self.assertEqual({t["name"] for t in gm_rt[0]["functionDeclarations"]}, expected_rt)
+        self.assertNotIn("additionalProperties", json.dumps(gm_rt))
+        self.assertEqual(
+            {t["function"]["name"] for t in realtime_tools_for_vendor("openrouter")},
+            expected_rt,
+        )
+        self.assertEqual(grammar_realtime_tools("openai"), realtime_tools_for_vendor("openai"))
+
+        for token in ("set_keys", "move_relative", "key_burst", "realtime_mode", "done"):
+            self.assertIn(token, REALTIME_GRAMMAR)
+        self.assertLess(len(REALTIME_GRAMMAR.split()), 220)
+        self.assertIn("ctrl+t", GRAMMAR)
+        self.assertTrue(realtime_dispatch_ready())
+        with patch("partyline.desktop_drive_loop.run_realtime_motor", None):
+            self.assertFalse(realtime_dispatch_ready())
+            self.assertEqual(len(tools_for_vendor("openai")), 17)
+        self.assertEqual(len(tools_for_vendor("openai")), 21)
+        self.assertEqual(len(tools_for_vendor("openai", include_realtime=True)), 21)
+        self.assertNotIn("realtime_mode(", planner_grammar(include_realtime=False))
+        self.assertIn("realtime_mode(", planner_grammar(include_realtime=True))
 
 
 class CropRoiTests(unittest.TestCase):

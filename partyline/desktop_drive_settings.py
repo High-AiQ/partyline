@@ -49,14 +49,22 @@ LOCAL_REALTIME_DEFAULTS = {
     LOCAL_VOXTRAL_MODEL: DEFAULT_LOCAL_VOXTRAL_URL,
     LOCAL_NEMOTRON_MODEL: DEFAULT_LOCAL_NEMOTRON_URL,
 }
+LIVE_MULTIMODAL_MODELS = (
+    "openai:gpt-realtime-2.1",
+    "gemini:gemini-live-1",
+    "gemini:gemini-4-live",
+)
 REALTIME_STTS = (
     "off",
+    "openai:gpt-realtime-2.1",
     "openai:gpt-4o-transcribe",
     "openai:gpt-transcribe",
+    "gemini:gemini-live-1",
+    "gemini:gemini-4-live",
     LOCAL_VOXTRAL_MODEL,
     LOCAL_NEMOTRON_MODEL,
 )
-REALTIME_STT_PROVIDERS = ("openai", "openai-compatible")
+REALTIME_STT_PROVIDERS = ("openai", "gemini", "openai-compatible")
 MODEL_PATTERN = r"^[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*$"
 DECISION_MODEL_PATTERN = r"^(?:local|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$"
 REALTIME_STT_MODEL_PATTERN = r"^(?:off|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$"
@@ -85,6 +93,18 @@ def _validate_base_url(value: str | None, *, allow_ws: bool = False) -> None:
         raise ValueError(f"use an {label} base URL without credentials, query or fragment")
 
 
+def is_live_multimodal_model(model: str) -> bool:
+    cleaned = (model or "").strip()
+    if cleaned in LIVE_MULTIMODAL_MODELS:
+        return True
+    vendor, _, name = cleaned.partition(":")
+    if vendor == "openai":
+        return name.startswith("gpt-realtime")
+    if vendor == "gemini":
+        return name.startswith("gemini-live") or name.endswith("-live")
+    return False
+
+
 def realtime_stt_configured(settings: "DriveSettings") -> bool:
     model = settings.realtime_stt_model
     if model == "off":
@@ -92,8 +112,8 @@ def realtime_stt_configured(settings: "DriveSettings") -> bool:
     if model == "fake" or model.startswith("fake:"):
         return True
     provider = model.split(":", 1)[0]
-    if provider == "openai":
-        return bool(key_for("openai"))
+    if provider in ("openai", "gemini"):
+        return bool(key_for(provider))
     if provider == "openai-compatible":
         return bool(settings.realtime_stt_base_url)
     return False
@@ -164,7 +184,7 @@ class DriveSettings(BaseModel):
 
     def listing(self, db, *, realtime_states: dict[str, dict] | None = None):
         providers = [name for name in KEYS if key_for(name)]
-        rt_providers = [name for name in ("openai",) if key_for(name)]
+        rt_providers = [name for name in ("openai", "gemini") if key_for(name)]
         states = dict(realtime_states) if realtime_states is not None else {
             model: {"state": "not_loaded", "detail": None} for model in local_realtime_targets(self)
         }

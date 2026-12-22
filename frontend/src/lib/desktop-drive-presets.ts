@@ -94,7 +94,13 @@ export const REALTIME_STT_PRESETS = [
     provider: "openai",
     label: "OpenAI Realtime",
     requiresKey: true,
-    models: ["openai:gpt-4o-transcribe", "openai:gpt-transcribe"],
+    models: ["openai:gpt-realtime-2.1", "openai:gpt-4o-transcribe", "openai:gpt-transcribe"],
+  },
+  {
+    provider: "gemini",
+    label: "Gemini Live",
+    requiresKey: true,
+    models: ["gemini:gemini-live-1", "gemini:gemini-4-live"],
   },
   {
     provider: "openai-compatible",
