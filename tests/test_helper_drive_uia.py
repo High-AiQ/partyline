@@ -260,18 +260,16 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(log, [("ConnectionTimeout", 1500), ("TransactionTimeout", 1500),
                                ("fetch", 77, drive_uia.SUBTREE)])
 
-    def test_older_windows_without_automation8_falls_back(self):
+    def test_activation_failure_is_an_error_not_an_unbounded_client(self):
         uia, made = Mock(), []
 
         def create(cls, interface):
             made.append(cls)
-            if cls is uia.CUIAutomation8:
-                raise OSError("class not registered")
-            return "legacy"
+            raise PermissionError("activation refused")
 
-        self.assertEqual(drive_uia_com.open_automation(create, uia, 1.0), "legacy")
-        self.assertEqual(made, [uia.CUIAutomation8, uia.CUIAutomation])
-
+        with self.assertRaises(PermissionError):
+            drive_uia_com.open_automation(create, uia, 1.0)
+        self.assertEqual(made, [uia.CUIAutomation8])
 
     def test_a_failing_timeout_setter_is_an_error_not_an_unbounded_client(self):
         class Broken:

@@ -9,13 +9,10 @@ from .drive_uia import CACHED, MAX_NODES, SUBTREE, Node
 def open_automation(create, uia, deadline):
     """CUIAutomation8 implements IUIAutomation2, whose timeouts bound every cross-process call below.
 
-    They are set before any fetch, and a failure to set them is an error, never a silent unbounded client.
-    Only a missing class (Windows 7) falls back to the plain client.
+    Supported Windows (10+) always has it. They are set before any fetch, and any activation or setter
+    failure is an error, never a silent unbounded client.
     """
-    try:
-        automation = create(uia.CUIAutomation8, uia.IUIAutomation2)
-    except Exception:
-        return create(uia.CUIAutomation, uia.IUIAutomation)
+    automation = create(uia.CUIAutomation8, uia.IUIAutomation2)
     automation.ConnectionTimeout = automation.TransactionTimeout = max(
         100, int((deadline - time.monotonic()) * 1000))
     return automation
