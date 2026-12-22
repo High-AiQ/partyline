@@ -1,5 +1,6 @@
 """Drive preferences belong to the person whose screen and microphone are shared."""
 
+import json
 import os
 from urllib.parse import urlsplit
 
@@ -218,7 +219,23 @@ class DriveSettings(BaseModel):
     @classmethod
     def load(cls, db, owner):
         raw = db.get_setting(f"desktop_drive:{owner}")
-        return cls.model_validate_json(raw if isinstance(raw, str) and raw else "{}")
+        raw = raw if isinstance(raw, str) and raw else "{}"
+        try:
+            return cls.model_validate_json(raw)
+        except ValueError:
+            return cls._recover(raw)
+
+    @classmethod
+    def _recover(cls, raw: str):
+        """Rows saved before ports were validated must still load: drop their unusable URLs."""
+        data = json.loads(raw)
+        for key in ("planner_base_url", "decision_base_url", "realtime_stt_base_url", "motor_base_url"):
+            if isinstance(data.get(key), str) and _bad_port(urlsplit(data[key])):
+                data[key] = None
+        try:
+            return cls.model_validate(data)
+        except ValueError:
+            return cls()
 
     def listing(self, db, *, realtime_states: dict[str, dict] | None = None):
         providers = [name for name in KEYS if key_for(name)]

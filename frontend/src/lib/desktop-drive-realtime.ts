@@ -145,7 +145,8 @@ function isValidRealtimeUrl(baseUrl: string, allowWs = true): boolean {
       !p.username &&
       !p.password &&
       !p.search &&
-      !p.hash
+      !p.hash &&
+      p.port !== "0"
     );
   } catch {
     return false;

@@ -492,6 +492,7 @@ describe("desktop-drive helpers", () => {
     expect(motor("openai-compatible:custom", null).motor_base_url).toBeTruthy();
     expect(motor("openai-compatible:custom", "ws://127.0.0.1:8125").motor_base_url).toBeTruthy();
     expect(motor("openai-compatible:custom", "http://127.0.0.1:99999").motor_base_url).toBeTruthy();
+    expect(motor("openai-compatible:custom", "http://127.0.0.1:0").motor_base_url).toBeTruthy();
     expect(motor("bogus:model", null).motor_model).toBeTruthy();
     expect(motor("not a model", null).motor_model).toBeTruthy();
   });

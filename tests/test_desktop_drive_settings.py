@@ -607,6 +607,20 @@ class SpeechModeRouteTests(DesktopFixture):
         self.assertEqual(closed, [True, True])
         self.assertTrue(active.realtime_stt_streaming)
 
+    def test_rows_saved_with_a_bad_port_before_validation_still_load(self):
+        for url in ("http://127.0.0.1:0", "http://127.0.0.1:65536"):
+            self.db.set_setting("desktop_drive:1", json.dumps({
+                "planner_model": "openai-compatible:local", "planner_base_url": url,
+                "decision_model": "local", "motor_model": "openai-compatible:other", "motor_base_url": url}))
+            self.assertEqual(self.client.get(PATH).status_code, 200)
+            self.assertEqual(self.client.get("/api/desktop/status").status_code, 200)
+            self.assertEqual(DriveSettings.load(self.db, 1).planner_model, "openai:gpt-6-luna")
+        self.db.set_setting("desktop_drive:1", json.dumps({
+            "planner_model": "openai:gpt-6-luna", "decision_model": "local", "realtime_stt_model": "off",
+            "realtime_stt_base_url": "ws://127.0.0.1:0"}))
+        loaded = DriveSettings.load(self.db, 1)
+        self.assertEqual((loaded.planner_model, loaded.realtime_stt_base_url), ("openai:gpt-6-luna", None))
+
     def test_out_of_range_motor_port_is_a_422_and_never_persisted(self):
         bad = {"motor_model": LOCAL_MOTOR_VLM_MODEL, "motor_base_url": "http://127.0.0.1:99999"}
         self.assertEqual(self.client.put(PATH, json=bad).status_code, 422)
