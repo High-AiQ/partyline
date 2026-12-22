@@ -1,33 +1,18 @@
 <script lang="ts">
-  /** Planner, decision, live transcription, voice status, and paired computers settings for Desktop Drive. */
+  /** Live speech transcription, voice fallback status, and paired computers settings for Desktop Drive. */
   import { onDestroy, onMount } from "svelte";
   import SettingsSection from "./SettingsSection.svelte";
-  import DesktopDrivePlannerRow from "./DesktopDrivePlannerRow.svelte";
-  import DesktopDriveDecisionRow from "./DesktopDriveDecisionRow.svelte";
-  import DesktopDriveMotorRow from "./DesktopDriveMotorRow.svelte";
   import DesktopDriveRealtimeRow from "./DesktopDriveRealtimeRow.svelte";
   import DesktopDriveVoiceRow from "./DesktopDriveVoiceRow.svelte";
-  import DesktopDriveUsageSection from "./DesktopDriveUsageSection.svelte";
   import DesktopDriveComputers from "./DesktopDriveComputers.svelte";
   import SaveIndicator from "./SaveIndicator.svelte";
   import { desktopDriveApi } from "../../lib/desktop-drive-api";
   import type { DesktopDriveSettings, DesktopDriveSettingsListing } from "../../lib/desktop-drive-contracts";
   import {
-    DECISION_CUSTOM_VALUE,
-    MOTOR_CUSTOM_VALUE,
-    MOTOR_PRESET_MODELS,
-    MOTOR_SAME_VALUE,
-    PLANNER_CUSTOM_VALUE,
     REALTIME_STT_CUSTOM_VALUE,
-    buildDecisionGroups,
-    buildPlannerGroups,
     buildRealtimeSttGroups,
     defaultRealtimeUrlFor,
-    isCompatibleDecision,
-    isCompatiblePlanner,
     isCompatibleRealtimeStt,
-    knownDecisionModels,
-    knownPlannerModels,
     knownRealtimeSttModels,
     normalizeBaseUrl,
     validateDriveSettings,
@@ -39,19 +24,10 @@
   import { voicePresets } from "../../state/voice-presets.svelte.js";
 
   let listing = $state<DesktopDriveSettingsListing | null>(null);
-  let plannerChoice = $state("");
-  let customPlanner = $state("");
-  let plannerBaseUrl = $state("");
-  let decisionChoice = $state("");
-  let customDecision = $state("");
-  let decisionBaseUrl = $state("");
   let realtimeChoice = $state("off");
   let customRealtime = $state("");
   let realtimeBaseUrl = $state("");
   let realtimeStreaming = $state(true);
-  let motorChoice = $state(MOTOR_SAME_VALUE);
-  let customMotor = $state("");
-  let motorBaseUrl = $state("");
   let save = $state<SaveSnapshot>({ phase: "idle", message: "" });
   let tried = $state(false);
   let loadedVoiceRevision = $state(0);
@@ -59,14 +35,6 @@
   let refreshGen = 0;
   const tracker = new SaveTracker((next) => (save = next));
 
-  const effectivePlanner = $derived(
-    plannerChoice === PLANNER_CUSTOM_VALUE ? customPlanner.trim() : plannerChoice,
-  );
-  const needsPlannerUrl = $derived(isCompatiblePlanner(effectivePlanner));
-  const effectiveDecision = $derived(
-    decisionChoice === DECISION_CUSTOM_VALUE ? customDecision.trim() : decisionChoice,
-  );
-  const needsDecisionUrl = $derived(isCompatibleDecision(effectiveDecision));
   const effectiveRealtime = $derived(
     realtimeChoice === REALTIME_STT_CUSTOM_VALUE ? customRealtime.trim() : realtimeChoice,
   );
@@ -74,33 +42,30 @@
   const resolvedRealtimeBaseUrl = $derived(
     needsRealtimeUrl ? (normalizeBaseUrl(realtimeBaseUrl) ?? defaultRealtimeUrlFor(effectiveRealtime)) : null,
   );
-  const effectiveMotor = $derived(motorChoice === MOTOR_CUSTOM_VALUE ? customMotor.trim() : motorChoice);
-  const needsMotorUrl = $derived(isCompatibleRealtimeStt(effectiveMotor));
-  const draft = $derived<DesktopDriveSettings>({
-    planner_model: effectivePlanner,
-    planner_base_url: needsPlannerUrl ? normalizeBaseUrl(plannerBaseUrl) : null,
-    decision_model: effectiveDecision,
-    decision_base_url: needsDecisionUrl ? normalizeBaseUrl(decisionBaseUrl) : null,
-    realtime_stt_model: effectiveRealtime,
-    realtime_stt_base_url: resolvedRealtimeBaseUrl,
-    realtime_stt_streaming: realtimeStreaming,
-    motor_model: effectiveMotor,
-    motor_base_url: needsMotorUrl ? normalizeBaseUrl(motorBaseUrl) : null,
-  });
-  const errors = $derived(listing ? validateDriveSettings(draft) : {});
+  const draft = $derived<DesktopDriveSettings | null>(
+    listing
+      ? {
+          planner_model: listing.planner_model,
+          planner_base_url: listing.planner_base_url,
+          decision_model: listing.decision_model,
+          decision_base_url: listing.decision_base_url,
+          realtime_stt_model: effectiveRealtime,
+          realtime_stt_base_url: resolvedRealtimeBaseUrl,
+          realtime_stt_streaming: realtimeStreaming,
+          motor_model: listing.motor_model,
+          motor_base_url: listing.motor_base_url,
+        }
+      : null,
+  );
+  const errors = $derived(draft ? validateDriveSettings(draft) : {});
   const shown = $derived(tried ? errors : {});
   const dirty = $derived(
     Boolean(
       listing &&
-      (draft.planner_model !== listing.planner_model ||
-        draft.planner_base_url !== listing.planner_base_url ||
-        draft.decision_model !== listing.decision_model ||
-        draft.decision_base_url !== listing.decision_base_url ||
-        draft.realtime_stt_model !== listing.realtime_stt_model ||
+      draft &&
+      (draft.realtime_stt_model !== listing.realtime_stt_model ||
         draft.realtime_stt_base_url !== listing.realtime_stt_base_url ||
-        draft.realtime_stt_streaming !== listing.realtime_stt_streaming ||
-        draft.motor_model !== listing.motor_model ||
-        draft.motor_base_url !== listing.motor_base_url),
+        draft.realtime_stt_streaming !== listing.realtime_stt_streaming),
     ),
   );
   const busy = $derived(!listing || save.phase === "saving");
@@ -128,6 +93,12 @@
       loadedVoiceRevision = startedRevision;
       listing = {
         ...listing,
+        planner_model: fresh.planner_model,
+        planner_base_url: fresh.planner_base_url,
+        decision_model: fresh.decision_model,
+        decision_base_url: fresh.decision_base_url,
+        motor_model: fresh.motor_model,
+        motor_base_url: fresh.motor_base_url,
         providers: fresh.providers,
         available_planners: fresh.available_planners,
         decision_options: fresh.decision_options,
@@ -165,28 +136,12 @@
   function accept(next: DesktopDriveSettingsListing, startedRevision: number): void {
     loadedVoiceRevision = startedRevision;
     listing = next;
-    const knownPlanners = knownPlannerModels(buildPlannerGroups(next));
-    [plannerChoice, customPlanner] = knownPlanners.has(next.planner_model)
-      ? [next.planner_model, ""]
-      : [PLANNER_CUSTOM_VALUE, next.planner_model];
-    plannerBaseUrl = next.planner_base_url ?? "";
-
-    const knownDecisions = knownDecisionModels(buildDecisionGroups(next));
-    [decisionChoice, customDecision] = knownDecisions.has(next.decision_model)
-      ? [next.decision_model, ""]
-      : [DECISION_CUSTOM_VALUE, next.decision_model];
-    decisionBaseUrl = next.decision_base_url ?? "";
-
     const knownRealtime = knownRealtimeSttModels(buildRealtimeSttGroups(next));
     [realtimeChoice, customRealtime] = knownRealtime.has(next.realtime_stt_model)
       ? [next.realtime_stt_model, ""]
       : [REALTIME_STT_CUSTOM_VALUE, next.realtime_stt_model];
     realtimeBaseUrl = next.realtime_stt_base_url ?? "";
     realtimeStreaming = next.realtime_stt_streaming;
-    [motorChoice, customMotor] = MOTOR_PRESET_MODELS.includes(next.motor_model)
-      ? [next.motor_model, ""]
-      : [MOTOR_CUSTOM_VALUE, next.motor_model];
-    motorBaseUrl = next.motor_base_url ?? "";
     tried = false;
     desktopDrive.settings = {
       planner_model: next.planner_model,
@@ -210,11 +165,12 @@
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     tried = true;
-    if (!listing || Object.keys(errors).length > 0) return;
+    if (!draft || Object.keys(errors).length > 0) return;
+    const payload = draft;
     const startedRevision = voicePresets.revision;
     refreshGen++;
     const next = await tracker.run(
-      () => desktopDriveApi.saveSettings(draft),
+      () => desktopDriveApi.saveSettings(payload),
       "could not save desktop control settings",
     );
     if (next) accept(next, startedRevision);
@@ -223,39 +179,6 @@
 
 <SettingsSection id="desktop-drive">
   <form id="desktopDriveSettingsForm" class="flex flex-col gap-3" onsubmit={submit} novalidate>
-    <DesktopDrivePlannerRow
-      {listing}
-      bind:choice={plannerChoice}
-      bind:custom={customPlanner}
-      bind:baseUrl={plannerBaseUrl}
-      needsBaseUrl={needsPlannerUrl}
-      {busy}
-      modelError={shown.planner_model}
-      baseUrlError={shown.planner_base_url}
-    />
-
-    <DesktopDriveMotorRow
-      {listing}
-      bind:choice={motorChoice}
-      bind:custom={customMotor}
-      bind:baseUrl={motorBaseUrl}
-      needsBaseUrl={needsMotorUrl}
-      {busy}
-      modelError={shown.motor_model}
-      baseUrlError={shown.motor_base_url}
-    />
-
-    <DesktopDriveDecisionRow
-      {listing}
-      bind:choice={decisionChoice}
-      bind:custom={customDecision}
-      bind:baseUrl={decisionBaseUrl}
-      needsBaseUrl={needsDecisionUrl}
-      {busy}
-      modelError={shown.decision_model}
-      baseUrlError={shown.decision_base_url}
-    />
-
     <DesktopDriveRealtimeRow
       {listing}
       bind:choice={realtimeChoice}
@@ -280,6 +203,5 @@
     </div>
   </form>
 
-  <DesktopDriveUsageSection />
   <DesktopDriveComputers />
 </SettingsSection>

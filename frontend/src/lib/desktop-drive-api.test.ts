@@ -8,9 +8,7 @@ import {
   DesktopUtteranceResultSchema,
 } from "./desktop-drive-contracts";
 import {
-  buildDecisionGroups,
-  buildPlannerGroups,
-  formatDecisionLabel,
+  buildRealtimeSttGroups,
   formatStatusLabel,
   sortPendingApprovals,
   statusDotClass,
@@ -344,7 +342,7 @@ describe("desktopDriveApi serialization", () => {
 });
 
 describe("desktop-drive helpers", () => {
-  it("groups configured providers ahead of custom and unconfigured providers with latest presets", () => {
+  it("groups realtime STT presets with provider configuration and availability", () => {
     const listing = {
       planner_model: "gemini:gemini-helium",
       planner_base_url: null,
@@ -357,19 +355,13 @@ describe("desktop-drive helpers", () => {
       motor_base_url: null,
       motor_options: [],
       providers: ["gemini"],
-      available_planners: ["gemini:gemini-helium", "openai-compatible:local"],
-      decision_options: [
-        { model: "openai:gpt-6-luna", available: false },
-        { model: "gemini:gemini-decision-2", available: true },
-        { model: "gemini:gemini-decision-1", available: true },
-        { model: "openai-compatible:local", available: true },
-        { model: "local", available: true },
-      ],
-      realtime_stt_providers: [],
+      available_planners: [],
+      decision_options: [],
+      realtime_stt_providers: ["gemini"],
       realtime_stt_options: [
         { model: "off", available: true },
         { model: "openai:gpt-4o-transcribe", available: false },
-        { model: "openai:gpt-transcribe", available: false },
+        { model: "gemini:gemini-4-live", available: true },
         { model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b", available: true },
       ],
       voice_preset: {
@@ -380,155 +372,55 @@ describe("desktop-drive helpers", () => {
         reason: null,
       },
     };
-    const groups = buildPlannerGroups(listing);
-    expect(groups[0]?.provider).toBe("gemini");
-    expect(groups[0]?.configured).toBe(true);
-    expect(groups[0]?.models).toEqual([
-      "gemini:gemini-helium",
-      "gemini:gemini-4-hydrogen",
-      "gemini:gemini-4-neon",
-    ]);
-    expect(groups[1]?.provider).toBe("openai-compatible");
-    expect(groups[2]?.configured).toBe(false);
-    expect(groups.find((g) => g.provider === "openai")?.models).toContain("openai:gpt-6.3-astra");
-    expect(groups.find((g) => g.provider === "anthropic")?.models).toContain("anthropic:claude-opus-5-5");
-    expect(groups.find((g) => g.provider === "openrouter")?.models).toContain(
-      "openrouter:google/gemini-helium",
-    );
-
-    const decisionGroups = buildDecisionGroups(listing);
-    expect(decisionGroups.map((g) => g.label)).toEqual([
-      "OpenAI Decisions",
-      "Gemini Decisions",
-      "Anthropic",
-      "OpenRouter",
-      "OpenAI-compatible",
-      "Local (offline heuristics)",
-    ]);
-    expect(decisionGroups[0]?.configured).toBe(false);
-    expect(decisionGroups[1]?.configured).toBe(true);
+    const groups = buildRealtimeSttGroups(listing);
+    expect(groups.map((g) => g.provider)).toEqual(["off", "openai", "gemini", "openai-compatible"]);
+    expect(groups.find((g) => g.provider === "openai")?.configured).toBe(false);
+    expect(groups.find((g) => g.provider === "gemini")?.configured).toBe(true);
+    expect(groups.find((g) => g.provider === "openai-compatible")?.configured).toBe(true);
   });
 
-  it("validates planner, decision, realtime STT, and motor model formats and base URL constraints", () => {
+  it("validates realtime STT model formats and base URL constraints", () => {
     expect(
       validateDriveSettings({
-        planner_model: "openai-compatible:local",
-        planner_base_url: null,
-        decision_model: "local",
-        decision_base_url: null,
-        realtime_stt_model: "off",
-        realtime_stt_base_url: null,
-        realtime_stt_streaming: true,
-        motor_model: "same",
-        motor_base_url: null,
-      }).planner_base_url,
-    ).toBeTruthy();
-
-    expect(
-      validateDriveSettings({
-        planner_model: "openai:gpt-6-luna",
-        planner_base_url: null,
-        decision_model: "openai-compatible:local",
-        decision_base_url: null,
-        realtime_stt_model: "off",
-        realtime_stt_base_url: null,
-        realtime_stt_streaming: true,
-        motor_model: "same",
-        motor_base_url: null,
-      }).decision_base_url,
-    ).toBeTruthy();
-
-    expect(
-      validateDriveSettings({
-        planner_model: "openai:gpt-6-luna",
-        planner_base_url: null,
-        decision_model: "openai-compatible:local",
-        decision_base_url: "https://user:pass@decisions.example.com/v1",
-        realtime_stt_model: "off",
-        realtime_stt_base_url: null,
-        realtime_stt_streaming: true,
-        motor_model: "same",
-        motor_base_url: null,
-      }).decision_base_url,
-    ).toBeTruthy();
-
-    expect(
-      validateDriveSettings({
-        planner_model: "openai:gpt-6-luna",
-        planner_base_url: null,
-        decision_model: "local",
-        decision_base_url: null,
         realtime_stt_model: "openai-compatible:custom-asr",
         realtime_stt_base_url: null,
-        realtime_stt_streaming: true,
-        motor_model: "same",
-        motor_base_url: null,
       }).realtime_stt_base_url,
     ).toBeTruthy();
 
     expect(
       validateDriveSettings({
-        planner_model: "openai:gpt-6-luna",
-        planner_base_url: null,
-        decision_model: "local",
-        decision_base_url: null,
         realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
         realtime_stt_base_url: "ws://user:pass@127.0.0.1:8124",
-        realtime_stt_streaming: true,
-        motor_model: "same",
-        motor_base_url: null,
       }).realtime_stt_base_url,
     ).toBeTruthy();
 
     expect(
       validateDriveSettings({
-        planner_model: "openai-compatible:local",
-        planner_base_url: "https://planner.example.com/v1",
-        decision_model: "anthropic:claude-haiku-5-5",
-        decision_base_url: null,
+        realtime_stt_model: "bogus:model",
+        realtime_stt_base_url: null,
+      }).realtime_stt_model,
+    ).toBeTruthy();
+
+    expect(
+      validateDriveSettings({
         realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
         realtime_stt_base_url: "ws://127.0.0.1:8124",
-        realtime_stt_streaming: true,
-        motor_model: "same",
-        motor_base_url: null,
       }),
     ).toEqual({});
 
-    const motor = (model: string, url: string | null) =>
+    expect(
       validateDriveSettings({
-        planner_model: "openai:gpt-6-luna",
-        planner_base_url: null,
-        decision_model: "local",
-        decision_base_url: null,
         realtime_stt_model: "off",
         realtime_stt_base_url: null,
-        realtime_stt_streaming: true,
-        motor_model: model,
-        motor_base_url: url,
-      });
-    expect(motor("same", null)).toEqual({});
-    expect(motor("openai-compatible:my-vlm", "http://127.0.0.1:9000")).toEqual({});
-    expect(motor("openai-compatible:Qwen/Qwen3-VL-4B-Instruct", null).motor_base_url).toBeTruthy();
-    expect(motor("openai-compatible:custom", null).motor_base_url).toBeTruthy();
-    expect(motor("openai-compatible:custom", "ws://127.0.0.1:9000").motor_base_url).toBeTruthy();
-    expect(motor("openai-compatible:custom", "http://127.0.0.1:99999").motor_base_url).toBeTruthy();
-    expect(motor("openai-compatible:custom", "http://127.0.0.1:0").motor_base_url).toBeTruthy();
-    expect(motor("bogus:model", null).motor_model).toBeTruthy();
-    expect(motor("not a model", null).motor_model).toBeTruthy();
+      }),
+    ).toEqual({});
   });
 
-  it("formats status/decision labels and sorts current-line approvals first", () => {
+  it("formats status labels and sorts current-line approvals first", () => {
     expect(formatStatusLabel("idle")).toBe("Ready");
     expect(formatStatusLabel("driving")).toBe("Driving");
     expect(formatStatusLabel("needs_input")).toBe("Needs input");
     expect(statusDotClass("needs_input")).toContain("bg-gold");
-    expect(formatDecisionLabel({ model: "local", available: true })).toContain("offline heuristics");
-    expect(formatDecisionLabel({ model: "openai-compatible:local", available: true })).toContain(
-      "custom URL",
-    );
-    expect(formatDecisionLabel({ model: "openai:gpt-6-luna", available: false })).toContain(
-      "OpenAI key not configured",
-    );
 
     const sorted = sortPendingApprovals(
       [

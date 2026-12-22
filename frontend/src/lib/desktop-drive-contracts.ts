@@ -36,53 +36,7 @@ export const DesktopRealtimeSttStateSchema = z.object({
 });
 export type DesktopRealtimeSttState = z.infer<typeof DesktopRealtimeSttStateSchema>;
 
-const amount = z.number().nonnegative();
-const count = amount.int();
-export const DesktopDriveRateSchema = z.strictObject({
-  input_per_1m: amount,
-  cached_per_1m: amount,
-  output_per_1m: amount,
-  audio_per_min: amount,
-});
-export type DesktopDriveRate = z.infer<typeof DesktopDriveRateSchema>;
-export const DesktopDriveSessionUsageSchema = z.object({
-  calls: count,
-  input_tokens: count,
-  cached_tokens: count,
-  output_tokens: count,
-  total_tokens: count,
-  audio_seconds: amount,
-  cost_usd: amount,
-  priced_calls: count,
-  unpriced_calls: count,
-  is_local: z.boolean(),
-});
-export type DesktopDriveSessionUsage = z.infer<typeof DesktopDriveSessionUsageSchema>;
-const UsageWindow = z.enum(["today", "7d", "30d"]);
-export type DesktopDriveUsageWindow = z.infer<typeof UsageWindow>;
-const Role = z.enum(["planner", "decision", "stt"]);
-export const DesktopDriveUsageSummarySchema = z.object({
-  window: UsageWindow,
-  since: amount,
-  totals: DesktopDriveSessionUsageSchema,
-  session: DesktopDriveSessionUsageSchema.nullable(),
-  by_role: z.record(Role, DesktopDriveSessionUsageSchema),
-  by_model: z.array(
-    DesktopDriveSessionUsageSchema.extend({
-      vendor: z.string(),
-      model: z.string(),
-      role: Role,
-      effective_rate: DesktopDriveRateSchema.nullable(),
-    }),
-  ),
-  default_rates: z.record(z.string(), DesktopDriveRateSchema),
-  custom_rates: z.record(z.string(), DesktopDriveRateSchema),
-});
-export type DesktopDriveUsageSummary = z.infer<typeof DesktopDriveUsageSummarySchema>;
-export const DesktopDriveResetSchema = z.object({ ok: z.literal(true) });
-
 export const DesktopActiveSessionSchema = z.object({
-  usage: DesktopDriveSessionUsageSchema.optional(),
   paused_owner_label: z.string().nullable().default(null),
   owner_label: z.string(),
   device_id: z.string(),

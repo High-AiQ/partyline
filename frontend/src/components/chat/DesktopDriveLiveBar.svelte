@@ -5,7 +5,6 @@
   import { pairedDevices } from "../../state/paired-devices.svelte.js";
   import { session } from "../../state/session.svelte.js";
   import { formatStatusLabel, resolveDeviceName, statusDotClass } from "../../lib/desktop-drive-helpers";
-  import { usageLabel } from "../../lib/desktop-drive-usage";
   import { tooltip } from "../../lib/tooltip";
   import { browserListenerSources, VoiceListener, type ListeningPhase } from "../../lib/voice-listener";
   import { MIC_CHANGED } from "../../lib/mic-device";
@@ -170,14 +169,6 @@
       </span>
 
       <DesktopDriveSttBadge {active} />
-      {#if active.usage && active.status !== "disconnected"}
-        <span
-          data-desktop-usage
-          class="order-last rounded-full border border-line bg-ink-3 px-2 py-0.5 text-[11px] tabular-nums text-cream max-sm:mr-auto sm:order-none"
-        >
-          {usageLabel(active.usage)}
-        </span>
-      {/if}
 
       <span class="max-w-[42%] truncate text-[11px] text-cream-dim" data-desktop-live-owner>
         {[active.owner_label, active.line_name && `· «${active.line_name}»`, deviceName && `on ${deviceName}`]
