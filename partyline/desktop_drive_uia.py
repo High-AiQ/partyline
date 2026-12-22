@@ -105,3 +105,67 @@ def budget_snapshot(value):
         if key in value:
             value.pop(key)
             value["response_truncated"] = True
+
+
+_DECORATIVE_ROLES = ("Pane", "Group", "Custom")
+_TOGGLES = ("on", "off", "indeterminate")
+_EXPANDS = ("collapsed", "expanded", "partial")
+
+
+def _text(value, limit):
+    text = " ".join(value.split()) if isinstance(value, str) else ""
+    return text if len(text) <= limit else text[:limit - 1] + "\u2026"
+
+
+def _compact_element(element):
+    role = element.get("role") if isinstance(element.get("role"), str) else ""
+    role = role or "Element"
+    name, value = _text(element.get("name"), 80), _text(element.get("value"), 80)
+    password = bool(element.get("password"))
+    if role in _DECORATIVE_ROLES and not name and not value and not element.get("focused") and not password:
+        return None
+    label = name
+    automation_id = element.get("automation_id")
+    if not label and isinstance(automation_id, str) and not automation_id.startswith("view_"):
+        label = _text(automation_id, 40)
+    line = f'{role} "{label}"' if label else role
+    cx, cy = element.get("cx"), element.get("cy")
+    if cx is not None and cy is not None:
+        line += f" ({cx},{cy})"
+    if value and not password and value != label:
+        line += f' ="{value}"'
+    flags = [flag for flag, on in (
+        ("disabled", element.get("enabled") is False), ("focused", element.get("focused") is True),
+        ("selected", element.get("selected") is True), ("password", password)) if on]
+    if element.get("toggle") in _TOGGLES:
+        flags.append(f"toggle={element['toggle']}")
+    if element.get("expand") in _EXPANDS:
+        flags.append(element["expand"])
+    return f"{line} [{','.join(flags)}]" if flags else line
+
+
+def compact_elements(elements):
+    """Format structured UIA controls as one-line strings for token-lean MCP replies."""
+    lines = (_compact_element(e) for e in elements if isinstance(e, dict))
+    return [line for line in lines if line]
+
+
+_NOISE_DEFAULTS = (("held", []), ("user_clicks", []), ("active_overlay", None),
+                   ("paused_by_user", False), ("elements_truncated", False))
+
+
+def compact_snapshot(value):
+    """Compact UIA controls and drop echo/empty boilerplate in place (idempotent; MCP only)."""
+    elements = value.get("elements")
+    if isinstance(elements, list) and any(isinstance(e, dict) for e in elements):
+        value["elements"] = compact_elements(elements)
+    chat = value.get("conversation")
+    if isinstance(chat, list):
+        kept = [m for m in chat if not (isinstance(m, dict) and m.get("role") == "assistant")]
+        if kept:
+            value["conversation"] = kept
+        else:
+            value.pop("conversation")
+    for key, default in _NOISE_DEFAULTS:
+        if key in value and value[key] == default and type(value[key]) is type(default):
+            value.pop(key)

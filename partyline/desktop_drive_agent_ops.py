@@ -14,7 +14,7 @@ from .desktop_drive_loop import Result
 from .desktop_drive_motor import clip_overlay
 from .desktop_drive_session import SOCKET_ERRORS
 from .desktop_drive_takeover import in_flight
-from .desktop_drive_uia import budget_snapshot, request_uia, uia_supported
+from .desktop_drive_uia import budget_snapshot, compact_snapshot, request_uia, uia_supported
 from .desktop_drive_tools import crop_roi_jpeg, validate_tool_call
 from .media_formats import MediaError
 from .screen_frame_store import store_frame
@@ -42,6 +42,7 @@ class LookIn(BaseModel):
     include_elements: bool = True
     max_elements: int = Field(default=120, ge=1, le=250)
     max_image_bytes: int | None = Field(default=None, gt=0)  # a caller with a small reply budget (MCP)
+    compact: bool = False  # MCP: compact UIA lines before the text budget; REST keeps structured dicts
 
 
 class ActionStep(BaseModel):
@@ -56,6 +57,7 @@ class ActIn(BaseModel):
     include_elements: bool = True
     max_elements: int = Field(default=120, ge=1, le=250)
     max_image_bytes: int | None = Field(default=None, gt=0)
+    compact: bool = False
     timeout_s: float = Field(default=60, gt=0, le=300)
 
 
@@ -93,7 +95,7 @@ async def _persist(session, store, jpeg):
 
 
 async def snapshot(session, store, frame, jpeg, *, crop=None, include_image=True, max_image=None,
-                   screen_changed=None, include_elements=False, max_elements=120):
+                   screen_changed=None, include_elements=False, max_elements=120, compact=False):
     """What the agent sees: state, an optional crop, a stored `file` reference and the inline JPEG."""
     meta, region = frame, None
     if crop is not None:
@@ -117,6 +119,8 @@ async def snapshot(session, store, frame, jpeg, *, crop=None, include_image=True
             out.update(uia)
     if (file := await _persist(session, store, jpeg)) is not None:
         out["file"] = file
+    if compact:
+        compact_snapshot(out)
     if max_image is not None:
         budget_snapshot(out)
     if include_image:
@@ -132,7 +136,7 @@ async def look(session, store, body):
         frame, jpeg = await current_frame(session)
         return await snapshot(session, store, frame, jpeg, crop=body.crop, include_image=body.include_image,
                               max_image=body.max_image_bytes, include_elements=body.include_elements,
-                              max_elements=body.max_elements)
+                              max_elements=body.max_elements, compact=body.compact)
 
 
 def validate_batch(session, frame, steps):
@@ -241,12 +245,15 @@ async def _act(session, store, body, receive):
             after, jpeg = await current_frame(session, 1)
             seen = await snapshot(session, store, after, jpeg, include_image=body.include_image,
                                   max_image=body.max_image_bytes, screen_changed=after.seq > before,
-                                  include_elements=body.include_elements, max_elements=body.max_elements)
+                                  include_elements=body.include_elements, max_elements=body.max_elements,
+                                  compact=body.compact)
             out = {**seen, **out}  # the batch outcome wins over the session's own status
         except HTTPException as exc:  # the actions already ran: report them, not a bare error
             out["look_error"] = exc.detail
     if body.max_image_bytes is not None:
         image = out.pop("image_b64", None)
+        if body.compact:
+            compact_snapshot(out)
         budget_snapshot(out)
         if image is not None:
             out["image_b64"] = image

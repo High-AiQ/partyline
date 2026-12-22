@@ -85,6 +85,41 @@ class UIATests(AgentOpsCase):
             with self.assertRaises(HTTPException):
                 await task
 
+    async def test_compact_fits_controls_that_overflow_verbose_budget(self):
+        verbose = [{"role": "Button", "name": f"Control {i}", "automation_id": f"view_{i}", "cx": i, "cy": 1,
+                    "x": i, "y": 1, "w": 90, "h": 30, "enabled": True, "focused": False,
+                    "selected": False, "password": False, "id": f"0.{i}"} for i in range(250)]
+
+        original = self.session._send_raw
+
+        async def send(wire):
+            if wire["type"] == "drive_uia_request":
+                resolve_uia(self.session, {"req_id": wire["req_id"], "ok": True, "elements": verbose})
+            else:
+                await original(wire)
+
+        async def look(compact):
+            return await ops.look(self.session, None, ops.LookIn(max_image_bytes=1_300_000, compact=compact))
+
+        async def act(compact):
+            return await ops.act(self.session, None, act_body(("wait", {"ms": 1}), max_image_bytes=1_300_000,
+                                                              compact=compact))
+        with patch.object(self.session, "_send_raw", side_effect=send):
+            for run in (look, act):
+                if run is act:
+                    self.newer_frame()
+                plain = await run(False)
+                self.assertTrue(plain["elements_truncated"])
+                self.assertLess(len(plain["elements"]), 250)
+                self.assertIsInstance(plain["elements"][0], dict)
+                if run is act:
+                    self.newer_frame()
+                compact = await run(True)
+                self.assertEqual(len(compact["elements"]), 250)
+                self.assertNotIn("elements_truncated", compact)
+                self.assertEqual(compact["elements"][0], 'Button "Control 0" (0,1)')
+                self.assertNotIn("conversation", compact)
+
     async def test_action_success(self):
         self.newer_frame()
         original = self.session._send_raw
@@ -182,11 +217,12 @@ class UIARouteTests(RouteTests):
                 self.assertEqual(request["crop"]["width"], 40)
                 ws.send_json({"type": "drive_uia_result", "session_id": sid, "req_id": request["req_id"],
                               "ok": True, "window": {"title": "Example"},
-                              "elements": [{"cx": 20, "cy": 30}], "elements_truncated": False})
+                              "elements": [{"role": "Button", "name": "OK", "cx": 20, "cy": 30}],
+                              "elements_truncated": False})
                 response = future.result(timeout=5)
             self.assertEqual(response.status_code, 200)
             body = response.json()
-            self.assertEqual(body["elements"][0]["cx"], 20)
+            self.assertEqual(body["elements"], [{"role": "Button", "name": "OK", "cx": 20, "cy": 30}])
             self.assertEqual(body["window"]["title"], "Example")
             self.assertIn("file", body)
             self.assertIn("image_b64", body)
