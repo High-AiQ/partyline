@@ -15,8 +15,8 @@ KEYS = {
     "openai-compatible": (),
 }
 PLANNERS = (
-    "openai:gpt-6.1-terra",
     "openai:gpt-6-luna",
+    "openai:gpt-6.1-terra",
     "openai:gpt-6.2-sol",
     "openai:gpt-6.3-astra",
     "anthropic:claude-haiku-5-5",
@@ -51,16 +51,16 @@ LOCAL_REALTIME_DEFAULTS = {
 }
 LIVE_MULTIMODAL_MODELS = (
     "openai:gpt-realtime-2.1",
-    "gemini:gemini-live-duplex-1",
     "gemini:gemini-live-1",
+    "gemini:gemini-4-live",
 )
 REALTIME_STTS = (
     "off",
     "openai:gpt-realtime-2.1",
     "openai:gpt-4o-transcribe",
     "openai:gpt-transcribe",
-    "gemini:gemini-live-duplex-1",
     "gemini:gemini-live-1",
+    "gemini:gemini-4-live",
     LOCAL_VOXTRAL_MODEL,
     LOCAL_NEMOTRON_MODEL,
 )
@@ -98,10 +98,14 @@ def is_live_multimodal_model(model: str) -> bool:
     if cleaned in LIVE_MULTIMODAL_MODELS:
         return True
     vendor, _, name = cleaned.partition(":")
-    return (
-        (vendor == "openai" and name.startswith("gpt-realtime"))
-        or (vendor == "gemini" and name.startswith("gemini-live"))
-    )
+    if vendor == "openai":
+        return name.startswith("gpt-realtime")
+    if vendor == "gemini":
+        return (
+            (name.startswith("gemini-live") and not name.startswith("gemini-live-duplex"))
+            or name.endswith("-live")
+        )
+    return False
 
 
 def realtime_stt_configured(settings: "DriveSettings") -> bool:

@@ -39,8 +39,8 @@ const baseListing: DesktopDriveSettingsListing = {
     { model: "openai:gpt-realtime-2.1", available: true },
     { model: "openai:gpt-4o-transcribe", available: true },
     { model: "openai:gpt-transcribe", available: true },
-    { model: "gemini:gemini-live-duplex-1", available: true },
     { model: "gemini:gemini-live-1", available: true },
+    { model: "gemini:gemini-4-live", available: true },
     { model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602", available: true },
     { model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b", available: true },
   ],
@@ -456,18 +456,20 @@ describe("DesktopDriveSettings", () => {
     }
   });
 
-  it("promotes gpt-6.1-terra as suggested OpenAI planner and exposes live multimodal presets", async () => {
+  it("keeps gpt-6-luna as suggested OpenAI planner and exposes working live multimodal presets", async () => {
     const openaiMeta = DESKTOP_DRIVE_PROVIDERS.find((p) => p.id === "openai");
-    expect(openaiMeta?.suggestedModel).toBe("openai:gpt-6.1-terra");
-    expect(openaiMeta?.models[0]).toBe("openai:gpt-6.1-terra");
+    expect(openaiMeta?.suggestedModel).toBe("openai:gpt-6-luna");
+    expect(openaiMeta?.models[0]).toBe("openai:gpt-6-luna");
+    expect(openaiMeta?.models).toContain("openai:gpt-6.1-terra");
     const presetModels = REALTIME_STT_PRESETS.flatMap((group) => [...group.models]);
     expect(presetModels).toContain("openai:gpt-realtime-2.1");
-    expect(presetModels).toContain("gemini:gemini-live-duplex-1");
     expect(presetModels).toContain("gemini:gemini-live-1");
+    expect(presetModels).toContain("gemini:gemini-4-live");
+    expect(presetModels).not.toContain("gemini:gemini-live-duplex-1");
 
     vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue({
       ...baseListing,
-      planner_model: "openai:gpt-6.1-terra",
+      planner_model: "openai:gpt-6-luna",
       providers: ["openai"],
       realtime_stt_providers: ["openai"],
       realtime_stt_options: [
@@ -475,8 +477,8 @@ describe("DesktopDriveSettings", () => {
         { model: "openai:gpt-realtime-2.1", available: true },
         { model: "openai:gpt-4o-transcribe", available: true },
         { model: "openai:gpt-transcribe", available: true },
-        { model: "gemini:gemini-live-duplex-1", available: false },
         { model: "gemini:gemini-live-1", available: false },
+        { model: "gemini:gemini-4-live", available: false },
         { model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602", available: true },
         { model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b", available: true },
       ],
@@ -490,12 +492,10 @@ describe("DesktopDriveSettings", () => {
       );
       expect(optionByValue.get("openai:gpt-realtime-2.1")?.disabled).toBe(false);
       expect(optionByValue.get("openai:gpt-realtime-2.1")?.textContent).toContain("API key set");
-      expect(optionByValue.get("gemini:gemini-live-duplex-1")?.disabled).toBe(true);
-      expect(optionByValue.get("gemini:gemini-live-duplex-1")?.textContent).toContain(
-        "Gemini key not configured",
-      );
       expect(optionByValue.get("gemini:gemini-live-1")?.disabled).toBe(true);
       expect(optionByValue.get("gemini:gemini-live-1")?.textContent).toContain("Gemini key not configured");
+      expect(optionByValue.get("gemini:gemini-4-live")?.disabled).toBe(true);
+      expect(optionByValue.get("gemini:gemini-4-live")?.textContent).toContain("Gemini key not configured");
     } finally {
       await unmount(component);
     }
@@ -510,8 +510,8 @@ describe("DesktopDriveSettings", () => {
         { model: "openai:gpt-realtime-2.1", available: false },
         { model: "openai:gpt-4o-transcribe", available: false },
         { model: "openai:gpt-transcribe", available: false },
-        { model: "gemini:gemini-live-duplex-1", available: true },
         { model: "gemini:gemini-live-1", available: true },
+        { model: "gemini:gemini-4-live", available: true },
         { model: "openai-compatible:mistralai/Voxtral-Mini-4B-Realtime-2602", available: true },
         { model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b", available: true },
       ],
@@ -519,7 +519,7 @@ describe("DesktopDriveSettings", () => {
     vi.spyOn(desktopDriveApi, "getSettings").mockResolvedValue(geminiListing);
     const save = vi.spyOn(desktopDriveApi, "saveSettings").mockResolvedValue({
       ...geminiListing,
-      realtime_stt_model: "gemini:gemini-live-duplex-1",
+      realtime_stt_model: "gemini:gemini-4-live",
     });
     const gemComponent = mount(DesktopDriveSettings, { target: document.body });
     try {
@@ -532,10 +532,10 @@ describe("DesktopDriveSettings", () => {
       expect(optionByValue.get("openai:gpt-realtime-2.1")?.textContent).toContain(
         "OpenAI key not configured",
       );
-      expect(optionByValue.get("gemini:gemini-live-duplex-1")?.disabled).toBe(false);
-      expect(optionByValue.get("gemini:gemini-live-duplex-1")?.textContent).toContain("API key set");
+      expect(optionByValue.get("gemini:gemini-4-live")?.disabled).toBe(false);
+      expect(optionByValue.get("gemini:gemini-4-live")?.textContent).toContain("API key set");
 
-      realtime.value = "gemini:gemini-live-duplex-1";
+      realtime.value = "gemini:gemini-4-live";
       realtime.dispatchEvent(new Event("change", { bubbles: true }));
       flushSync();
 
@@ -546,7 +546,7 @@ describe("DesktopDriveSettings", () => {
         planner_base_url: null,
         decision_model: "openai:gpt-6-luna",
         decision_base_url: null,
-        realtime_stt_model: "gemini:gemini-live-duplex-1",
+        realtime_stt_model: "gemini:gemini-4-live",
         realtime_stt_base_url: null,
       });
     } finally {
