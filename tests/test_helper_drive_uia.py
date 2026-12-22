@@ -4,7 +4,9 @@ import os
 import unittest
 from unittest.mock import Mock, patch
 
-from partyline_helper import drive_uia
+import threading
+
+from partyline_helper import drive_uia, drive_uia_com
 from partyline_helper.drive_capture import Geometry
 from partyline_helper.drive_session import MESSAGES, Drive
 from partyline_helper.drive_uia import NOT_WINDOWS, READ_FAILED, Node, read_foreground_elements
@@ -223,6 +225,54 @@ class Element:
         return self.patterns.get(ident, object())
 
 
+class FakeAutomation:
+    def __init__(self, log):
+        self.log = log
+        self.ControlViewCondition = "control-view"
+
+    def __setattr__(self, name, value):
+        if name in ("ConnectionTimeout", "TransactionTimeout"):
+            self.log.append((name, value))
+        object.__setattr__(self, name, value)
+
+    def CreateCacheRequest(self):
+        return Mock()
+
+    def ElementFromHandleBuildCache(self, hwnd, cache):
+        self.log.append(("fetch", hwnd, cache.TreeScope))
+        return Element(ControlType=PANE, Name="Title", IsPassword=False)
+
+
+class AutomationTests(unittest.TestCase):
+    def test_timeouts_are_set_on_the_automation8_object_before_the_fetch(self):
+        log, made = [], []
+        uia = Mock()
+
+        def create(cls, interface):
+            made.append((cls, interface))
+            return FakeAutomation(log)
+
+        with patch.object(drive_uia_com.time, "monotonic", return_value=10.0):
+            automation = drive_uia_com.open_automation(create, uia, deadline=11.5)
+        self.assertEqual(made, [(uia.CUIAutomation8, uia.IUIAutomation2)])
+        title, root = drive_uia_com.fetch(automation, 77, deadline=float("inf"))
+        self.assertEqual((title, root.name), ("Title", "Title"))
+        self.assertEqual(log, [("ConnectionTimeout", 1500), ("TransactionTimeout", 1500),
+                               ("fetch", 77, drive_uia.SUBTREE)])
+
+    def test_older_windows_without_automation8_falls_back(self):
+        uia, made = Mock(), []
+
+        def create(cls, interface):
+            made.append(cls)
+            if cls is uia.CUIAutomation8:
+                raise OSError("class not registered")
+            return "legacy"
+
+        self.assertEqual(drive_uia_com.open_automation(create, uia, 1.0), "legacy")
+        self.assertEqual(made, [uia.CUIAutomation8, uia.CUIAutomation])
+
+
 class ConvertTests(unittest.TestCase):
     def leaf(self, **props):
         return Element(ControlType=BUTTON, Name="b", IsPassword=False, **props)
@@ -230,30 +280,30 @@ class ConvertTests(unittest.TestCase):
     def test_wide_child_list_stops_at_the_node_cap(self):
         kids = [self.leaf() for _ in range(4000)]
         top = Element(kids, ControlType=PANE, Name="w", IsPassword=False)
-        root = drive_uia.convert(top, deadline=float("inf"))
+        root = drive_uia_com.convert(top, deadline=float("inf"))
         self.assertEqual(top.kids.fetched, drive_uia.MAX_NODES - 1)  # the root counts too
         self.assertTrue(root.cut)
 
     def test_a_tree_exactly_at_the_cap_is_not_marked_truncated(self):
         top = Element([self.leaf() for _ in range(drive_uia.MAX_NODES - 1)], ControlType=PANE, Name="w",
                       IsPassword=False)
-        self.assertFalse(drive_uia.convert(top, deadline=float("inf")).cut)
+        self.assertFalse(drive_uia_com.convert(top, deadline=float("inf")).cut)
 
     def test_deadline_stops_the_fetch(self):
         top = Element([self.leaf() for _ in range(50)], ControlType=PANE, Name="w", IsPassword=False)
-        root = drive_uia.convert(top, deadline=0.0)
+        root = drive_uia_com.convert(top, deadline=0.0)
         self.assertEqual((top.kids.fetched, root.cut), (0, True))
 
     def test_unreadable_password_flag_never_leaks_a_value(self):
         edit = Element(ControlType=EDIT, Name="x", patterns={30045: "hunter2"})  # no IsPassword property
-        node_ = drive_uia.convert(edit, deadline=float("inf"))
+        node_ = drive_uia_com.convert(edit, deadline=float("inf"))
         self.assertTrue(node_.password)
         self.assertEqual(node_.value, "")
 
     def test_unsupported_patterns_are_not_invented_and_supported_ones_pass(self):
-        plain = drive_uia.convert(self.leaf(), deadline=float("inf"))
+        plain = drive_uia_com.convert(self.leaf(), deadline=float("inf"))
         self.assertEqual((plain.toggle, plain.selected, plain.expand, plain.value), (None, None, None, ""))
-        box_ = drive_uia.convert(self.leaf(patterns={30086: 1, 30079: True, 30070: 2, 30045: "v"}),
+        box_ = drive_uia_com.convert(self.leaf(patterns={30086: 1, 30079: True, 30070: 2, 30045: "v"}),
                                  deadline=float("inf"))
         self.assertEqual((box_.toggle, box_.selected, box_.expand, box_.value), (1, True, 2, "v"))
 
@@ -273,6 +323,9 @@ def make_session():
 class WireTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.session = make_session()
+        patcher = patch.object(drive_uia, "WORKER", drive_uia.Worker())
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.socket, self.drive = self.session.socket, self.session.drive
         self.assertIn("drive_uia", self.drive.open())
         self.addAsyncCleanup(self.drive.close)
@@ -310,17 +363,29 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(reply["truncated"])
         self.assertTrue(reply["elements"])
 
-    async def test_a_reader_that_never_returns_gets_a_timeout_reply(self):
-        async def expire(work):
-            work.close()
+    async def test_a_hung_reader_times_out_then_new_reads_are_refused_until_it_ends(self):
+        release = threading.Event()
+        self.drive.uia_reader = lambda geometry, **kw: (release.wait(), {"ok": True, "elements": []})[1]
+        real = drive_uia.wait
+
+        async def expire(job):
+            job.cancel()  # a running thread cannot be cancelled; the reply gives up on it
             raise TimeoutError
 
         with patch.object(drive_uia, "wait", expire):
             await self.request(req_id="slow")
-            reply = await asyncio.wait_for(self.socket.next("drive_uia_result"), 1)
-        self.assertEqual((reply["ok"], reply["req_id"]), (False, "slow"))
-        self.assertIn("in time", reply["error"])
+            first = await asyncio.wait_for(self.socket.next("drive_uia_result"), 1)
+        self.assertEqual((first["ok"], first["req_id"]), (False, "slow"))
+        self.assertIn("in time", first["error"])
+        await self.request(req_id="again")
+        busy = await asyncio.wait_for(self.socket.next("drive_uia_result"), 1)
+        self.assertEqual((busy["ok"], busy["req_id"]), (False, "again"))
+        self.assertIn("busy", busy["error"])
         self.assertIs(self.drive.active, self.grant)
+        release.set()
+        await real(drive_uia.WORKER.job)
+        await self.request(req_id="after")
+        self.assertTrue((await asyncio.wait_for(self.socket.next("drive_uia_result"), 1))["ok"])
 
     async def test_missing_req_id_and_malformed_crop_are_tolerated(self):
         await self.request(crop={"x": "no"})

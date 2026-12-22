@@ -1,12 +1,14 @@
 """Read-only UI Automation snapshot of the foreground window, in screenshot pixels.
-Filtering and mapping are pure Python over duck-typed nodes; only `windows_provider` touches COM.
+Filtering and mapping are pure Python over duck-typed nodes; only `drive_uia_com` touches COM.
 """
 import asyncio
 import json
 import os
 import sys
+import threading
 import time
 from collections import deque
+from concurrent.futures import Future
 from dataclasses import dataclass
 
 NOT_WINDOWS = "UI Automation is only available on Windows"
@@ -138,7 +140,7 @@ def read_foreground_elements(geometry, *, max_elements=120, crop=None, timeout_s
     if provider is None:
         if sys.platform != "win32":
             return {"ok": False, "error": NOT_WINDOWS}
-        provider = windows_provider
+        from .drive_uia_com import windows_provider as provider
     deadline = time.monotonic() + timeout_s
     read = provider(own_pid, deadline)
     if read is None:
@@ -158,8 +160,33 @@ def fit(fields):
     return fields
 
 
-async def wait(work):
-    return await asyncio.wait_for(work, REPLY_TIMEOUT)
+class Worker:
+    """One daemon thread per read, at most one outstanding: a hung COM call never queues behind or
+    starves the shared executor that encodes frames, and cannot block interpreter exit."""
+    def __init__(self):
+        self.job = None
+
+    def submit(self, work):
+        if self.job and not self.job.done():
+            return None
+        job = self.job = Future()
+        job.set_running_or_notify_cancel()  # running from the start, so a timeout cannot cancel it
+
+        def run():
+            try:
+                job.set_result(work())
+            except BaseException as error:
+                job.set_exception(error)
+
+        threading.Thread(target=run, daemon=True, name="uia-read").start()
+        return job
+
+
+WORKER = Worker()
+
+
+async def wait(job):
+    return await asyncio.wait_for(asyncio.wrap_future(job), REPLY_TIMEOUT)
 
 
 async def reply(grant, message):
@@ -167,10 +194,11 @@ async def reply(grant, message):
     crop = message.get("crop")
     crop = crop if isinstance(crop, dict) and all(type(crop.get(k)) is int for k in
                                                   ("x", "y", "width", "height")) else None
+    geometry, count = grant.encoder.geometry, message.get("max_elements", 120)
+    job = WORKER.submit(lambda: grant.drive.uia_reader(geometry, max_elements=count, crop=crop,
+                                                       own_pid=os.getpid()))
     try:
-        result = await wait(asyncio.to_thread(
-            grant.drive.uia_reader, grant.encoder.geometry, max_elements=message.get("max_elements", 120),
-            crop=crop, own_pid=os.getpid()))
+        result = {"ok": False, "error": "UI Automation is still busy"} if job is None else await wait(job)
     except TimeoutError:
         result = {"ok": False, "error": "UI Automation did not answer in time"}
     except Exception:
@@ -179,92 +207,3 @@ async def reply(grant, message):
         fields = fit(dict(type="drive_uia_result", session_id=grant.id,
                           req_id=str(message.get("req_id", ""))[:128], **result))
         await grant.drive.session.send(fields.pop("type"), **fields)
-
-
-def windows_provider(own_pid, deadline):  # pragma: no cover - needs a Windows desktop
-    """Fetch the foreground window's whole control tree in one cached COM call."""
-    import ctypes
-    import comtypes
-    import comtypes.client
-    user32 = ctypes.windll.user32
-    user32.GetForegroundWindow.restype = ctypes.c_void_p
-    hwnd = user32.GetForegroundWindow()
-    pid = ctypes.c_ulong()
-    if hwnd:
-        user32.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(pid))
-    if not hwnd or (own_pid is not None and pid.value == own_pid):
-        return None
-    comtypes.CoInitialize()
-    try:
-        comtypes.client.GetModule("UIAutomationCore.dll")
-        from comtypes.gen import UIAutomationClient as uia
-        automation = comtypes.client.CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)
-        try:  # bound each cross-process call by what is left of the budget (Windows 8+)
-            limits = automation.QueryInterface(uia.IUIAutomation2)
-            left = max(100, int((deadline - time.monotonic()) * 1000))
-            limits.ConnectionTimeout = limits.TransactionTimeout = left
-        except Exception:
-            pass  # older Windows: the reply timeout still releases the caller
-        cache = automation.CreateCacheRequest()
-        for prop in CACHED:
-            cache.AddProperty(prop)
-        cache.TreeScope = SUBTREE
-        cache.TreeFilter = automation.ControlViewCondition
-        top = automation.ElementFromHandleBuildCache(hwnd, cache)
-        return top.CachedName, pid.value, convert(top, deadline)
-    finally:
-        comtypes.CoUninitialize()
-
-
-def convert(top, deadline):  # pragma: no cover - needs a Windows desktop
-    """Cached COM elements to Nodes, breadth first, so no later property read crosses a process."""
-    def cached(el, name, default):
-        try:
-            value = getattr(el, "Cached" + name)
-        except Exception:
-            return default
-        return default if value is None else value
-
-    def pattern(el, ident, kind):
-        try:  # ignoreDefault: an unsupported pattern yields a COM sentinel, not a made-up Off/0
-            value = el.GetCachedPropertyValueEx(ident, True)
-        except Exception:
-            return None
-        return value if type(value) is kind else None
-
-    def make(el):
-        secret = bool(cached(el, "IsPassword", True))  # an unreadable flag is treated as a password
-        rect = cached(el, "BoundingRectangle", None)
-        return Node(control_type=cached(el, "ControlType", 0), name=cached(el, "Name", ""),
-                    rect=(rect.left, rect.top, rect.right, rect.bottom) if rect else (0, 0, 0, 0),
-                    enabled=bool(cached(el, "IsEnabled", True)),
-                    focused=bool(cached(el, "HasKeyboardFocus", False)),
-                    focusable=bool(cached(el, "IsKeyboardFocusable", False)),
-                    offscreen=bool(cached(el, "IsOffscreen", False)), password=secret,
-                    automation_id=cached(el, "AutomationId", ""),
-                    value="" if secret else pattern(el, 30045, str) or "",
-                    toggle=pattern(el, 30086, int), selected=pattern(el, 30079, bool),
-                    expand=pattern(el, 30070, int))
-
-    root = make(top)
-    pending = deque([(top, root)])
-    visited = 1  # the root counts against the node cap
-    while pending:
-        el, node = pending.popleft()
-        try:
-            kids = el.GetCachedChildren()
-            count = kids.Length if kids else 0
-        except Exception:
-            continue
-        children = []
-        for i in range(count):
-            if visited >= MAX_NODES or time.monotonic() > deadline:
-                node.cut = True
-                break
-            child_el = kids.GetElement(i)
-            child = make(child_el)
-            children.append(child)
-            pending.append((child_el, child))
-            visited += 1
-        node.children = tuple(children)
-    return root
