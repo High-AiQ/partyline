@@ -76,6 +76,18 @@ describe("desktopDrive reactive store", () => {
     resolve(resumed);
     expect(await pending).toBeNull();
     expect(desktopDrive.active.session_id).toBe("other");
+    call.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    desktopDrive.active = active;
+    const late = desktopDrive.resume();
+    desktopDrive.applyEvent({ type: "desktop_status", devices: [], active: resumed, pending: [] });
+    desktopDrive.applyEvent({ type: "desktop_status", devices: [], active, pending: [] });
+    resolve(resumed);
+    expect(await late).toBeNull();
+    expect(desktopDrive.active).toEqual(active);
     desktopDrive.disconnecting = true;
     expect(await desktopDrive.resume()).toBeNull();
     desktopDrive.disconnecting = false;

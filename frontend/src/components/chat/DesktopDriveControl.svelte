@@ -48,7 +48,8 @@
       <button
         type="button"
         data-desktop-status-pill
-        class="topbar-action topbar-action-selected flex min-h-[34px] max-w-[200px] items-center gap-1.5 px-2 text-[11px] max-[899px]:min-h-[44px]"
+        class="topbar-action topbar-action-selected flex min-h-[34px] max-w-[200px] items-center gap-1.5 px-2 text-[11px] max-[899px]:min-h-[44px] max-[899px]:min-w-[44px] max-[899px]:justify-center"
+        aria-label={`${statusLabel} · ${active.owner_label}. ${desktopDrive.barOpen ? "Hide" : "Show"} live desktop bar`}
         aria-expanded={desktopDrive.barOpen}
         use:tooltip={{
           label: `${statusLabel} · ${active.owner_label}${active.line_name ? ` (${active.line_name})` : ""}\nClick to ${desktopDrive.barOpen ? "hide" : "show"} live desktop bar`,
@@ -59,8 +60,8 @@
         }}
       >
         <span class="size-[7px] flex-none rounded-full {dotClass}" aria-hidden="true"></span>
-        <span class="font-medium">{statusLabel}</span>
-        <span class="truncate text-cream-dim max-[640px]:hidden">
+        <span class="font-medium max-[899px]:hidden">{statusLabel}</span>
+        <span class="truncate text-cream-dim max-[899px]:hidden">
           {active.owner_label}{#if active.line_name}
             · {active.line_name}{/if}
         </span>
@@ -70,7 +71,8 @@
         <button
           type="button"
           data-desktop-resume
-          class="topbar-action border-copper/60 bg-copper/15 text-cream min-h-[34px] max-w-[200px] truncate px-2 text-[11px] max-[899px]:min-h-[44px]"
+          class="topbar-action border-copper/60 bg-copper/15 text-cream min-h-[34px] max-w-[200px] truncate px-2 text-[11px] max-[899px]:min-h-[44px] max-[899px]:min-w-[44px]"
+          aria-label={desktopDrive.resuming ? "Handing back…" : `Hand back to ${active.paused_owner_label}`}
           disabled={desktopDrive.resuming || desktopDrive.disconnecting}
           use:tooltip={{
             label: `Hand desktop control back to ${active.paused_owner_label}`,
@@ -80,21 +82,27 @@
             void desktopDrive.resume();
           }}
         >
-          {desktopDrive.resuming ? "Handing back…" : `Hand back to ${active.paused_owner_label}`}
+          <span class="max-[899px]:hidden"
+            >{desktopDrive.resuming ? "Handing back…" : `Hand back to ${active.paused_owner_label}`}</span
+          ><span class="hidden max-[899px]:inline" aria-hidden="true">↩</span>
         </button>
       {/if}
 
       <button
         type="button"
         data-desktop-disconnect
-        class="topbar-action topbar-action-danger min-h-[34px] px-2 text-[11px] max-[899px]:min-h-[44px]"
+        class="topbar-action topbar-action-danger min-h-[34px] px-2 text-[11px] max-[899px]:min-h-[44px] max-[899px]:min-w-[44px]"
+        aria-label={desktopDrive.disconnecting ? "Stopping…" : "Disconnect"}
         disabled={desktopDrive.disconnecting}
         use:tooltip={{ label: "Disconnect desktop control immediately", placement: "below" }}
         onclick={() => {
           void desktopDrive.disconnect();
         }}
       >
-        {desktopDrive.disconnecting ? "Stopping…" : "Disconnect"}
+        <span class="max-[899px]:hidden">{desktopDrive.disconnecting ? "Stopping…" : "Disconnect"}</span><span
+          class="hidden max-[899px]:inline"
+          aria-hidden="true">×</span
+        >
       </button>
     {:else if devices.length === 1 && devices[0]}
       {@const only = devices[0]}
