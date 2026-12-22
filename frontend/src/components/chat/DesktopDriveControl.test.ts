@@ -30,6 +30,40 @@ afterEach(() => {
 });
 
 describe("DesktopDriveControl", () => {
+  it("offers hand back only while an agent is paused", async () => {
+    desktopDrive.active = {
+      owner_label: "Human",
+      paused_owner_label: "agent",
+      device_id: "d",
+      conv_id: null,
+      attachment_id: null,
+      session_id: "s",
+      line_name: null,
+      status: "idle",
+      text: "",
+      caption: "",
+      messages: [],
+    };
+    const resume = vi.spyOn(desktopDrive, "resume").mockResolvedValue(null);
+    const component = mount(DesktopDriveControl, { target: document.body, props: { bar: false } });
+    try {
+      await settle();
+      const button = document.querySelector<HTMLButtonElement>("[data-desktop-resume]");
+      expect(button?.textContent).toContain("Hand back to agent");
+      button?.click();
+      expect(resume).toHaveBeenCalledOnce();
+      desktopDrive.resuming = true;
+      await tick();
+      expect(button?.textContent).toContain("Handing back…");
+      expect(button?.disabled).toBe(true);
+      desktopDrive.active.paused_owner_label = null;
+      await tick();
+      expect(document.querySelector("[data-desktop-resume]")).toBeNull();
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("renders nothing when no drive-capable computer is online and no session is active", async () => {
     const component = mount(DesktopDriveControl, { target: document.body });
     try {
@@ -155,6 +189,7 @@ describe("DesktopDriveControl", () => {
     try {
       await settle();
       expect(document.querySelector("[data-desktop-status-pill]")?.textContent).toContain("Driving");
+      expect(document.querySelector("[data-desktop-disconnect]")?.textContent).toContain("Disconnect");
       expect(document.querySelector("[data-desktop-status-pill]")?.textContent).toContain("builder");
       expect(document.querySelector("[data-desktop-hud-text]")?.textContent).toContain("Clicking Run Tests");
 

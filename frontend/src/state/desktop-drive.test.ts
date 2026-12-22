@@ -39,6 +39,70 @@ afterEach(() => {
 });
 
 describe("desktopDrive reactive store", () => {
+  it("resumes, handles errors, rejects concurrent calls and ignores stale sessions", async () => {
+    const active = {
+      owner_label: "Human",
+      paused_owner_label: "agent",
+      device_id: "d",
+      conv_id: null,
+      attachment_id: null,
+      session_id: "s",
+      line_name: null,
+      status: "idle" as const,
+      text: "",
+      caption: "",
+      messages: [],
+    };
+    desktopDrive.active = active;
+    const resumed = { ...active, owner_label: "agent", paused_owner_label: null };
+    const call = vi
+      .spyOn(desktopDriveApi, "resume")
+      .mockResolvedValueOnce(resumed)
+      .mockRejectedValueOnce(new Error("failed"));
+    expect(await desktopDrive.resume()).toEqual(resumed);
+    expect(desktopDrive.active).toEqual(resumed);
+    desktopDrive.active = active;
+    expect(await desktopDrive.resume()).toBeNull();
+    expect(desktopDrive.error).toBe("failed");
+    let resolve!: (value: typeof resumed) => void;
+    call.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const pending = desktopDrive.resume();
+    expect(await desktopDrive.resume()).toBeNull();
+    desktopDrive.active = { ...active, session_id: "other" };
+    resolve(resumed);
+    expect(await pending).toBeNull();
+    expect(desktopDrive.active.session_id).toBe("other");
+    call.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    desktopDrive.active = active;
+    const late = desktopDrive.resume();
+    desktopDrive.applyEvent({ type: "desktop_status", devices: [], active: resumed, pending: [] });
+    desktopDrive.applyEvent({ type: "desktop_status", devices: [], active, pending: [] });
+    resolve(resumed);
+    expect(await late).toBeNull();
+    expect(desktopDrive.active).toEqual(active);
+    desktopDrive.disconnecting = true;
+    expect(await desktopDrive.resume()).toBeNull();
+    desktopDrive.disconnecting = false;
+    call.mockReturnValueOnce(
+      new Promise((done) => {
+        resolve = done;
+      }),
+    );
+    const old = desktopDrive.resume();
+    desktopDrive.reset();
+    resolve(resumed);
+    expect(await old).toBeNull();
+    expect(desktopDrive.active).toBeNull();
+  });
+
   it("loads initial snapshot and lets fresher WebSocket events win over stale loads", async () => {
     let resolveLoad!: (value: Awaited<ReturnType<typeof desktopDriveApi.status>>) => void;
     vi.spyOn(desktopDriveApi, "status").mockReturnValue(

@@ -70,6 +70,10 @@ def desktop_router(hub, store=None):
         person = human(request)
         return (await hub.connect(person.user_id, person.name, **(body or Connect()).model_dump())).view()
 
+    @router.post(base + "/resume")
+    async def resume(request: Request):
+        return await hub.resume(human(request).user_id)
+
     @router.post(base + "/disconnect")
     async def disconnect(request: Request):
         return await hub.stop(hub.session(request_principal(request)), "Disconnected")

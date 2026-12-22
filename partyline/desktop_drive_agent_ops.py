@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from .desktop_drive_loop import Result
 from .desktop_drive_motor import clip_overlay
 from .desktop_drive_session import SOCKET_ERRORS
+from .desktop_drive_takeover import in_flight
 from .desktop_drive_uia import budget_snapshot, request_uia, uia_supported
 from .desktop_drive_tools import crop_roi_jpeg, validate_tool_call
 from .media_formats import MediaError
@@ -127,10 +128,11 @@ async def snapshot(session, store, frame, jpeg, *, crop=None, include_image=True
 
 
 async def look(session, store, body):
-    frame, jpeg = await current_frame(session)
-    return await snapshot(session, store, frame, jpeg, crop=body.crop, include_image=body.include_image,
-                          max_image=body.max_image_bytes, include_elements=body.include_elements,
-                          max_elements=body.max_elements)
+    with in_flight(session):
+        frame, jpeg = await current_frame(session)
+        return await snapshot(session, store, frame, jpeg, crop=body.crop, include_image=body.include_image,
+                              max_image=body.max_image_bytes, include_elements=body.include_elements,
+                              max_elements=body.max_elements)
 
 
 def validate_batch(session, frame, steps):
@@ -200,6 +202,11 @@ def refuse_if_busy(session):
 
 
 async def act(session, store, body, receive=None):
+    with in_flight(session):  # a click or key during this call takes the desktop from the agent
+        return await _act(session, store, body, receive)
+
+
+async def _act(session, store, body, receive):
     refuse_if_busy(session)
     owner = session.owner
     frame, _ = await current_frame(session)

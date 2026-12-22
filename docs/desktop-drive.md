@@ -24,10 +24,15 @@ activation ends the grant. Pending requests and frames live in memory.
   its `audio/*` content type to `/api/desktop/utterance`. The browser supplies
   `?session_id=<grant>` for both forms. A stale grant returns HTTP 409.
   Disconnecting the request cancels the running directive. A click or key interrupts
-  the current directive and transfers control to the person. The person can
-  continue with the same frame and pointer history. Double Escape or
-  `POST /api/desktop/disconnect` ends the session. The process must request
-  fresh approval after the person disconnects.
+  the agent's active work (a directive, a `look` or `act` call, or held keys) and transfers control to
+  the person, who can continue with the same frame and pointer history. While the agent is idle between
+  calls, for example waiting for an answer in chat, a click or key does **not** revoke its grant; it only
+  appears in the next `user_clicks`. Double Escape or `POST /api/desktop/disconnect` always ends the
+  session, and the process must then request fresh approval.
+* After a takeover the status carries `paused_owner_label` (the agent that held the grant, while it is
+  still attached). `POST /api/desktop/resume` (people only) hands the desktop back to that agent without
+  a new approval and tells it privately. It is HTTP 409 when no agent is paused, the agent detached, or
+  the desktop is busy. Meanwhile the agent's own calls get a 409 saying to ask for a hand back.
 
 The live bar’s **Hands-free** switch turns off chat Hands-Free in this tab.
 Speech sends automatically after the configured pause. Hiding the bar or tab

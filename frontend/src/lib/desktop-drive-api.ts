@@ -63,6 +63,14 @@ export const desktopDriveApi = {
       ...retryOption(options),
     }),
 
+  resume: (options?: DesktopDriveCallOptions): Promise<DesktopActiveSession> =>
+    request("/api/desktop/resume", {
+      schema: DesktopActiveSessionSchema,
+      method: "POST",
+      fallback: "could not hand desktop control back",
+      ...retryOption(options),
+    }),
+
   disconnect: (options?: DesktopDriveCallOptions): Promise<DesktopDisconnectResponse> =>
     request("/api/desktop/disconnect", {
       schema: DesktopDisconnectResponseSchema,

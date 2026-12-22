@@ -135,7 +135,7 @@ class UIATests(AgentOpsCase):
                 else:
                     snapshot = await ops.act(self.session, "store", act_body(
                         ("wait", {"ms": 1}), max_image_bytes=1_300_000))
-                    args = {"actions": [{"name": "wait"}]}
+                    args = {"actions": [{"name": "wait"}], "include_image": True}
                 raw = json.dumps(snapshot).encode()
                 self.assertLess(len(raw), 2_097_152)
                 client = PartylineClient.__new__(PartylineClient)
@@ -272,6 +272,7 @@ class UIAMcpTests(__import__("unittest").TestCase):
             args = {"include_elements": True, "max_elements": 250}
             if op == "desktop_act":
                 args["actions"] = [{"name": "wait"}]
+                args["include_image"] = True
             server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 "name": "extras", "arguments": {"op": op, "args": args}}})
             line = output.getvalue().splitlines()[-1]

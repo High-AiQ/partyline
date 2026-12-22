@@ -83,6 +83,7 @@ export const DesktopDriveResetSchema = z.object({ ok: z.literal(true) });
 
 export const DesktopActiveSessionSchema = z.object({
   usage: DesktopDriveSessionUsageSchema.optional(),
+  paused_owner_label: z.string().nullable().default(null),
   owner_label: z.string(),
   device_id: z.string(),
   conv_id: z.string().nullable().default(null),
@@ -96,7 +97,9 @@ export const DesktopActiveSessionSchema = z.object({
   realtime_stt_state: DesktopRealtimeSttStateSchema.nullable().optional(),
   messages: z.array(DesktopChatEntrySchema).default([]),
 });
-export type DesktopActiveSession = z.infer<typeof DesktopActiveSessionSchema>;
+export type DesktopActiveSession = Omit<z.infer<typeof DesktopActiveSessionSchema>, "paused_owner_label"> & {
+  paused_owner_label?: string | null;
+};
 
 export const DesktopApprovalSchema = z.object({
   req_id: z.string(),
@@ -168,7 +171,9 @@ export const DesktopStatusEventSchema = z.object({
   pending: z.array(DesktopApprovalSchema),
   realtime_stt_states: z.record(z.string(), DesktopRealtimeSttStateSchema).optional(),
 });
-export type DesktopStatusEvent = z.infer<typeof DesktopStatusEventSchema>;
+export type DesktopStatusEvent = Omit<z.infer<typeof DesktopStatusEventSchema>, "active"> & {
+  active: DesktopActiveSession | null;
+};
 
 export const DesktopApprovalEventSchema = z.object({
   type: z.literal("desktop_approval"),
@@ -177,7 +182,9 @@ export const DesktopApprovalEventSchema = z.object({
   pending: z.array(DesktopApprovalSchema),
   realtime_stt_states: z.record(z.string(), DesktopRealtimeSttStateSchema).optional(),
 });
-export type DesktopApprovalEvent = z.infer<typeof DesktopApprovalEventSchema>;
+export type DesktopApprovalEvent = Omit<z.infer<typeof DesktopApprovalEventSchema>, "active"> & {
+  active: DesktopActiveSession | null;
+};
 
 export type DesktopWireEvent = DesktopStatusEvent | DesktopApprovalEvent;
 
@@ -185,7 +192,9 @@ export const DesktopStatusResponseSchema = DesktopStatusEventSchema.extend({
   settings: DesktopDriveSettingsSchema,
   realtime_stt_state: DesktopRealtimeSttStateSchema.nullable().optional(),
 });
-export type DesktopStatusResponse = z.infer<typeof DesktopStatusResponseSchema>;
+export type DesktopStatusResponse = Omit<z.infer<typeof DesktopStatusResponseSchema>, "active"> & {
+  active: DesktopActiveSession | null;
+};
 
 export const DesktopConnectRequestSchema = z.object({
   device_id: z.string().nullable().optional(),
