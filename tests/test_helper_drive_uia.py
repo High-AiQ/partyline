@@ -231,8 +231,13 @@ class ConvertTests(unittest.TestCase):
         kids = [self.leaf() for _ in range(4000)]
         top = Element(kids, ControlType=PANE, Name="w", IsPassword=False)
         root = drive_uia.convert(top, deadline=float("inf"))
-        self.assertLessEqual(top.kids.fetched, drive_uia.MAX_NODES + 1)
+        self.assertEqual(top.kids.fetched, drive_uia.MAX_NODES - 1)  # the root counts too
         self.assertTrue(root.cut)
+
+    def test_a_tree_exactly_at_the_cap_is_not_marked_truncated(self):
+        top = Element([self.leaf() for _ in range(drive_uia.MAX_NODES - 1)], ControlType=PANE, Name="w",
+                      IsPassword=False)
+        self.assertFalse(drive_uia.convert(top, deadline=float("inf")).cut)
 
     def test_deadline_stops_the_fetch(self):
         top = Element([self.leaf() for _ in range(50)], ControlType=PANE, Name="w", IsPassword=False)
@@ -291,6 +296,31 @@ class WireTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(call.args[0], self.grant.encoder.geometry)
         self.assertEqual((call.kwargs["max_elements"], call.kwargs["crop"]), (7, crop))
         self.assertEqual(call.kwargs["own_pid"], os.getpid())
+
+    async def test_escaped_unicode_title_and_req_id_cannot_overflow_the_wire_budget(self):
+        kids = tuple(node(EDIT, rect=(-50, 10, 50, 40), name="\U0001f600" * 200, value="\U0001f600" * 200)
+                     for _ in range(60))
+        root = Node(control_type=PANE, children=kids)
+        self.drive.uia_reader = lambda geometry, **kw: read_foreground_elements(
+            geometry, provider=provider_for(root, title="\U0001f600" * 500), **kw)
+        await self.request(req_id="\U0001f600" * 300, max_elements=250)
+        reply = await asyncio.wait_for(self.socket.next("drive_uia_result"), 1)
+        self.assertEqual(len(reply["req_id"]), 128)
+        self.assertLessEqual(len(json.dumps(reply)), 64 * 1024)
+        self.assertTrue(reply["truncated"])
+        self.assertTrue(reply["elements"])
+
+    async def test_a_reader_that_never_returns_gets_a_timeout_reply(self):
+        async def expire(work):
+            work.close()
+            raise TimeoutError
+
+        with patch.object(drive_uia, "wait", expire):
+            await self.request(req_id="slow")
+            reply = await asyncio.wait_for(self.socket.next("drive_uia_result"), 1)
+        self.assertEqual((reply["ok"], reply["req_id"]), (False, "slow"))
+        self.assertIn("in time", reply["error"])
+        self.assertIs(self.drive.active, self.grant)
 
     async def test_missing_req_id_and_malformed_crop_are_tolerated(self):
         await self.request(crop={"x": "no"})

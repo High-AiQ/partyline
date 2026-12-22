@@ -1,7 +1,5 @@
 """Read-only UI Automation snapshot of the foreground window, in screenshot pixels.
-
-Filtering and coordinate mapping are pure Python over duck-typed nodes, so they run anywhere;
-only `windows_provider` touches COM and it is never imported off Windows.
+Filtering and mapping are pure Python over duck-typed nodes; only `windows_provider` touches COM.
 """
 import asyncio
 import json
@@ -24,7 +22,8 @@ CONTAINERS = {"Pane", "Group", "Custom"}
 # UIA property ids fetched for the whole subtree in one cross-process call.
 CACHED = (30001, 30003, 30005, 30008, 30009, 30010, 30011, 30019, 30022, 30045, 30070, 30079, 30086)
 SUBTREE, MAX_NODES, MAX_TEXT, MAX_BYTES = 7, 2500, 200, 64 * 1024
-ENVELOPE = 4096  # reply fields around the elements: window title, ids and keys, worst-case escaped
+REPLY_TIMEOUT = 4.0  # outer bound on the worker thread: reader timeout plus slack
+ENVELOPE = 4096  # typical reply fields around the elements; fit() enforces the exact size
 MIN_CROP = (160, 120)  # the server widens smaller zoom boxes to this, then clamps to the frame
 EXPAND = {0: "collapsed", 1: "expanded", 2: "partial", 3: "leaf"}
 TOGGLE = {0: "off", 1: "on", 2: "indeterminate"}
@@ -150,20 +149,36 @@ def read_foreground_elements(geometry, *, max_elements=120, crop=None, timeout_s
             "truncated": truncated}
 
 
+def fit(fields):
+    """Drop trailing elements until the exact serialized reply (as session.send writes it) fits."""
+    size = len(json.dumps(fields))
+    while size > MAX_BYTES and fields.get("elements"):
+        size -= len(json.dumps(fields["elements"].pop())) + 2
+        fields["truncated"] = True
+    return fields
+
+
+async def wait(work):
+    return await asyncio.wait_for(work, REPLY_TIMEOUT)
+
+
 async def reply(grant, message):
-    """Answer one drive_uia_request; a failing reader costs only this reply, never the grant."""
+    """Answer one drive_uia_request; a failing or hung reader costs only this reply, never the grant."""
     crop = message.get("crop")
-    crop = crop if isinstance(crop, dict) and all(isinstance(crop.get(k), int) for k in
+    crop = crop if isinstance(crop, dict) and all(type(crop.get(k)) is int for k in
                                                   ("x", "y", "width", "height")) else None
     try:
-        result = await asyncio.to_thread(grant.drive.uia_reader, grant.encoder.geometry,
-                                         max_elements=message.get("max_elements", 120), crop=crop,
-                                         own_pid=os.getpid())
+        result = await wait(asyncio.to_thread(
+            grant.drive.uia_reader, grant.encoder.geometry, max_elements=message.get("max_elements", 120),
+            crop=crop, own_pid=os.getpid()))
+    except TimeoutError:
+        result = {"ok": False, "error": "UI Automation did not answer in time"}
     except Exception:
         result = {"ok": False, "error": READ_FAILED}
     if grant.drive.active is grant:
-        await grant.drive.session.send("drive_uia_result", session_id=grant.id,
-                                       req_id=str(message.get("req_id", ""))[:128], **result)
+        fields = fit(dict(type="drive_uia_result", session_id=grant.id,
+                          req_id=str(message.get("req_id", ""))[:128], **result))
+        await grant.drive.session.send(fields.pop("type"), **fields)
 
 
 def windows_provider(own_pid, deadline):  # pragma: no cover - needs a Windows desktop
@@ -184,6 +199,12 @@ def windows_provider(own_pid, deadline):  # pragma: no cover - needs a Windows d
         comtypes.client.GetModule("UIAutomationCore.dll")
         from comtypes.gen import UIAutomationClient as uia
         automation = comtypes.client.CreateObject(uia.CUIAutomation, interface=uia.IUIAutomation)
+        try:  # bound each cross-process call by what is left of the budget (Windows 8+)
+            limits = automation.QueryInterface(uia.IUIAutomation2)
+            left = max(100, int((deadline - time.monotonic()) * 1000))
+            limits.ConnectionTimeout = limits.TransactionTimeout = left
+        except Exception:
+            pass  # older Windows: the reply timeout still releases the caller
         cache = automation.CreateCacheRequest()
         for prop in CACHED:
             cache.AddProperty(prop)
@@ -227,12 +248,9 @@ def convert(top, deadline):  # pragma: no cover - needs a Windows desktop
 
     root = make(top)
     pending = deque([(top, root)])
-    visited = 0
+    visited = 1  # the root counts against the node cap
     while pending:
         el, node = pending.popleft()
-        if visited > MAX_NODES or time.monotonic() > deadline:
-            node.cut = True
-            continue
         try:
             kids = el.GetCachedChildren()
             count = kids.Length if kids else 0
@@ -240,7 +258,7 @@ def convert(top, deadline):  # pragma: no cover - needs a Windows desktop
             continue
         children = []
         for i in range(count):
-            if visited > MAX_NODES or time.monotonic() > deadline:
+            if visited >= MAX_NODES or time.monotonic() > deadline:
                 node.cut = True
                 break
             child_el = kids.GetElement(i)
