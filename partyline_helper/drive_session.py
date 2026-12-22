@@ -12,19 +12,20 @@ from .drive_hud import Card
 from .drive_hud_win32 import Window
 from .drive_input import Actions, Injector
 from .drive_overlay import Note
+from .drive_uia import read_foreground_elements, reply
 
-MESSAGES = {"drive_overlay", "drive_start", "drive_stop", "drive_hud", "drive_cmd", "drive_capture_config"}
+MESSAGES = {"drive_overlay", "drive_start", "drive_stop", "drive_hud", "drive_cmd", "drive_capture_config",
+            "drive_uia_request"}
 
 
 class Drive:
     def __init__(self, session, window=Window, hooks=Hooks, injector=Injector, frames=capture,
-                 microphone=Microphone):
+                 microphone=Microphone, uia_reader=read_foreground_elements):
         self.session = session
         self.window, self.hooks, self.injector = window, hooks, injector
-        self.frames, self.microphone = frames, microphone
+        self.frames, self.microphone, self.uia_reader = frames, microphone, uia_reader
         self.hud = self.active = None
-        self.tasks = set()
-        self.last_id = ""
+        self.tasks, self.last_id = set(), ""
 
     @property
     def pending_release(self):
@@ -33,11 +34,9 @@ class Drive:
 
     def retry_release(self):
         if self.pending_release:
-            try:
+            with suppress(OSError):
                 self.pending_release.release_all()
-            except OSError:
-                return
-            self.session.desktop.drive_pending_release = None
+                self.session.desktop.drive_pending_release = None
 
     def open(self):
         if sys.platform != "win32" and self.window is Window:
@@ -53,7 +52,7 @@ class Drive:
             return []
         self.session.status.drive_toggle = lambda: self.loop.call_soon_threadsafe(
             self.control, {"toggle": True})
-        return ["drive", "drive_needs_input", "drive_realtime_input"]
+        return ["drive", "drive_needs_input", "drive_realtime_input", "drive_uia"]
 
     def spawn(self, coroutine, grant=None):
         def finished(task):
@@ -151,14 +150,15 @@ class Drive:
                 self.active.configure_capture(message)
             elif kind == "drive_cmd":
                 self.active.command(message)
+            elif kind == "drive_uia_request":
+                self.active.read_uia(message)
         elif (not self.active and kind == "drive_hud" and message["status"] == "disconnected"
               and ident in ("", self.last_id) and self.hud):
             self.hud.update(Card.from_hud(message))
 
 class Grant:
     def __init__(self, drive, options):
-        self.drive = drive
-        self.id = options["session_id"]
+        self.drive, self.id = drive, options["session_id"]
         self.encoder = Encoder(select_monitor(drive.session.desktop), options)
         geo = self.encoder.geometry
         self.actions = Actions(geo, drive.injector())
@@ -169,8 +169,7 @@ class Grant:
         self.mic = drive.microphone(self.id, drive.session.send_binary, live_audio=self.live_audio)
         self.workers = []
         self.action = self.move = None
-        self.paused = False
-        self.busy = self.awaiting_pause = False
+        self.paused = self.busy = self.awaiting_pause = False
 
     def configure_capture(self, options):
         self.encoder.reconfigure(options)
@@ -221,6 +220,9 @@ class Grant:
         self.card = card
         self.show_card()
 
+    def read_uia(self, message):
+        self.drive.spawn(reply(self, message), self)
+
     def show_card(self):
         if self.drive.active is self:
             phase = "Speaking" if self.mic.speaking else "Listening" if self.mic.hands_free else ""
@@ -255,9 +257,7 @@ class Grant:
             self.awaiting_pause = self.busy
             self.paused = True
         self.interrupt()
-        if self.drive.active is not self:
-            return
-        if moving and self.move and not self.move.done():
+        if self.drive.active is not self or (moving and self.move and not self.move.done()):
             return
         sent = self.drive.spawn(self.drive.session.send("drive_user_input", session_id=self.id,
                                                        ts=time.time(), **event), self)
@@ -266,8 +266,7 @@ class Grant:
 
     def command(self, message):
         verb, args = message["verb"], message["args"]
-        action = None
-        error = "Interrupted"
+        action, error = None, "Interrupted"
         if verb == "release":
             # Never queue cleanup behind typing or reject it while paused.
             if self.action and not self.action.done():

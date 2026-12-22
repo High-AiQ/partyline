@@ -20,7 +20,8 @@ write_version_info([VERSION_FILE])
 # Capture, input, tray, border and shortcut backends are chosen at runtime, so import them all explicitly.
 hidden = (collect_submodules("partyline_helper") + collect_submodules("pynput")
           + collect_submodules("pystray") + collect_submodules("windows_capture")
-          + ["win32com", "win32com.client", "pythoncom", "pywintypes"])
+          + ["win32com", "win32com.client", "pythoncom", "pywintypes",
+             "comtypes", "comtypes.client", "comtypes.stream"])
 
 a = Analysis(
     [os.path.join(ROOT, "packaging", "windows", "entry.py")],
