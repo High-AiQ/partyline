@@ -20,7 +20,8 @@ from .desktop_drive_realtime_stt import RealtimeSTTError
 from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import as_wav
 from .desktop_drive_voice_bridge import (
-    deliver_voice_to_agent, interrupt_for_voice, is_agent_owned, stop_for_voice, transcribe_for_agent)
+    deliver_voice_to_agent, interrupt_for_voice, is_agent_owned, queue_voice, stop_for_voice,
+    transcribe_for_agent)
 from .transcriber import DEFAULT_MAX_BYTES
 
 _SOCKET_ERRORS = (OSError, RuntimeError, WebSocketDisconnect, TimeoutError)
@@ -67,14 +68,19 @@ class SessionAudioBridge:
         if session.audio_meta is None:
             session.audio_meta = meta
             if session.busy:
-                await (interrupt_for_voice(session) if is_agent_owned(session) else session.pause())
+                if is_agent_owned(session):
+                    queue_voice(session, lambda: interrupt_for_voice(session))
+                else:
+                    await session.pause()
             await session.hud("listening", "Listening")
         audio = _take_wav(session.audio, session.audio_meta, meta, data)
         if meta.final:
             session.audio_meta = None
-            await (transcribe_for_agent(session, audio) if audio and is_agent_owned(session) else
-                   session.submit_hud(audio=audio, hands_free=False) if audio else
-                   session.hud("idle", "No audio"))
+            if audio and is_agent_owned(session):
+                queue_voice(session, lambda: transcribe_for_agent(session, audio))
+            else:
+                await (session.submit_hud(audio=audio, hands_free=False) if audio else
+                       session.hud("idle", "No audio"))
     async def _ingest_hands_free_batch(self, meta, data: bytes) -> None:
         session = self.session
         if meta.cancel:
@@ -284,6 +290,8 @@ class SessionAudioBridge:
         self._send_event.set()
         task, self.start_task = self.start_task, None
         if cancel_hands_free:
+            for voice_task in tuple(getattr(self, "_voice_tasks", ())):
+                await cancel_task(voice_task)
             await self._cancel_undecided_hands_free()
         await cancel_task(task)
         await self._release_active()
