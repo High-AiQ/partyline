@@ -43,7 +43,11 @@
 <svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
 
 {#if visible}
-  <div bind:this={wrap} class="relative flex flex-none items-center gap-1" data-desktop-drive-control>
+  <div
+    bind:this={wrap}
+    class="relative flex max-w-full flex-none flex-wrap items-center gap-1"
+    data-desktop-drive-control
+  >
     {#if active}
       <button
         type="button"
@@ -60,9 +64,7 @@
         }}
       >
         <span class="size-[7px] flex-none rounded-full {dotClass}" aria-hidden="true"></span>
-        <span class="font-medium {active.paused_owner_label ? 'hidden' : 'max-[899px]:hidden'}"
-          >{statusLabel}</span
-        >
+        <span class="font-medium">{statusLabel}</span>
         <span class="truncate text-cream-dim {active.paused_owner_label ? 'hidden' : 'max-[899px]:hidden'}">
           {active.owner_label}{#if active.line_name}
             · {active.line_name}{/if}
@@ -99,11 +101,7 @@
           void desktopDrive.disconnect();
         }}
       >
-        <span class={active.paused_owner_label ? "hidden" : "max-[899px]:hidden"}
-          >{desktopDrive.disconnecting ? "Stopping…" : "Disconnect"}</span
-        ><span class={active.paused_owner_label ? "inline" : "hidden max-[899px]:inline"} aria-hidden="true"
-          >×</span
-        >
+        {desktopDrive.disconnecting ? "Stopping…" : "Disconnect"}
       </button>
     {:else if devices.length === 1 && devices[0]}
       {@const only = devices[0]}
@@ -173,7 +171,7 @@
 {/if}
 
 <style>
-  :global(#topbar:has([data-desktop-resume])) {
+  :global(#topbar:has([data-desktop-status-pill])) {
     flex-wrap: wrap;
     row-gap: 2px;
   }

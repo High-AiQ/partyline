@@ -189,6 +189,7 @@ describe("DesktopDriveControl", () => {
     try {
       await settle();
       expect(document.querySelector("[data-desktop-status-pill]")?.textContent).toContain("Driving");
+      expect(document.querySelector("[data-desktop-disconnect]")?.textContent).toContain("Disconnect");
       expect(document.querySelector("[data-desktop-status-pill]")?.textContent).toContain("builder");
       expect(document.querySelector("[data-desktop-hud-text]")?.textContent).toContain("Clicking Run Tests");
 
