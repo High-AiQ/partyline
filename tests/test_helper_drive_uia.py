@@ -224,6 +224,48 @@ class PriorityTests(unittest.TestCase):
         self.assertIn("tab29", [i["name"] for i in items])
         self.assertEqual(items[-1]["name"], "tab29")
 
+    def test_focus_inside_the_page_survives_the_element_limit(self):
+        controls = [row(CHECK, n, top=100, focused=n == 3) for n in range(4)]
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(controls))
+        items, truncated = tree(page, max_elements=3)
+        self.assertEqual([i["name"] for i in items], ["https://example.test/", "c0", "c3"])
+        self.assertEqual([i["id"] for i in items], [1, 2, 3])
+        self.assertTrue(truncated)
+
+    def test_focus_survives_the_byte_budget(self):
+        wide = [node(CHECK, name="x" * 200, value="y" * 200, automation_id="z" * 200,
+                     rect=(10, 60 + n * 2, 50, 62 + n * 2)) for n in range(150)]
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            node(name="tab", rect=(5, 5, 15, 25), focused=True),))
+        items, truncated = tree(bar, node(DOC, name="u", rect=(0, 60, 1000, 500), children=tuple(wide)),
+                                max_elements=250)
+        self.assertTrue(truncated)
+        self.assertEqual(items[-1]["name"], "tab")
+        self.assertEqual([i["id"] for i in items], list(range(1, len(items) + 1)))
+        self.assertLess(sum(len(json.dumps(i)) + 2 for i in items), drive_uia.MAX_BYTES - drive_uia.ENVELOPE)
+
+    def test_a_small_page_counts_controls_not_its_document_node_and_leaves_chrome_uncapped(self):
+        boxes = [row(CHECK, n, top=100) for n in range(4)]
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(boxes))
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=tuple(
+            node(name=f"tab{n}", rect=(5 + n * 11, 5, 15 + n * 11, 25)) for n in range(30)))
+        items, truncated = tree(bar, page)
+        self.assertEqual(len(items), 35)
+        self.assertFalse(truncated)
+
+    def test_the_address_bar_is_the_widest_chrome_edit_even_after_a_find_field(self):
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            node(EDIT, name="Find", rect=(800, 5, 900, 25)),
+            *[node(name=f"tab{n}", rect=(5 + n * 11, 5, 15 + n * 11, 25)) for n in range(30)],
+            node(EDIT, name="Address", rect=(300, 30, 700, 50))))
+        page = node(DOC, name="https://example.test/", rect=(0, 60, 1000, 500), children=tuple(
+            row(CHECK, n, top=100) for n in range(10)))
+        names = [i["name"] for i in tree(bar, page)[0]]
+        self.assertIn("Address", names)
+        self.assertEqual(len(names), 11 + 15)
+        self.assertIn("Find", names)
+        self.assertNotIn("tab29", names)
+
     def test_native_app_without_a_document_keeps_plain_breadth_first_order(self):
         buttons = [node(name=f"b{n}", rect=(10, 10 + n * 8, 50, 14 + n * 8)) for n in range(40)]
         inside = node(CHECK, name="in", rect=(10, 10, 40, 30))

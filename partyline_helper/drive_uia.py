@@ -147,41 +147,54 @@ def collect(root, geometry, crop, deadline):
 
 
 def prioritise(found, limit):
-    """For a browser (a Document exists): dialogs, then page content, then the focused control, then a
-    capped slice of the surrounding chrome (the address bar always kept). Returns (items, dropped)."""
+    """For a browser (a Document exists): dialogs, then page content, then a capped slice of the
+    chrome around it. The focused control and the address bar (the widest chrome Edit) are always
+    kept. Returns (items, dropped_by_cap)."""
     dialog = [i for i, d, _ in found if d]
     page = [i for i, d, p in found if p and not d]
-    focused = [i for i, d, p in found if i["focused"] and not (d or p)]
-    chrome = [i for i, d, p in found if not (d or p or i["focused"])]
-    room = max(0, limit - len(focused))
-    main = (dialog + page)[:room]
-    allowed = room - len(main)
-    if len(page) >= MIN_PAGE:  # a nearly empty page must not starve the chrome
-        allowed = min(allowed, min(MAX_CHROME, max(MIN_CHROME, limit // 4)))
-    edit = next((n for n, i in enumerate(chrome) if i["role"] == "Edit"), None)
-    keep = {edit} if edit is not None and allowed > 0 else set()
+    chrome = [i for i, d, p in found if not (d or p)]
+    room = max(0, limit - len(dialog) - len(page))
+    controls = sum(1 for i in page if i["role"] in INTERACTIVE and i["role"] != "Document")
+    allowed = room if controls < MIN_PAGE else min(room, MAX_CHROME, max(MIN_CHROME, limit // 4))
+    keep = {n for n, i in enumerate(chrome) if i["focused"]}
+    edits = [n for n, i in enumerate(chrome) if i["role"] == "Edit"]
+    if edits and allowed > 0:
+        keep.add(max(edits, key=lambda n: chrome[n]["w"]))
     for n in range(len(chrome)):
         if len(keep) >= allowed:
             break
         keep.add(n)
-    dropped = len(main) < len(dialog) + len(page) or len(keep) < len(chrome)
-    return main + focused + [c for n, c in enumerate(chrome) if n in keep], dropped
+    return dialog + page + [c for n, c in enumerate(chrome) if n in keep], len(keep) < len(chrome)
+
+
+def budget(items, limit):
+    """Keep items in order under the element and byte caps; a focused item is never displaced."""
+    cost = [len(json.dumps(dict(i, id=999))) + 2 for i in items]
+    left_n = sum(1 for i in items if i["focused"])
+    left_b = sum(c for c, i in zip(cost, items, strict=True) if i["focused"])
+    kept, size, full, cap = [], 2, False, MAX_BYTES - ENVELOPE
+    for item, c in zip(items, cost, strict=True):
+        if item["focused"]:
+            left_n, left_b = left_n - 1, left_b - c
+            ok = len(kept) < limit and size + c <= cap
+        else:
+            ok = not full and len(kept) + 1 + left_n <= limit and size + c + left_b <= cap
+            full = full or not ok
+        if ok:
+            kept.append(item)
+            size += c
+    for n, item in enumerate(kept, 1):
+        item["id"] = n
+    return kept, len(kept) < len(items)
 
 
 def snapshot(root, geometry, *, max_elements=120, crop=None, deadline=None):
     """Viewport-clipped, page-first element list under node, time and byte caps: (elements, truncated)."""
     limit = max(1, min(250, max_elements)) if type(max_elements) is int else 120
     found, document, truncated = collect(root, geometry, crop_rect(crop, geometry), deadline)
-    items, dropped = prioritise(found, limit) if document else ([i for i, _, _ in found], False)
-    elements, size = [], 2
-    for item in items:
-        item["id"] = len(elements) + 1
-        cost = len(json.dumps(item)) + 2
-        if len(elements) >= limit or size + cost > MAX_BYTES - ENVELOPE:
-            return elements, True
-        elements.append(item)
-        size += cost
-    return elements, truncated or dropped
+    items, capped = prioritise(found, limit) if document else ([i for i, _, _ in found], False)
+    elements, dropped = budget(items, limit)
+    return elements, truncated or capped or dropped
 
 
 def read_foreground_elements(geometry, *, max_elements=120, crop=None, timeout_s=2.0, own_pid=None,
