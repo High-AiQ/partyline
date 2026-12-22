@@ -18,7 +18,9 @@ def planner_grammar(*, include_realtime: bool = False) -> str:
     return GRAMMAR + REALTIME_MODE_PROMPT if include_realtime else GRAMMAR
 
 REALTIME_GRAMMAR = """Control the live viewport with short tool calls. Use set_keys for continuous
-holds and move_relative, key_burst, click, or press_key as needed. Check changed, diff_pct,
+holds and move_relative, key_burst, click, or press_key as needed. If tools are unavailable,
+write one command per line as its tool name followed by a JSON object, e.g. set_keys {"keys": ["up"]}
+or exit_realtime_mode {}. Check changed, diff_pct,
 stagnant and history to discover controls. Never repeat keys that produced changed: false.
 When stagnant >= 2, click the center of the viewport for focus; try enter or space on a
 menu or pause screen; or switch schemes, such as arrow keys with ctrl and space versus

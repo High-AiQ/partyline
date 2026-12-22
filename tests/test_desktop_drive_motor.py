@@ -69,6 +69,23 @@ class MotorTestCase(EngineTestCase):
 
 
 class RealtimeMotorTests(MotorTestCase):
+    async def test_text_exits_use_real_decoder(self):
+        for reply in ('exit_realtime_mode {}', 'realtime_mode {"enabled": false}'):
+            with self.subTest(reply=reply), patch.object(motor._tools, "decode_plan_item", REAL_DECODE):
+                self.planner(reply)
+                self.assertEqual(await self.run_motor(), (motor.RESUME_PLANNER, False))
+
+    async def test_failed_tick_does_not_recount_previous_actions(self):
+        out = io.BytesIO()
+        Image.new("RGB", (32, 32), "black").save(out, format="JPEG")
+        self.session.latest = (self.session.latest[0], out.getvalue())
+        planner = self.planner('set_keys {"keys": ["up"]}', 'unparseable prose', 'exit_realtime_mode {}')
+        with patch.object(motor._tools, "decode_plan_item", REAL_DECODE):
+            await self.run_motor()
+        self.assertEqual(planner.calls[1]["prompt"]["stagnant"], 1)
+        self.assertEqual(planner.calls[2]["prompt"]["stagnant"], 0)
+        self.assertEqual(planner.calls[2]["prompt"]["history"][-1]["a"], [])
+
     async def test_explicit_motor_exit_returns_to_planner(self):
         from partyline.desktop_drive_tools import ToolCall
 
@@ -78,7 +95,7 @@ class RealtimeMotorTests(MotorTestCase):
     async def test_multi_tick_run_keeps_keys_held_and_never_evaluates(self):
         planner = self.planner(
             'set_keys {"keys": ["w", "shift"]}',
-            'move_relative {"dx": 12, "dy": -3}\nkey_burst {"keys": ["space"], "ms": 40}',
+            'move_relative {"dx": 12, "dy": -3}\nkey_burst {"key": "space", "ms": 40}',
             'done "Level cleared"',
         )
         held_at_tick = {}
@@ -134,13 +151,13 @@ class RealtimeMotorTests(MotorTestCase):
         self.assertEqual(self.session.drain_steering(), [])
 
     async def test_hud_is_throttled_and_say_is_shown(self):
-        self.planner(*['key_burst {"keys": ["a"]}'] * 4, 'say "Boss ahead"', 'done "Over"')
+        self.planner(*['key_burst {"key": "a", "ms": 50}'] * 4, 'say "Boss ahead"', 'done "Over"')
         await self.run_motor()
         huds = [(m["status"], m["text"]) for m in self.wire("drive_hud")]
         self.assertEqual(huds, [("driving", "play the game"), ("driving", "Boss ahead"), ("idle", "Over")])
 
     async def test_max_ticks_and_static_frame_yield_is_bounded(self):
-        planner = self.planner('key_burst {"keys": ["a"]}')
+        planner = self.planner('key_burst {"key": "a", "ms": 50}')
         timeouts, real_wait_for = [], asyncio.wait_for
 
         async def fake_wait_for(coro, timeout):
@@ -169,12 +186,12 @@ class RealtimeMotorTests(MotorTestCase):
         self.assertEqual(self.wire("drive_cmd"), [])
 
     async def test_actions_before_a_malformed_item_are_kept(self):
-        planner = self.planner('key_burst {"keys": ["a"]}\nnot a command at all', 'done "ok"')
+        planner = self.planner('key_burst {"key": "a", "ms": 50}\nnot a command at all', 'done "ok"')
         result = Result()
         summary = await motor.run_realtime_motor(
             Mock(), self.session, self.settings, "play", result)
         self.assertEqual(summary, ("ok", False))
-        self.assertEqual(planner.calls[1]["prompt"]["last"], [["key_burst", {"keys": ["a"]}]])
+        self.assertEqual(planner.calls[1]["prompt"]["last"], [["key_burst", {"key": "a", "ms": 50}]])
         self.assertEqual([a["verb"] for a in result.actions], ["key_burst"])
 
     async def test_ask_pauses_for_the_user(self):
@@ -387,6 +404,10 @@ class MotorFeedbackTests(unittest.TestCase):
         self.assertFalse(feedback['history'][-1]['changed'])
         self.assertTrue(tracker.observe(white, 3, action)['changed'])
         self.assertEqual(tracker.stagnant, 0)
+        for seq in range(4, 9):
+            feedback = tracker.observe(white, seq, [])
+        self.assertEqual(len(feedback["history"]), 5)
+        self.assertTrue(all(not tick["a"] for tick in feedback["history"]))
 
     def test_motor_settings_proxy_preserves_other_fields(self):
         from partyline.desktop_drive_motor_state import resolve_motor_settings

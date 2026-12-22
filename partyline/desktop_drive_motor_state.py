@@ -1,5 +1,6 @@
 """Frame feedback and motor model selection for continuous control."""
 import io
+import json
 from collections import deque
 
 from PIL import Image, ImageChops, ImageStat
@@ -44,9 +45,10 @@ class MotorTracker:
         changed = None if diff is None else diff >= 0.35
         if diff is not None and actions:
             self.stagnant = self.stagnant + 1 if not changed else 0
-            self.history.append({"a": actions, "changed": changed, "diff": round(diff, 2)})
         elif diff is not None:
             self.stagnant = 0
+        self.history.append({"a": actions, "changed": changed,
+                             "diff": round(diff, 2) if diff is not None else None})
         self.prev_jpeg, self.prev_seq = jpeg, seq
         return {"changed": changed, "diff_pct": round(diff, 2) if diff is not None else None,
                 "stagnant": self.stagnant, "history": list(self.history)}
@@ -65,3 +67,18 @@ def _shrink(jpeg: bytes, width: int, height: int) -> tuple[bytes, int, int]:
         return jpeg, width, height
     return out.getvalue(), *img.size
 
+
+def decode_motor_text(item, width, height, overlay):
+    """Decode JSON tool lines emitted by providers that do not support tools."""
+    from .desktop_drive_realtime_grammar import REALTIME_TOOL_NAMES
+    from .desktop_drive_tools import validate_tool_call
+
+    name, _, raw = item.partition(" ")
+    if (name not in REALTIME_TOOL_NAMES | {"exit_realtime_mode", "realtime_mode"}
+            or (raw.strip() and not raw.lstrip().startswith("{"))):
+        return None
+    try:
+        args = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError as exc:
+        raise ValueError("invalid motor command") from exc
+    return validate_tool_call(name, args, width, height, active_overlay=overlay)

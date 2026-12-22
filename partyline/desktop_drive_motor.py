@@ -10,7 +10,7 @@ from contextlib import aclosing, suppress
 from . import desktop_drive_tools as _tools
 from .desktop_drive_commands import MAX_OVERLAY_TEXT
 from .desktop_drive_openai_ws import MotorSocket
-from .desktop_drive_motor_state import MotorTracker, resolve_motor_settings, _shrink
+from .desktop_drive_motor_state import MotorTracker, resolve_motor_settings, _shrink, decode_motor_text
 from .desktop_drive_protocol import MAX_CHAT_ENTRY_CHARS
 from .desktop_drive_providers import stream_plan
 from .op_timing import pushed
@@ -189,9 +189,12 @@ async def _tick(client, session, settings, objective, result, frame, jpeg, steer
         async for kind, item in items:
             used_tools = used_tools or kind == "tool"
             try:
-                parsed = _tools.decode_plan_item(
-                    kind, item, sw, sh, session.active_overlay, used_tools=used_tools,
-                    has_output=bool(actions), plain_lines=plain, logger=logger)
+                parsed = (decode_motor_text(item, sw, sh, session.active_overlay)
+                          if kind == "line" and not used_tools and not plain else None)
+                if parsed is None:
+                    parsed = _tools.decode_plan_item(
+                        kind, item, sw, sh, session.active_overlay, used_tools=used_tools,
+                        has_output=bool(actions), plain_lines=plain, logger=logger)
             except ValueError as exc:
                 if actions:
                     break  # keep what already ran; the next tick sees it in "last"
@@ -250,6 +253,7 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
                 outcome, actions = await _tick(client, session, settings, objective, result, frame, jpeg,
                                                session.drain_steering(), last, on_usage, ws, feedback)
             except SafeFailure:
+                last = []  # the previous actions were already accounted for by observe
                 bad += 1
                 if bad >= _MAX_BAD_TICKS:
                     raise
