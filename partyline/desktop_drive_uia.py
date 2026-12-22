@@ -65,7 +65,8 @@ async def request_uia(session, *, max_elements=120, crop=None, timeout=2.5):
     elements = elements if isinstance(elements, list) else []
     return {"window": _clean(window) if isinstance(window, dict) else None,
             "elements": [_clean(e) for e in elements[:250] if isinstance(e, dict)],
-            "elements_truncated": bool(message.get("elements_truncated")) or len(elements) > 250}
+            "elements_truncated": bool(message.get("elements_truncated") or message.get("truncated"))
+            or len(elements) > 250}
 
 
 def resolve_uia(session, message):

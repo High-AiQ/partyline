@@ -26,6 +26,49 @@ class UIATests(AgentOpsCase):
         self.assertIn("image_b64", out)
         self.assertEqual(out["window"]["title"], "Example")
 
+    async def test_helper_truncated_flag_propagates(self):
+        async def send(wire):
+            resolve_uia(self.session, {"req_id": wire["req_id"], "ok": True,
+                                       "elements": [{"cx": 1, "cy": 2}], "truncated": True})
+        with patch.object(self.session, "_send_raw", side_effect=send):
+            out = await request_uia(self.session, max_elements=1)
+        self.assertIs(out["elements_truncated"], True)
+
+    async def test_helper_truncated_flag_reaches_mcp_look_and_act(self):
+        import json
+        import threading
+
+        from partyline.mcp.client import PartylineClient
+        from partyline.mcp.tools_desktop import call
+        from tests.test_mcp import Connection, Response
+
+        self.newer_frame()
+        original = self.session._send_raw
+
+        async def send(wire):
+            if wire["type"] == "drive_uia_request":
+                resolve_uia(self.session, {"req_id": wire["req_id"], "ok": True,
+                                           "elements": [{"cx": 1, "cy": 2}], "truncated": True})
+            else:
+                await original(wire)
+        with patch.object(self.session, "_send_raw", side_effect=send):
+            looked = await ops.look(self.session, None, ops.LookIn(max_elements=1))
+            acted = await ops.act(self.session, None, act_body(("wait", {"ms": 1})))
+        for op, snapshot, args in (("desktop_look", looked, {}),
+                                   ("desktop_act", acted, {"actions": [{"name": "wait"}]})):
+            self.assertIs(snapshot["elements_truncated"], True)
+            client = PartylineClient.__new__(PartylineClient)
+            client.connection = {"conversation_id": "home", "token": "test"}
+            client._active_lock = threading.Lock()
+            client._active_connections = set()
+            client._interrupted = False
+            snapshot = {k: v for k, v in snapshot.items() if k != "image_b64"}
+            connection = Connection(Response(json.dumps(snapshot).encode()))
+            with patch.object(client, "_origin", return_value=connection):
+                result = call(client, op, args)
+            self.assertIs(result["elements_truncated"], True)
+            self.assertEqual(len(result["elements"]), 1)
+
     async def test_timeout_error_and_takeover(self):
         with patch.object(self.session, "_send_raw", AsyncMock()):
             self.assertIn("elements_error", await request_uia(self.session, timeout=0.001))
@@ -155,6 +198,24 @@ class UIARouteTests(RouteTests):
                 body = future.result(timeout=5).json()
             self.assertEqual(body["elements_error"], "unavailable")
             self.assertIn("image_b64", body)
+
+    def test_helper_truncated_flag_over_rest(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from tests.test_desktop_drive_agent_ops import LINE
+
+        with self.helper() as (ws, _):
+            sid = self.grant(ws)
+            self.hub.drive.active.device["capabilities"].append("drive_uia")
+            with ThreadPoolExecutor(1) as pool:
+                future = pool.submit(self.client.post, LINE + "/look", headers=self.agent,
+                                     json={"max_elements": 1})
+                request = ws.receive_json()
+                ws.send_json({"type": "drive_uia_result", "session_id": sid, "req_id": request["req_id"],
+                              "ok": True, "elements": [{"cx": 20, "cy": 30}], "truncated": True})
+                body = future.result(timeout=5).json()
+            self.assertIs(body["elements_truncated"], True)
+            self.assertEqual(len(body["elements"]), 1)
 
     def test_stop_during_uia_does_not_store(self):
         from concurrent.futures import ThreadPoolExecutor
