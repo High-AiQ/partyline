@@ -416,6 +416,51 @@ class RepeatGuardTests(unittest.TestCase):
         consec = motor.RepeatGuard()
         self.assertEqual([consec.update([el("X")], True) for _ in range(5)], [None] * 4 + ["repeat"])
 
+    def test_click_element_cross_matches_pixel_click_in_cycles(self):
+        click = lambda x, y, b="left": ("click", {"x": x, "y": y, "button": b})  # noqa: E731
+        el = lambda name, **kw: ("click_element", {"name": name, **kw})  # noqa: E731
+        self.assertTrue(motor.near_same(el("Save", _x=100, _y=200), click(110, 210)))
+        self.assertTrue(motor.near_same(click(110, 210), el("Save", x=100, y=200)))
+        self.assertFalse(motor.near_same(el("Save", _x=100, _y=200), click(130, 200)))
+        self.assertFalse(motor.near_same(el("Save", _x=100, _y=200, button="right"), click(100, 200)))
+        self.assertFalse(motor.near_same(el("Save"), click(100, 200)))
+
+        # Switching one turn from click_element to pixel click still trips 2-step oscillation.
+        guard = motor.RepeatGuard()
+        seq = [
+            [el("Heading A", _x=10, _y=10)],
+            [el("Accordion B", _x=80, _y=40)],
+            [click(14, 12)],
+            [el("Accordion B", _x=80, _y=40)],
+        ]
+        self.assertEqual([guard.update(batch, True) for batch in seq], [None, None, None, "oscillation"])
+
+    def test_scroll_streak_and_bounded_nudge(self):
+        from partyline.desktop_drive_guard import SCROLL_NUDGE, bounded_loop_step
+
+        scroll = lambda dy=-5: ("scroll", {"x": 100, "y": 200, "dx": 0, "dy": dy})  # noqa: E731
+        guard = motor.RepeatGuard()
+        self.assertIsNone(guard.update([scroll(-3)], True))
+        self.assertIsNone(guard.update([scroll(-4)], True))
+        self.assertEqual(guard.scroll_streak, 2)
+        self.assertIsNone(guard.update([("click", {"x": 1, "y": 1, "button": "left"})], True))
+        self.assertEqual(guard.scroll_streak, 0)
+
+        for idx in range(1, 4):
+            trip = guard.update([scroll(-idx)], True)
+            _, nudge, stop = bounded_loop_step(guard, trip, False)
+        self.assertEqual(guard.scroll_streak, 3)
+        self.assertIsNone(stop)
+        self.assertEqual(nudge, SCROLL_NUDGE)
+
+        # Harder repeat stop still wins at MAX_BOUNDED_REPEAT.
+        guard.reset()
+        for _ in range(4):
+            trip = guard.update([scroll(-5)], True)
+            _, nudge, stop = bounded_loop_step(guard, trip, False)
+        self.assertIsNone(nudge)
+        self.assertIsNotNone(stop)
+
 
 class MotorFeedbackTests(unittest.TestCase):
     def test_feedback_tracks_stagnation_and_visual_change(self):

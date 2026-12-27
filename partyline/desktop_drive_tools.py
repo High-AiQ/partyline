@@ -11,14 +11,12 @@ from dataclasses import dataclass
 from PIL import Image
 
 from .desktop_drive_commands import (
-    DEFAULT_ZOOM_H, DEFAULT_ZOOM_W, MAX_NOTE_TEXT, MIN_ZOOM_H, MIN_ZOOM_W,
-    OVERLAY_SIZES, OVERLAY_THEMES, _is_fence, clamp_coord, clamp_zoom_dim,
-    diagnostic_verb, is_plain_text_line, parse_command, validate_key, validate_overlay_payload,
-)
+    DEFAULT_ZOOM_H, DEFAULT_ZOOM_W, MAX_NOTE_TEXT, MIN_ZOOM_H, MIN_ZOOM_W, OVERLAY_SIZES,
+    OVERLAY_THEMES, _is_fence, clamp_coord, clamp_zoom_dim, diagnostic_verb, is_plain_text_line,
+    parse_command, validate_key, validate_overlay_payload)
 from .desktop_drive_realtime_grammar import (
     REALTIME_MOTOR_TOOL_SPECS, REALTIME_TOOL_NAMES, REALTIME_TOOL_SPECS, REALTIME_TOOL_TO_VERB,
-    format_tools_for_vendor, realtime_dispatch_ready, validate_realtime_tool,
-)
+    format_tools_for_vendor, realtime_dispatch_ready, validate_realtime_tool)
 
 MIN_ROI_IMAGE_SIDE = 16
 MAX_TEXT_LEN = 4096
@@ -40,44 +38,41 @@ TOOL_TO_VERB = {
 _PX = {"type": "integer", "description": "Full-screen X pixel coordinate (origin top left)."}
 _PY = {"type": "integer", "description": "Full-screen Y pixel coordinate (origin top left)."}
 _NOTCH = {"type": "integer", "minimum": -100, "maximum": 100}
+_S = {"type": "string"}
 _TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
     ("click", "Click the mouse at full-screen coordinates (x, y).",
      {"x": _PX, "y": _PY, "button": {"type": "string", "enum": ["left", "right", "middle"]}},
      ["x", "y"]),
-    ("double_click", "Double-click the left mouse button at full-screen (x, y).",
-     {"x": _PX, "y": _PY}, ["x", "y"]),
+    ("double_click", "Double-click the left button at full-screen (x, y).", {"x": _PX, "y": _PY}, ["x", "y"]),
     ("move", "Move the pointer to full-screen (x, y).", {"x": _PX, "y": _PY}, ["x", "y"]),
     ("drag", "Drag from (x1, y1) to (x2, y2) in full-screen pixels.",
      {"x1": _PX, "y1": _PY, "x2": _PX, "y2": _PY}, ["x1", "y1", "x2", "y2"]),
-    ("scroll", "Scroll wheel notches at full-screen (x, y) (range -100..100; e.g. dy=-5 scrolls down "
-               "~half page, dy=-10 ~full page; positive dy scrolls up; dx defaults to 0).",
+    ("scroll", "Scroll wheel notches at full-screen (x, y) (-100..100; dy=-5 ~half page, dy=-10 ~full "
+               "page; positive dy scrolls up; dx defaults to 0).",
      {"x": _PX, "y": _PY, "dx": _NOTCH, "dy": _NOTCH}, ["x", "y"]),
-    ("type_text", "Type literal UTF-8 text into the focused control.",
-     {"text": {"type": "string"}}, ["text"]),
+    ("type_text", "Type literal UTF-8 text into the focused control.", {"text": _S}, ["text"]),
     ("press_key", "Press a key or chord such as enter, tab, escape, ctrl+l, or alt+tab.",
-     {"key": {"type": "string"}}, ["key"]),
-    ("hold_key", "Hold down a single modifier or key.", {"key": {"type": "string"}}, ["key"]),
-    ("release_key", "Release a previously held key.", {"key": {"type": "string"}}, ["key"]),
+     {"key": _S}, ["key"]),
+    ("hold_key", "Hold down a single modifier or key.", {"key": _S}, ["key"]),
+    ("release_key", "Release a previously held key.", {"key": _S}, ["key"]),
     ("wait", "Pause execution for ms milliseconds (0 to 5000).",
      {"ms": {"type": "integer", "minimum": 0, "maximum": 5000}}, ["ms"]),
     ("zoom", "Request a sharp high-res cropped view centered at full-screen (x, y) on the next turn.",
-     {"x": _PX, "y": _PY,
-      "width": {"type": "integer", "description": "Crop width in pixels (default 480)."},
-      "height": {"type": "integer", "description": "Crop height in pixels (default 320)."}},
-     ["x", "y"]),
+     {"x": _PX, "y": _PY, "width": {"type": "integer", "description": "Crop width in pixels (default 480)."},
+      "height": {"type": "integer", "description": "Crop height in pixels (default 320)."}}, ["x", "y"]),
     ("note", "Save a concise working-memory note (<=500 chars) for later turns. Not shown on screen.",
      {"text": {"type": "string", "maxLength": MAX_NOTE_TEXT}}, ["text"]),
     ("say", "Show a brief status update or reply in the user's desktop overlay while continuing work.",
-     {"text": {"type": "string"}}, ["text"]),
+     {"text": _S}, ["text"]),
     ("ask", "Ask the user a question when blocked or before high-impact actions; pauses for reply.",
-     {"text": {"type": "string"}}, ["text"]),
+     {"text": _S}, ["text"]),
     ("overlay", "Show or update a styled floating desktop overlay card.",
-     {"text": {"type": "string"}, "x": _PX, "y": _PY, "color": {"type": "string"},
+     {"text": _S, "x": _PX, "y": _PY, "color": _S,
       "size": {"type": "string", "enum": sorted(OVERLAY_SIZES)},
       "theme": {"type": "string", "enum": sorted(OVERLAY_THEMES)}}, []),
     ("clear_overlay", "Dismiss the floating desktop overlay.", {}, []),
     ("done", "Finish the directive once the requested work is complete or a pure question is answered.",
-     {"text": {"type": "string"}}, ["text"]),
+     {"text": _S}, ["text"]),
     *REALTIME_TOOL_SPECS,
 )
 _CORE_SPECS = tuple(spec for spec in _TOOL_SPECS if spec[0] not in REALTIME_TOOL_TO_VERB)
@@ -117,10 +112,12 @@ def _check_keys(args: dict, required: set[str], optional: set[str] = frozenset()
         raise ValueError(msg)
 
 
+def _is_finite_num(raw) -> bool:
+    return not isinstance(raw, bool) and isinstance(raw, (int, float)) and math.isfinite(raw)
+
+
 def _finite_number(raw) -> float:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or (
-        isinstance(raw, float) and not math.isfinite(raw)
-    ):
+    if not _is_finite_num(raw):
         raise ValueError("invalid numeric argument")
     return float(raw)
 
@@ -135,17 +132,13 @@ def _valid_text(raw, *, allow_blank: bool = False, clip_len: int | None = None) 
 def _scroll_delta(raw) -> int:
     if raw is None:
         return 0
-    if (isinstance(raw, bool) or not isinstance(raw, (int, float))
-            or (isinstance(raw, float) and not math.isfinite(raw)) or abs(raw) > 10000):
+    if not _is_finite_num(raw) or abs(raw) > 10000:
         raise ValueError("invalid scroll")
     return round(raw) if abs(raw) <= 100 else (
-        max(1, min(100, round(abs(raw) / 60))) * (1 if raw > 0 else -1)
-    )
+        max(1, min(100, round(abs(raw) / 60))) * (1 if raw > 0 else -1))
 
 
-def validate_tool_call(
-    name: str, args: dict | None, width: int, height: int, *, active_overlay: dict | None = None,
-) -> tuple[str, dict]:
+def validate_tool_call(name: str, args: dict | None, width: int, height: int, *, active_overlay=None):
     """Map a tool name and argument dict to a validated (verb, args) pair."""
     if not isinstance(name, str) or name not in TOOL_TO_VERB:
         raise ValueError("unknown tool")
@@ -168,17 +161,16 @@ def validate_tool_call(
         return verb, {"key": validate_key(verb, args["key"])}
     if verb == "wait":
         _check_keys(args, {"ms"})
-        ms = _finite_number(args["ms"])
-        if not 0 <= ms <= 5000:
+        if not 0 <= (ms := _finite_number(args["ms"])) <= 5000:
             raise ValueError("invalid wait")
         return "wait", {"ms": round(ms)}
     if verb == "click":
         _check_keys(args, {"x", "y"}, {"button"})
-        raw_btn = "left" if args.get("button") is None else args["button"]
-        if not isinstance(raw_btn, str) or raw_btn.strip().lower() not in ("left", "right", "middle"):
+        btn = "left" if args.get("button") is None else args["button"]
+        if not isinstance(btn, str) or (btn := btn.strip().lower()) not in ("left", "right", "middle"):
             raise ValueError("invalid button")
         return "click", {"x": clamp_coord(args["x"], width), "y": clamp_coord(args["y"], height),
-                         "button": raw_btn.strip().lower()}
+                         "button": btn}
     if verb in ("double", "move"):
         _check_keys(args, {"x", "y"})
         return verb, {"x": clamp_coord(args["x"], width), "y": clamp_coord(args["y"], height)}
@@ -202,9 +194,8 @@ def validate_tool_call(
     raise ValueError("unknown tool")
 
 
-def crop_roi_jpeg(
-    jpeg: bytes, x: int, y: int, box_w: int, box_h: int, width: int, height: int,
-) -> tuple[bytes, dict]:
+def crop_roi_jpeg(jpeg: bytes, x: int, y: int, box_w: int, box_h: int,
+                  width: int, height: int) -> tuple[bytes, dict]:
     """Decode jpeg, crop a clamped ROI centered on (x, y), and encode a sharp JPEG."""
     if not isinstance(jpeg, (bytes, bytearray)) or not jpeg or width <= 0 or height <= 0:
         raise ValueError("invalid frame")
@@ -223,26 +214,37 @@ def crop_roi_jpeg(
     left, top = max(0, min(cx - cw // 2, img_w - cw)), max(0, min(cy - ch // 2, img_h - ch))
     out = io.BytesIO()
     img.crop((left, top, left + cw, top + ch)).save(out, format="JPEG", quality=92, subsampling=0)
-    if img_w == width and img_h == height:
-        reg_x, reg_y, reg_w, reg_h = left, top, cw, ch
-    else:
-        reg_x, reg_y = round(left / sx), round(top / sy)
-        reg_w, reg_h = max(1, round(cw / sx)), max(1, round(ch / sy))
-    return out.getvalue(), {"x": reg_x, "y": reg_y, "width": reg_w, "height": reg_h,
+    reg = ((left, top, cw, ch) if img_w == width and img_h == height else
+           (round(left / sx), round(top / sy), max(1, round(cw / sx)), max(1, round(ch / sy))))
+    return out.getvalue(), {**dict(zip(("x", "y", "width", "height"), reg, strict=True)),
                             "image_width": img_w, "image_height": img_h}
+
+
+def shrink_planner_jpeg(jpeg: bytes, *, max_long_edge: int = 768, quality: int = 65) -> bytes:
+    """Downscale jpeg only when its longest edge exceeds max_long_edge; return unchanged on error."""
+    if not isinstance(jpeg, (bytes, bytearray)) or not jpeg or max_long_edge <= 0:
+        return jpeg
+    try:
+        with Image.open(io.BytesIO(jpeg)) as opened:
+            if max(opened.size) <= max_long_edge:
+                return jpeg
+            img = opened.convert("RGB")
+        img.thumbnail((max_long_edge, max_long_edge))
+        img.save(out := io.BytesIO(), format="JPEG", quality=quality)
+        return out.getvalue()
+    except Exception:
+        return jpeg
 
 
 def open_plan_stream(fn, client, settings, prompt, jpeg, *, zoom_jpeg, zoom_region, on_usage, **kwargs):
     params = inspect.signature(fn).parameters
     varkw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
-    extra = {k: v for k, v in (("zoom_jpeg", zoom_jpeg), ("zoom_region", zoom_region),
-                               ("on_usage", on_usage), *kwargs.items()) if varkw or k in params}
-    return fn(client, settings, prompt, jpeg, **extra)
+    items = (("zoom_jpeg", zoom_jpeg), ("zoom_region", zoom_region), ("on_usage", on_usage), *kwargs.items())
+    return fn(client, settings, prompt, jpeg, **{k: v for k, v in items if varkw or k in params})
 
 
 def usage_hook(session, settings):
-    recorder = getattr(session, "record_usage", None)
-    if not callable(recorder):
+    if not callable(recorder := getattr(session, "record_usage", None)):
         return None
     vendor, model = settings.planner_model.split(":", 1)
 
@@ -288,8 +290,7 @@ async def iter_plan_items(stream):
             buf = ""
             yield "tool", item
             continue
-        size += len(item)
-        if size > 32768:
+        if (size := size + len(item)) > 32768:
             raise ValueError("planner turn too large")
         *lines, buf = (buf + item).split("\n")
         for line in lines:

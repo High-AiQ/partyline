@@ -22,14 +22,17 @@ from partyline.desktop_drive_providers import stream_plan
 from partyline.desktop_drive_settings import (
     DECIDERS,
     DEFAULT_LOCAL_NEMOTRON_URL,
+    DEFAULT_LOCAL_PLANNER_URL,
     LEGACY_MOTOR_VLM_MODEL,
     LIVE_MULTIMODAL_MODELS,
     LOCAL_NEMOTRON_MODEL,
+    LOCAL_PLANNER_VLM_MODEL,
     MOTOR_MODELS,
     PLANNERS,
     REALTIME_STTS,
     DriveSettings,
     is_live_multimodal_model,
+    local_realtime_targets,
     realtime_stt_configured,
     realtime_stt_streaming_enabled,
 )
@@ -80,7 +83,7 @@ class Settings(DesktopFixture):
         self.assertEqual(nem_resp.status_code, 200)
         self.assertEqual(nem_resp.json()["realtime_stt_base_url"], DEFAULT_LOCAL_NEMOTRON_URL)
         self.assertEqual(nem_resp.json()["realtime_stt_state"]["state"], "not_loaded")
-        self.assertNotIn(LEGACY_MOTOR_VLM_MODEL, nem_resp.json()["realtime_stt_states"])
+        self.assertIn(LOCAL_PLANNER_VLM_MODEL, nem_resp.json()["realtime_stt_states"])
         self.assertTrue(nem_resp.json()["realtime_stt_streaming"])
         self.assertEqual(nem_resp.json()["motor_model"], "same")
         self.assertNotIn(LEGACY_MOTOR_VLM_MODEL, MOTOR_MODELS)
@@ -89,7 +92,7 @@ class Settings(DesktopFixture):
         status_resp = self.client.get("/api/desktop/status").json()
         self.assertEqual(status_resp["realtime_stt_state"]["state"], "not_loaded")
         self.assertIn(LOCAL_NEMOTRON_MODEL, status_resp["realtime_stt_states"])
-        self.assertNotIn(LEGACY_MOTOR_VLM_MODEL, status_resp["realtime_stt_states"])
+        self.assertIn(LOCAL_PLANNER_VLM_MODEL, status_resp["realtime_stt_states"])
         self.assertNotEqual(self.client.get(PATH, headers=self.other).json()["planner_model"],
                             values["planner_model"])
         for invalid in (
@@ -148,7 +151,7 @@ class Settings(DesktopFixture):
             "anthropic:claude-opus-5-5", "anthropic:claude-fable-5-2",
             "gemini:gemini-4-hydrogen", "gemini:gemini-helium", "gemini:gemini-4-neon",
             "openrouter:anthropic/claude-haiku-5.5", "openrouter:openai/gpt-6-luna",
-            "openrouter:google/gemini-helium", "openai-compatible:local",
+            "openrouter:google/gemini-helium", LOCAL_PLANNER_VLM_MODEL, "openai-compatible:local",
         ):
             self.assertIn(expected, PLANNERS)
         for excluded in ("gemini:gemini-3.8-flash", "gemini:gemini-3.5-flash-lite",
@@ -673,7 +676,35 @@ class SpeechModeRouteTests(DesktopFixture):
         got = self.client.get(PATH).json()
         self.assertEqual(got["motor_model"], "same")
         self.assertIsNone(got["motor_base_url"])
-        self.assertNotIn(LEGACY_MOTOR_VLM_MODEL, got["realtime_stt_states"])
+        self.assertIn(LOCAL_PLANNER_VLM_MODEL, got["realtime_stt_states"])
+
+    def test_local_planner_vlm_autofills_default_url_and_tracks_targets(self):
+        resp = self.client.put(PATH, json={"planner_model": LOCAL_PLANNER_VLM_MODEL})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        self.assertEqual(body["planner_base_url"], DEFAULT_LOCAL_PLANNER_URL)
+        self.assertIn(LOCAL_PLANNER_VLM_MODEL, body["available_planners"])
+        self.assertIn(LOCAL_PLANNER_VLM_MODEL, body["realtime_stt_states"])
+
+        # Bad port on LOCAL_PLANNER_VLM_MODEL recovers by auto-filling its default URL.
+        self.db.set_setting("desktop_drive:1", json.dumps({
+            "planner_model": LOCAL_PLANNER_VLM_MODEL, "planner_base_url": "http://127.0.0.1:0",
+            "decision_model": "local",
+        }))
+        recovered = DriveSettings.load(self.db, 1)
+        self.assertEqual(recovered.planner_model, LOCAL_PLANNER_VLM_MODEL)
+        self.assertEqual(recovered.planner_base_url, DEFAULT_LOCAL_PLANNER_URL)
+
+        # Custom openai-compatible planner appears in local_realtime_targets and /api/desktop/status.
+        custom = self.client.put(PATH, json={
+            "planner_model": "openai-compatible:custom-vlm",
+            "planner_base_url": "http://127.0.0.1:9125",
+        })
+        self.assertEqual(custom.status_code, 200)
+        targets = local_realtime_targets(DriveSettings.load(self.db, 1))
+        self.assertEqual(targets["openai-compatible:custom-vlm"], "http://127.0.0.1:9125")
+        self.assertIn("openai-compatible:custom-vlm",
+                      self.client.get("/api/desktop/status").json()["realtime_stt_states"])
 
 
 class SpeechModeAndMotorSettingsTests(unittest.TestCase):

@@ -47,11 +47,9 @@ READ_ONLY_GUARD = (
     "submit, save, edit, delete or pay, including by clicking such controls. Call ask if a write is "
     "required. Only clicks, scrolling, waits and navigation keys will run."
 )
-_CROP = {
-    "type": "object", "description": "Search only this region, centred on (x, y) in full-screen pixels.",
-    "properties": {key: {"type": "integer"} for key in ("x", "y", "width", "height")},
-    "required": ["x", "y", "width", "height"],
-}
+_CROP = {"type": "object", "description": "Search only this region, centred on (x, y) in full-screen pixels.",
+         "properties": {k: {"type": "integer"} for k in ("x", "y", "width", "height")},
+         "required": ["x", "y", "width", "height"]}
 _TEXT = {"type": "string", "maxLength": 200}
 _SEMANTIC_SPECS = (
     ("click_element", "Click a listed UI Automation control by name, located on the live screen.",
@@ -94,9 +92,8 @@ def _target_label(verb: str, args) -> str:
 def problem_code(problem: str | None) -> str | None:
     if not problem:
         return None
-    if isinstance(problem, StepProblem):
-        return problem.code
-    return "refused" if problem.startswith("Refused ") else "error"
+    return problem.code if isinstance(problem, StepProblem) else (
+        "refused" if problem.startswith("Refused ") else "error")
 
 
 def exc_problem(exc: Exception) -> StepProblem:
@@ -201,8 +198,8 @@ async def final_screen(session, result, task, goal):
         return session.task is task and session.owner is owner and not session.stopped
 
     if (goal is None or not goal.include_final_elements or result.status == "timeout"
-            or result.paused_by_user or deadline is None or asyncio.get_running_loop().time() >= deadline
-            or not current() or not uia_available(session)):
+            or result.paused_by_user or deadline is None or not current() or not uia_available(session)
+            or asyncio.get_running_loop().time() >= deadline):
         return
     with suppress(Exception):
         async with asyncio.timeout_at(deadline):
@@ -210,6 +207,13 @@ async def final_screen(session, result, task, goal):
             context = await screen_context(session, result.notes)
         if current():  # a later directive may have moved the desktop while the controls were read
             result.window, result.elements = context.get("window"), context.get("elements")
+
+
+def planner_jpeg(goal, extra: dict, active_zoom, nudge, jpeg: bytes) -> bytes:
+    """Use a lighter JPEG on UIA-rich bounded sub-goal turns without active zoom or nudge."""
+    if goal.controls and active_zoom is None and nudge is None and len(extra.get("elements") or ()) >= 10:
+        return _tools.shrink_planner_jpeg(jpeg)
+    return jpeg
 
 
 def stream_options(settings, goal, semantic) -> dict:
@@ -228,10 +232,8 @@ def stream_options(settings, goal, semantic) -> dict:
             if goal.read_only:
                 specs = tuple(spec for spec in specs if spec[0] in _READ_ONLY_TOOLS)
             return (*specs, *_SEMANTIC_SPECS) if semantic else specs
-
         vendor = settings.planner_model.split(":", 1)[0]
-        options["tools_override"] = _tools.tools_for_vendor(
-            vendor, include_realtime=realtime, adjust=adjust)
+        options["tools_override"] = _tools.tools_for_vendor(vendor, include_realtime=realtime, adjust=adjust)
     return options
 
 
@@ -255,11 +257,10 @@ async def run_semantic(session, result, verb, args, frame, cached_uia=None) -> s
     """
     from .desktop_drive_semantic import (
         SemanticActionError, execute_click_element, execute_wait_for, validate_semantic_step)
-
     try:
         if not isinstance(args, dict):
             raise ValueError("arguments must be an object")
-        args = {key: value for key, value in args.items() if value is not None}
+        args = {k: v for k, v in args.items() if v is not None}
         validate_semantic_step(verb, args, frame.width, frame.height)
     except (ValueError, TypeError) as exc:
         return StepProblem(f"{_target_label(verb, args)} failed: {exc}.", code="invalid")

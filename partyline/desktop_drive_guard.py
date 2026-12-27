@@ -26,6 +26,10 @@ OSCILLATION_STOP = (
     "Stopped after detecting a repeating action cycle without progress; try a different "
     "interactive control, pixel coordinates, or desktop_look/desktop_act."
 )
+SCROLL_NUDGE = (
+    'You scrolled 3 turns in a row. Use press_key("pagedown") or a larger scroll (e.g. dy=-15) '
+    "instead of small increments, or call done if the target is not on the page."
+)
 STEP_LIMIT_AGENT = (
     "Reached the step limit before calling done; check actions, notes, window and "
     "elements for current state."
@@ -38,6 +42,8 @@ def bounded_loop_step(guard: "RepeatGuard", trip: str | None, oscillation_warned
         return oscillation_warned, None, OSCILLATION_STOP if trip == "oscillation" else LOOP_STOP
     if trip == "oscillation":
         return True, OSCILLATION_NUDGE, None
+    if guard.scroll_streak >= 3:
+        return oscillation_warned, SCROLL_NUDGE, None
     if trip == "stagnant" or guard.repeats >= 2:
         return oscillation_warned, REPEAT_TARGET_NUDGE, None
     return oscillation_warned, None, None
@@ -128,9 +134,25 @@ def _norm_target(value) -> str:
     return value.strip().casefold() if isinstance(value, str) else ""
 
 
+def _resolved_xy(args: dict):
+    for kx, ky in (("_x", "_y"), ("x", "y")):
+        x, y = args.get(kx), args.get(ky)
+        if (isinstance(x, (int, float)) and not isinstance(x, bool)
+                and isinstance(y, (int, float)) and not isinstance(y, bool)):
+            return x, y
+    return None
+
+
 def near_same(a: tuple, b: tuple) -> bool:
     """Equal actions, equivalent click_element targets, or nearby pointer actions."""
     (va, xa), (vb, xb) = a, b
+    if {va, vb} == {"click", "click_element"}:
+        el, px = (xa, xb) if va == "click_element" else (xb, xa)
+        if el.get("button", "left") != px.get("button", "left"):
+            return False
+        exy, pxy = _resolved_xy(el), _resolved_xy(px)
+        return (exy is not None and pxy is not None
+                and abs(exy[0] - pxy[0]) <= _NEAR_PX and abs(exy[1] - pxy[1]) <= _NEAR_PX)
     if va != vb:
         return False
     if xa == xb:
@@ -154,7 +176,7 @@ class RepeatGuard:
         self.reset()
 
     def reset(self):
-        self.last, self.stagnant, self.repeats, self.history = None, 0, 0, []
+        self.last, self.stagnant, self.repeats, self.scroll_streak, self.history = None, 0, 0, 0, []
 
     def _oscillating(self) -> bool:
         for period in (2, 3):
@@ -172,6 +194,9 @@ class RepeatGuard:
         self.last = actions
         self.repeats = self.repeats + 1 if same else 1
         self.stagnant = self.stagnant + 1 if same and screen_changed is False else 1
+        self.scroll_streak = (
+            self.scroll_streak + 1 if actions and all(verb == "scroll" for verb, _ in actions) else 0
+        )
         self.history.append(actions)
         del self.history[:-_HISTORY_LEN]
         if self.repeats >= MAX_REPEAT_ANY:

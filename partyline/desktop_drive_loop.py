@@ -7,15 +7,14 @@ from contextlib import aclosing
 import httpx
 
 from . import desktop_drive_stt as _stt, desktop_drive_subgoal as _goal, desktop_drive_tools as _tools
-from .desktop_drive_commands import (
-    CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt)
+from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
 from .desktop_drive_guard import (
     META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, check_mid_batch, handle_problem, log_turn, resolve_post_turn)
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (
     SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
-    pause_for_input, run_realtime_motor, same_reply as _same_reply)
+    pause_for_input, run_realtime_motor, same_reply as _same_reply, supervisor_lease)
 from .desktop_drive_providers import MissingProviderKeyError, stream_plan
 from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import transcribe
@@ -73,15 +72,16 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
             await session.hud("thinking", "Thinking")
         screen_changed = None if turn == 0 else frame.seq > prev_seq
         checked_seq, prev_seq, prev_jpeg = max(checked_seq, frame.seq), frame.seq, jpeg
-        prompt = build_turn_prompt(
-            session, frame, instruction, result.actions, notes, active_zoom, nudge, screen_changed,
-            extra=await _goal.turn_extra(session, goal, limit - turn, recent_errors, raw_uia := {}))
+        extra = await _goal.turn_extra(session, goal, limit - turn, recent_errors, raw_uia := {})
+        prompt = build_turn_prompt(session, frame, instruction, result.actions, notes, active_zoom, nudge,
+                                   screen_changed, extra=extra)
+        plan_jpeg = _goal.planner_jpeg(goal, extra, active_zoom, nudge, jpeg)
         done_summary = ask_prompt = last_overlay_text = last_said = nudge = problem = None
         meta_steps, overlay_used, overlay_cmd, used_tools = 0, False, False, False
         said_before, plain_lines, turn_verbs, turn_actions = len(result.said), [], [], []
         try:
             async with aclosing(_tools.open_plan_stream(
-                stream_plan, client, settings, prompt, jpeg, on_usage=on_usage,
+                stream_plan, client, settings, prompt, plan_jpeg, on_usage=on_usage,
                 zoom_jpeg=active_zoom[0] if active_zoom else None,
                 zoom_region=active_zoom[1] if active_zoom else None, **planner)) as stream:
                 async for kind, item in _tools.iter_plan_items(stream):
@@ -98,8 +98,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                     if parsed is None:
                         continue
                     verb, args = parsed
-                    if verb not in META_VERBS and (len(turn_actions) >= MAX_ACTIONS or (
-                            problem := _goal.refusal(goal, verb, args))):
+                    if verb not in META_VERBS and (len(turn_actions) >= MAX_ACTIONS
+                                                   or (problem := _goal.refusal(goal, verb, args))):
                         break
                     checked_seq, finished, replan = await check_mid_batch(
                         evaluate_step, client, settings, session, goal, instruction=instruction,
@@ -121,8 +121,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         if args.get("enabled") and (problem := _goal.refusal(goal, verb, args)):
                             break
                         turn_verbs.append(verb)
-                        handoff_objective = args.get("objective") or instruction
-                        handoff = bool(args.get("enabled"))
+                        handoff_obj, handoff = args.get("objective") or instruction, bool(args.get("enabled"))
                         meta_steps += 1
                         if handoff:
                             break  # close the stream: do not wait on its tail before the motor starts
@@ -139,8 +138,9 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                     elif verb == "zoom":
                         src = session.latest[1] if session.latest is not None else jpeg
                         try:
-                            pending_zoom = _tools.crop_roi_jpeg(src, args["x"], args["y"], args["width"],
-                                                                args["height"], frame.width, frame.height)
+                            pending_zoom = _tools.crop_roi_jpeg(
+                                src, args["x"], args["y"], args["width"], args["height"],
+                                frame.width, frame.height)
                         except ValueError as exc:
                             raise _SafeFailure("Could not zoom into the current screen frame.") from exc
                         meta_steps += 1
@@ -160,6 +160,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         cached_uia = None if turn_actions else raw_uia
                         if problem := await _act(session, result, verb, args, frame, cached_uia):
                             break
+                        if verb == "click_element" and result.actions and "x" in result.actions[-1]:
+                            args = {**args, "_x": result.actions[-1]["x"], "_y": result.actions[-1]["y"]}
                         turn_actions.append((verb, args))
         except Exception as exc:
             problem = _goal.exc_problem(exc) if problem is None else problem
@@ -168,8 +170,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
             log_turn(logger, turn, turn_verbs, len(turn_actions), _goal.problem_code(problem))
         prev_had_actions = bool(turn_actions)
         if problem:
-            if goal.controls:
-                recent_errors = [*recent_errors[-3:], str(problem)[:200]]
+            recent_errors = [*recent_errors[-3:], str(problem)[:200]] if goal.controls else recent_errors
             failed, nudge, oscillation_warned, stop = handle_problem(
                 goal.controls, guard, turn_actions, screen_changed, failed, problem,
                 oscillation_warned, _goal.recover)
@@ -180,7 +181,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         failed = 0 if turn_actions else failed
         if handoff and done_summary is None and ask_prompt is None:
             summary, needs_input = await run_realtime_motor(
-                client, session, settings, handoff_objective, result, on_usage=on_usage,
+                client, session, settings, handoff_obj, result, on_usage=on_usage,
                 show_overlay=not goal.controls)
             if summary or needs_input:
                 return summary, needs_input
@@ -255,13 +256,12 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False,
                 if len(text) > 4096:
                     raise _SafeFailure("Voice instruction was too long — please keep it shorter.")
             if hands_free:
-                jpeg = session.latest[1] if session.latest is not None else b""
                 async with httpx.AsyncClient(timeout=15) as gate_client:
-                    addressed = await evaluate_addressed(
-                        gate_client, settings, transcript=text, awaiting_input=answering, jpeg=jpeg,
-                        instruction_context=session.conversation_history(), on_usage=session.record_usage)
-                if not addressed:
-                    return await _goal.ignore_hands_free(session, result, prev_text, answering)
+                    if not await evaluate_addressed(
+                        gate_client, settings, transcript=text, awaiting_input=answering,
+                        jpeg=session.latest[1] if session.latest is not None else b"",
+                        instruction_context=session.conversation_history(), on_usage=session.record_usage):
+                        return await _goal.ignore_hands_free(session, result, prev_text, answering)
             session.caption = ""
             session.record_chat("user", text, "message")
             if shortcut := (None if answering else instant(text)):
@@ -273,12 +273,12 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False,
             else:
                 planner_vendor = settings.planner_model.split(":", 1)[0]
                 failure = "Could not complete the directive. Check the screen and planner settings."
-                limits = httpx.Limits(max_keepalive_connections=6, max_connections=12)
-                async with httpx.AsyncClient(timeout=30, limits=limits) as client:
+                async with supervisor_lease(session, settings), httpx.AsyncClient(
+                    timeout=30, limits=httpx.Limits(max_keepalive_connections=6, max_connections=12)
+                ) as client:
                     summary, needs_input = await _plan(client, session, settings, text, result, goal)
             session.awaiting_input = result.needs_input = needs_input
-            result.ok, result.summary = True, summary
-            result.status = "needs_input" if needs_input else "done"
+            result.ok, result.summary, result.status = True, summary, "needs_input" if needs_input else "done"
     except TimeoutError:
         result.status, result.summary = "timeout", "Desktop drive timed out"
     except _SafeFailure as exc:
