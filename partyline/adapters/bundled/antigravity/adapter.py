@@ -25,6 +25,7 @@ from partyline.interrupts import InterruptStatus
 from partyline.mcp_attach import antigravity_command
 from partyline.turn_usage_parse import AntigravityTurns
 from partyline.adapters.bundled.antigravity.conversation_log import conversation_from_log, log_mark
+from partyline.adapters.bundled.antigravity.leaked_turns import strip_leaked_turn
 from partyline.adapters.bundled.antigravity.wakes import Wake, WakeSettlement
 from partyline.adapters.receipts import BEGAN, ENDED, receipt
 
@@ -278,8 +279,8 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
                 elif status == "DONE":
                     calls = record.get("tool_calls") or []
                     self.provider_failed = False
-                    if isinstance(content, str) and content.strip():
-                        await self.post(self.att["name"], "agent", content)
+                    if (speech := strip_leaked_turn(text, self.att["name"])).strip():
+                        await self.post(self.att["name"], "agent", speech)
                     note = self.att.get("on_activity")
                     if calls and note:
                         call = calls[-1]
