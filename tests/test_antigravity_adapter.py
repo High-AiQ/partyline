@@ -1728,6 +1728,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         leak = f"<USER_REQUEST>\n[partyline-paste: abc]\n\n[sam]: @other hi\n</USER_REQUEST>\n{metadata}"
         example = "Example:\n```\n<USER_REQUEST>\n[partyline-paste: x]\n</USER_REQUEST>\n```\nDone."
         opening = "It opens with:\n```\n<USER_REQUEST>\n```\nDone."
+        role = "It opens with:\n```\nuser\n<USER_REQUEST>\n```\nDone."
         cases = {
             "after a reply": (f"Shipped. @sam\nuser\n{leak}", ["Shipped. @sam"]),
             "blank line after user": (f"Shipped.\nuser\n\n{leak}", ["Shipped."]),
@@ -1738,7 +1739,28 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
             "after a quoted example": (f"{example}\nuser\n{leak}", [example]),
             "empty request on one line": ("Shipped.\nuser\n<USER_REQUEST></USER_REQUEST>", ["Shipped."]),
             "after a quoted opening tag": (f"{opening}\nuser\n{leak}", [opening]),
+            "a leak with code after a quoted opening": (
+                f"{role}\nuser\n<USER_REQUEST>\n[partyline-paste: abc]\n```sh\nls\n```\n"
+                f"</USER_REQUEST>\n{metadata}",
+                [role],
+            ),
             "whole turn before a closing fence": (f"```\nmake\nuser\n{leak}```\n", ["```\nmake"]),
+            "request on the tag's line": (
+                f"Shipped.\nuser\n<USER_REQUEST>Say hello.</USER_REQUEST>\n{metadata}", ["Shipped."]
+            ),
+            "tag's line without the user line": (
+                f"Shipped.\n<USER_REQUEST>Say hello.</USER_REQUEST>\n{metadata}", ["Shipped."]
+            ),
+            "opening tag quoted inside the leak": (
+                "```sh\nmake\nuser\n<USER_REQUEST>\n[partyline-paste: abc]\nHere is the tag:\n"
+                f"```\n<USER_REQUEST>\n```\n</USER_REQUEST>\n{metadata}",
+                ["```sh\nmake"],
+            ),
+            "whole turn quoted inside the leak": (
+                f"```sh\nmake\nuser\n<USER_REQUEST>\n[partyline-paste: abc]\n```\nuser\n{leak}```\n"
+                f"</USER_REQUEST>\n{metadata}",
+                ["```sh\nmake"],
+            ),
             "fence inside the leak": (
                 "```\nmake\n<USER_REQUEST>\n[partyline-paste: abc]\n```\nls\n```\n</USER_REQUEST>\n",
                 ["```\nmake"],
