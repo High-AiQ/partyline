@@ -380,6 +380,7 @@ class Tools(unittest.TestCase):
             state = {"actions": ["write"]}
             self.assertIn(op, json.dumps(catalog.listed(state)))
             catalog.dispatch(client, "extras", {"op": op, "args": args}, state)
-            self.assertEqual(client.request.call_args.args, ("POST", LINE + "/" + name, args))
+            sent = {"max_turns": 12, "include_final_elements": True, **args} if name == "drive" else args
+            self.assertEqual(client.request.call_args.args, ("POST", LINE + "/" + name, sent))
             with self.assertRaises(ValueError):
                 catalog.dispatch(client, op, {**args, "conv_id": "other"}, state)

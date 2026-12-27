@@ -16,7 +16,8 @@ activation ends the grant. Pending requests and frames live in memory.
   `pending`. Changes to requests also send `desktop_approval`.
 * A process calls `desktop_request(reason, device_id?)`. The person decides with
   `POST /api/desktop/requests/{req_id}/approve` or `DELETE /api/desktop/requests/{req_id}`.
-  After private approval, `desktop_drive(instruction, timeout_s?)` executes directly.
+  After private approval, `desktop_drive(instruction, timeout_s?, max_turns?, read_only?,
+  include_final_elements?)` executes directly (see [Delegated sub-goals](#delegated-sub-goals-desktop_drive)).
   Call `desktop_release()` when finished. These specialist MCP operations are also
   available through `extras`. Their HTTP equivalents are POSTs to
   `/api/conversations/{conv_id}/desktop/{request|drive|look|act|find|release}`.
@@ -37,6 +38,29 @@ activation ends the grant. Pending requests and frames live in memory.
 The live bar’s **Hands-free** switch turns off chat Hands-Free in this tab.
 Speech sends automatically after the configured pause. Hiding the bar or tab
 stops the microphone and discards queued takes.
+
+## Delegated sub-goals (`desktop_drive`)
+
+A process hands the planner one bounded goal: navigating, scrolling, reading a table, routine extraction or
+form filling. It keeps `desktop_look` / `desktop_act` for precision pixel checks, ambiguous layouts and
+high-stakes actions.
+
+On a helper with UI Automation, every planner turn (voice too) gets the foreground `window` and compact
+`elements` beside the screenshot, and may use `click_element` and `wait_for`. A semantic step that fails
+stops the rest of that turn's batch and tells the planner why; three failed turns in a row end the directive.
+
+`POST .../desktop/drive` takes these options. Voice `/utterance` has none of them.
+
+| Field | HTTP default | MCP default | Effect |
+| --- | --- | --- | --- |
+| `max_turns` (1 to 40) | 40 | 12 | Caps planner turns; the planner is told how many remain. |
+| `read_only` | false | false | Runs only clicks, scrolls, waits and navigation keys. |
+| `skip_step_eval` | true | true | No separate completion check: the planner calls `done`. |
+| `include_final_elements` | true | true | Adds `notes`, `window` and `elements` to the result. |
+
+`read_only` refuses typing, held keys, key bursts, dragging, realtime mode and other keys such as `enter`,
+`delete` or `ctrl+s`. It limits verbs, not targets: a click on a destructive control still runs, and only
+the planner's instruction forbids it. Do not rely on it as a sandbox.
 
 ## Direct eyes and hands (`desktop_look`, `desktop_act`, `desktop_find`)
 

@@ -101,9 +101,10 @@ def chat_completions_tools(*, include_realtime: bool = True) -> list[dict]:
     return tools_for_vendor("chat", include_realtime=include_realtime)
 
 
-def tools_for_vendor(vendor: str, *, include_realtime: bool | None = None) -> list[dict]:
+def tools_for_vendor(vendor: str, *, include_realtime: bool | None = None, adjust=None) -> list[dict]:
     enabled = realtime_dispatch_ready() if include_realtime is None else include_realtime
-    return format_tools_for_vendor(vendor, _TOOL_SPECS if enabled else _CORE_SPECS)
+    specs = _TOOL_SPECS if enabled else _CORE_SPECS
+    return format_tools_for_vendor(vendor, adjust(specs) if adjust else specs)
 
 
 def realtime_tools_for_vendor(vendor: str) -> list[dict]:

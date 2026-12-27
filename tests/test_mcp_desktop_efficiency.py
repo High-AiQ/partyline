@@ -33,6 +33,27 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
     def setUp(self):
         desktop_format.reset_tracker()
 
+    def test_desktop_drive_schema_and_sub_goal_defaults(self):
+        drive = next(t for t in tools_desktop.tool_list() if t["name"] == "desktop_drive")
+        properties = drive["inputSchema"]["properties"]
+        self.assertEqual({k: properties["max_turns"][k] for k in ("default", "minimum", "maximum")},
+                         {"default": 12, "minimum": 1, "maximum": 40})
+        self.assertIs(properties["read_only"]["default"], False)
+        self.assertIs(properties["include_final_elements"]["default"], True)
+        self.assertEqual(drive["inputSchema"]["required"], ["instruction"])
+
+        client = StubDesktopClient(lambda *_: {"ok": True})
+        args = {"instruction": "read the table"}
+        tools_desktop.call(client, "desktop_drive", args)
+        _, path, payload, timeout = client.requests[-1]
+        self.assertTrue(path.endswith("/desktop/drive"))
+        self.assertEqual(payload, {**args, "max_turns": 12, "include_final_elements": True})
+        self.assertEqual((args, timeout), ({"instruction": "read the table"}, 250))
+
+        explicit = {**args, "max_turns": 30, "read_only": True, "include_final_elements": False}
+        tools_desktop.call(client, "desktop_drive", explicit)
+        self.assertEqual(client.requests[-1][2], explicit)
+
     def test_desktop_act_default_omits_image_when_rich_uia_returned(self):
         elements = _uia_elements(3)
         client = StubDesktopClient(lambda *_: {
