@@ -18,7 +18,6 @@ from partyline.desktop_drive_settings import LOCAL_PLANNER_VLM_8B_MODEL
 from tests.test_desktop_drive_realtime_stt import _free_port
 
 TEST_ALT_VLM_MODEL = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct"
-SHARED_TEST_MODELS = frozenset({"Qwen/Qwen3-VL-4B-Instruct", "Qwen/Qwen3-VL-8B-Instruct-FP8"})
 
 FAKE_SERVER_SRC = """
 import asyncio
@@ -89,17 +88,17 @@ class SharedPortIdentityTests(unittest.IsolatedAsyncioTestCase):
         url = _start_models_server(self, ["Qwen/Qwen3-VL-4B-Instruct"])
         sup = LocalRealtimeSupervisor(idle_stop_s=0.1, startup_timeout_s=2.0)
         try:
-            with patch("partyline.desktop_drive_local_probe.SHARED_IDENTITY_MODELS", SHARED_TEST_MODELS):
-                states = await sup.refresh_states({
-                    TEST_ALT_VLM_MODEL: url, LOCAL_PLANNER_VLM_8B_MODEL: url,
-                })
-                self.assertEqual(states[TEST_ALT_VLM_MODEL]["state"], "loaded")
-                self.assertEqual(states[LOCAL_PLANNER_VLM_8B_MODEL]["state"], "not_loaded")
-                with self.assertRaises(RealtimeSTTError):
-                    await sup.acquire(LOCAL_PLANNER_VLM_8B_MODEL, url)
-                lease = await sup.acquire(TEST_ALT_VLM_MODEL, url)
-                self.assertEqual(lease, TEST_ALT_VLM_MODEL)
-                await sup.release(lease)
+            states = await sup.refresh_states({
+                TEST_ALT_VLM_MODEL: url, LOCAL_PLANNER_VLM_8B_MODEL: url,
+            })
+            self.assertEqual(states[TEST_ALT_VLM_MODEL]["state"], "loaded")
+            self.assertEqual(states[LOCAL_PLANNER_VLM_8B_MODEL]["state"], "not_loaded")
+            with self.assertRaises(RealtimeSTTError):
+                await sup.acquire(LOCAL_PLANNER_VLM_8B_MODEL, url)
+            self.assertEqual(sup.state_for(LOCAL_PLANNER_VLM_8B_MODEL)["state"], "not_loaded")
+            lease = await sup.acquire(TEST_ALT_VLM_MODEL, url)
+            self.assertEqual(lease, TEST_ALT_VLM_MODEL)
+            await sup.release(lease)
         finally:
             await sup.close()
 
@@ -138,9 +137,8 @@ class SharedPortIdentityTests(unittest.IsolatedAsyncioTestCase):
             })
             sup = LocalRealtimeSupervisor(idle_stop_s=10.0, startup_timeout_s=5.0, stop_grace_s=1.0)
             try:
-                with patch.dict(os.environ, {"PARTYLINE_REALTIME_STT_LAUNCHERS": launchers}, clear=True), \
-                        patch("partyline.desktop_drive_local_probe.SHARED_IDENTITY_MODELS",
-                              SHARED_TEST_MODELS):
+                await sup.refresh_states({TEST_ALT_VLM_MODEL: url, LOCAL_PLANNER_VLM_8B_MODEL: url})
+                with patch.dict(os.environ, {"PARTYLINE_REALTIME_STT_LAUNCHERS": launchers}, clear=True):
                     with self.assertRaises(RealtimeSTTError):
                         await sup.acquire(LOCAL_PLANNER_VLM_8B_MODEL, url)
                 self.assertEqual(sup.state_for(LOCAL_PLANNER_VLM_8B_MODEL)["state"], "error")
@@ -151,14 +149,13 @@ class SharedPortIdentityTests(unittest.IsolatedAsyncioTestCase):
         url = _start_models_server(self, None, status=404)
         sup = LocalRealtimeSupervisor(idle_stop_s=0.1, startup_timeout_s=2.0)
         try:
-            with patch("partyline.desktop_drive_local_probe.SHARED_IDENTITY_MODELS", SHARED_TEST_MODELS):
-                states = await sup.refresh_states({
-                    TEST_ALT_VLM_MODEL: url, LOCAL_PLANNER_VLM_8B_MODEL: url,
-                })
-                self.assertEqual(states[TEST_ALT_VLM_MODEL]["state"], "not_loaded")
-                self.assertEqual(states[LOCAL_PLANNER_VLM_8B_MODEL]["state"], "not_loaded")
-                with self.assertRaises(RealtimeSTTError):
-                    await sup.acquire(LOCAL_PLANNER_VLM_8B_MODEL, url)
+            states = await sup.refresh_states({
+                TEST_ALT_VLM_MODEL: url, LOCAL_PLANNER_VLM_8B_MODEL: url,
+            })
+            self.assertEqual(states[TEST_ALT_VLM_MODEL]["state"], "not_loaded")
+            self.assertEqual(states[LOCAL_PLANNER_VLM_8B_MODEL]["state"], "not_loaded")
+            with self.assertRaises(RealtimeSTTError):
+                await sup.acquire(LOCAL_PLANNER_VLM_8B_MODEL, url)
         finally:
             await sup.close()
 
@@ -219,12 +216,14 @@ class SharedPortIdentityTests(unittest.IsolatedAsyncioTestCase):
         api_url = _start_models_server(self, ["Qwen/Qwen3-VL-8B-Instruct-FP8"], path="/api/models") + "/api"
         sup = LocalRealtimeSupervisor(idle_stop_s=10.0, startup_timeout_s=5.0, stop_grace_s=1.0)
         try:
-            with patch("partyline.desktop_drive_local_probe.SHARED_IDENTITY_MODELS", SHARED_TEST_MODELS):
-                states = await sup.refresh_states({LOCAL_PLANNER_VLM_8B_MODEL: api_url})
-                self.assertEqual(states[LOCAL_PLANNER_VLM_8B_MODEL]["state"], "loaded")
-                lease = await sup.acquire(LOCAL_PLANNER_VLM_8B_MODEL, api_url)
-                self.assertEqual(lease, LOCAL_PLANNER_VLM_8B_MODEL)
-                await sup.release(lease)
+            states = await sup.refresh_states({
+                TEST_ALT_VLM_MODEL: api_url, LOCAL_PLANNER_VLM_8B_MODEL: api_url,
+            })
+            self.assertEqual(states[TEST_ALT_VLM_MODEL]["state"], "not_loaded")
+            self.assertEqual(states[LOCAL_PLANNER_VLM_8B_MODEL]["state"], "loaded")
+            lease = await sup.acquire(LOCAL_PLANNER_VLM_8B_MODEL, api_url)
+            self.assertEqual(lease, LOCAL_PLANNER_VLM_8B_MODEL)
+            await sup.release(lease)
         finally:
             await sup.close()
 

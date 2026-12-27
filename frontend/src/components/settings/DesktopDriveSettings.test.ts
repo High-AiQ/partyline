@@ -588,6 +588,64 @@ describe("DesktopDriveSettings", () => {
     }
   });
 
+  it("rebases untouched fields saved externally on refresh without reverting them on a motor-only save", async () => {
+    const externallyUpdated: DesktopDriveSettingsListing = {
+      ...baseListing,
+      decision_model: "gemini:gemini-decision-2",
+      decision_base_url: null,
+    };
+    vi.spyOn(desktopDriveApi, "getSettings")
+      .mockResolvedValueOnce(baseListing)
+      .mockResolvedValueOnce(externallyUpdated);
+    const save = vi.spyOn(desktopDriveApi, "saveSettings").mockResolvedValue({
+      ...externallyUpdated,
+      motor_model: "openai:gpt-5.4-nano",
+    });
+
+    settingsNav.show("desktop-drive");
+    const component = mount(DesktopDriveSettings, { target: document.body });
+    try {
+      await settle();
+      expect(document.querySelector<HTMLSelectElement>("#desktopDriveDecision")?.value).toBe(
+        "openai:gpt-6-luna",
+      );
+
+      // Switch to Voice while another tab saves Decision externally, then return.
+      settingsNav.show("voice");
+      await settle();
+      settingsNav.show("desktop-drive");
+      await settle();
+
+      expect(document.querySelector<HTMLSelectElement>("#desktopDriveDecision")?.value).toBe(
+        "gemini:gemini-decision-2",
+      );
+
+      // Make a motor-only edit and submit; Decision must keep the external value.
+      const motor = document.querySelector<HTMLSelectElement>("#desktopDriveMotor");
+      const form = document.querySelector<HTMLFormElement>("#desktopDriveSettingsForm");
+      if (!motor || !form) throw new Error("missing motor or form controls");
+      motor.value = "openai:gpt-5.4-nano";
+      motor.dispatchEvent(new Event("change", { bubbles: true }));
+      flushSync();
+
+      form.requestSubmit();
+      await settle();
+      expect(save).toHaveBeenCalledWith({
+        planner_model: "openai:gpt-6-luna",
+        planner_base_url: null,
+        decision_model: "gemini:gemini-decision-2",
+        decision_base_url: null,
+        realtime_stt_model: "off",
+        realtime_stt_base_url: null,
+        realtime_stt_streaming: true,
+        motor_model: "openai:gpt-5.4-nano",
+        motor_base_url: null,
+      });
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("keeps a newer live Voice socket update when an older in-flight GET resolves later", async () => {
     let resolveRefresh!: (value: DesktopDriveSettingsListing) => void;
     const staleRefresh = new Promise<DesktopDriveSettingsListing>((resolve) => {

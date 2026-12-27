@@ -116,20 +116,78 @@
     wasDesktopSection = isDesktop;
   });
 
+  interface RefreshMask {
+    planner: boolean;
+    decision: boolean;
+    motor: boolean;
+    realtime: boolean;
+  }
+
+  function applyListingFields(next: DesktopDriveSettingsListing, mask: RefreshMask): void {
+    if (mask.planner) {
+      [plannerChoice, customPlanner] = splitModelChoice(
+        next.planner_model,
+        knownPlannerModels(buildPlannerGroups(next)),
+        PLANNER_CUSTOM_VALUE,
+      );
+      plannerBaseUrl = next.planner_base_url ?? "";
+    }
+    if (mask.decision) {
+      [decisionChoice, customDecision] = splitModelChoice(
+        next.decision_model,
+        knownDecisionModels(buildDecisionGroups(next)),
+        DECISION_CUSTOM_VALUE,
+      );
+      decisionBaseUrl = next.decision_base_url ?? "";
+    }
+    if (mask.motor) {
+      [motorChoice, customMotor] = splitModelChoice(
+        next.motor_model,
+        knownMotorModels(buildMotorGroups(next)),
+        MOTOR_CUSTOM_VALUE,
+      );
+      motorBaseUrl = next.motor_base_url ?? "";
+    }
+    if (mask.realtime) {
+      [realtimeChoice, customRealtime] = splitModelChoice(
+        next.realtime_stt_model,
+        knownRealtimeSttModels(buildRealtimeSttGroups(next)),
+        REALTIME_STT_CUSTOM_VALUE,
+      );
+      realtimeBaseUrl = next.realtime_stt_base_url ?? "";
+      realtimeStreaming = next.realtime_stt_streaming;
+    }
+    desktopDrive.settings = toDriveSettings(next);
+    if (next.realtime_stt_states && Object.keys(next.realtime_stt_states).length > 0) {
+      desktopDrive.realtimeSttStates = {
+        ...desktopDrive.realtimeSttStates,
+        ...next.realtime_stt_states,
+      };
+    }
+  }
+
   async function refreshSummary(): Promise<void> {
     const startedRevision = voicePresets.revision;
     const gen = ++refreshGen;
     try {
       const fresh = await desktopDriveApi.getSettings();
-      if (gen !== refreshGen || !listing) return;
+      if (gen !== refreshGen || !listing || !draft) return;
       loadedVoiceRevision = startedRevision;
+      const mask: RefreshMask = {
+        planner:
+          draft.planner_model === listing.planner_model &&
+          draft.planner_base_url === listing.planner_base_url,
+        decision:
+          draft.decision_model === listing.decision_model &&
+          draft.decision_base_url === listing.decision_base_url,
+        motor: draft.motor_model === listing.motor_model && draft.motor_base_url === listing.motor_base_url,
+        realtime:
+          draft.realtime_stt_model === listing.realtime_stt_model &&
+          draft.realtime_stt_base_url === listing.realtime_stt_base_url &&
+          draft.realtime_stt_streaming === listing.realtime_stt_streaming,
+      };
       listing = { ...fresh };
-      if (fresh.realtime_stt_states && Object.keys(fresh.realtime_stt_states).length > 0) {
-        desktopDrive.realtimeSttStates = {
-          ...desktopDrive.realtimeSttStates,
-          ...fresh.realtime_stt_states,
-        };
-      }
+      applyListingFields(fresh, mask);
     } catch {
       // Keep the existing summary visible if a background refresh fails.
     }
@@ -151,39 +209,8 @@
   function accept(next: DesktopDriveSettingsListing, startedRevision: number): void {
     loadedVoiceRevision = startedRevision;
     listing = next;
-    [plannerChoice, customPlanner] = splitModelChoice(
-      next.planner_model,
-      knownPlannerModels(buildPlannerGroups(next)),
-      PLANNER_CUSTOM_VALUE,
-    );
-    plannerBaseUrl = next.planner_base_url ?? "";
-    [decisionChoice, customDecision] = splitModelChoice(
-      next.decision_model,
-      knownDecisionModels(buildDecisionGroups(next)),
-      DECISION_CUSTOM_VALUE,
-    );
-    decisionBaseUrl = next.decision_base_url ?? "";
-    [motorChoice, customMotor] = splitModelChoice(
-      next.motor_model,
-      knownMotorModels(buildMotorGroups(next)),
-      MOTOR_CUSTOM_VALUE,
-    );
-    motorBaseUrl = next.motor_base_url ?? "";
-    [realtimeChoice, customRealtime] = splitModelChoice(
-      next.realtime_stt_model,
-      knownRealtimeSttModels(buildRealtimeSttGroups(next)),
-      REALTIME_STT_CUSTOM_VALUE,
-    );
-    realtimeBaseUrl = next.realtime_stt_base_url ?? "";
-    realtimeStreaming = next.realtime_stt_streaming;
     tried = false;
-    desktopDrive.settings = toDriveSettings(next);
-    if (next.realtime_stt_states && Object.keys(next.realtime_stt_states).length > 0) {
-      desktopDrive.realtimeSttStates = {
-        ...desktopDrive.realtimeSttStates,
-        ...next.realtime_stt_states,
-      };
-    }
+    applyListingFields(next, { planner: true, decision: true, motor: true, realtime: true });
   }
 
   async function submit(event: SubmitEvent): Promise<void> {
