@@ -16,6 +16,7 @@ from .desktop_drive_protocol import (
     HUD_CHAT_ENTRIES, MAX_CHAT_ENTRY_CHARS, ChatEntry, Command, Hud, Overlay, Start, Stop,
 )
 from .desktop_drive_settings import DriveSettings, realtime_stt_streaming_enabled
+from .desktop_drive_subgoal import VOICE, final_screen
 from .desktop_drive_takeover import agent_active, hand_to_human, paused_owner_label, record_input
 from .desktop_drive_usage import SessionMeter, session_usage
 
@@ -183,12 +184,13 @@ class DriveSession(SessionMeter, RealtimeMixin):
             if not kwargs.get("hands_free"):
                 await self.hud(self.status, exc.detail)
 
-    def submit(self, text=None, audio=None, timeout=240, mime="audio/wav", hands_free=False):
+    def submit(self, text=None, audio=None, timeout=240, mime="audio/wav", hands_free=False, goal=VOICE):
         if self.stopped or self.busy or self.held or self.audio_meta is not None:
             raise HTTPException(409, f"Desktop busy with {self.owner.owner_label}")
         self.queued = None
         self.result = Result()
-        self.task = asyncio.create_task(execute(self, text, audio, timeout, self.result, mime, hands_free))
+        self.task = asyncio.create_task(
+            execute(self, text, audio, timeout, self.result, mime, hands_free, goal))
         self.task.add_done_callback(self._finished)
         return self.task, self.result
 
@@ -230,6 +232,7 @@ class DriveSession(SessionMeter, RealtimeMixin):
         if (watcher and not watcher.cancelled() and watcher.result() and self.task is task
                 and not result.paused_by_user and not self.held and self.audio_meta is None):
             await self.hud("idle", "Request cancelled")
+        await final_screen(self, result, task, kwargs.get("goal"))
         return result
 
     def ack(self, message):

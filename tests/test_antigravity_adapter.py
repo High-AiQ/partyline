@@ -1699,6 +1699,119 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
             [("receipt", BEGAN), ("post", "Connected and ready."), ("receipt", ENDED)],
         )
 
+    async def relay_reply(self, content):
+        """Run one turn whose only reply is `content`; return posts and receipts."""
+        adapter = self.make()
+        Path(adapter.log_path()).unlink(missing_ok=True)  # each relay is a fresh start
+        adapter.proc = Process()
+        adapter.spawned_at = time.time()
+        adapter._remember_log_mark()
+        self.write_log(adapter)
+        self.write_transcript([
+            step(0, "USER_EXPLICIT", "USER_INPUT", "<USER_REQUEST>\nhi\n</USER_REQUEST>"),
+            step(1, "MODEL", "PLANNER_RESPONSE", content),
+        ])
+        receipts = []
+        self.messages.clear()
+
+        async def fake_receipt(_att, kind):
+            receipts.append(kind)
+            if kind == ENDED:
+                adapter.proc.stop()
+
+        with patch("partyline.adapters.bundled.antigravity.adapter.receipt", new=fake_receipt):
+            await adapter._run()
+        return [body for _sender, _kind, body in self.messages], receipts
+
+    async def test_a_leaked_next_turn_is_cut_from_the_reply(self):
+        metadata = "<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>\n"
+        leak = f"<USER_REQUEST>\n[partyline-paste: abc]\n\n[sam]: @other hi\n</USER_REQUEST>\n{metadata}"
+        example = "Example:\n```\n<USER_REQUEST>\n[partyline-paste: x]\n</USER_REQUEST>\n```\nDone."
+        opening = "It opens with:\n```\n<USER_REQUEST>\n```\nDone."
+        role = "It opens with:\n```\nuser\n<USER_REQUEST>\n```\nDone."
+        cases = {
+            "after a reply": (f"Shipped. @sam\nuser\n{leak}", ["Shipped. @sam"]),
+            "blank line after user": (f"Shipped.\nuser\n\n{leak}", ["Shipped."]),
+            "without the user line": (f"Shipped.\n\n{leak}", ["Shipped."]),
+            "cut short": ("Shipped.\nuser\n<USER_REQUEST>\n[partyline-paste: abc]\n\n[sam", ["Shipped."]),
+            "metadata alone": (f"Shipped.\n{metadata}", ["Shipped."]),
+            "after an unclosed fence": (f"```\nmake\nuser\n{leak}", ["```\nmake"]),
+            "after a quoted example": (f"{example}\nuser\n{leak}", [example]),
+            "empty request on one line": ("Shipped.\nuser\n<USER_REQUEST></USER_REQUEST>", ["Shipped."]),
+            "after a quoted opening tag": (f"{opening}\nuser\n{leak}", [opening]),
+            "a leak with code after a quoted opening": (
+                f"{role}\nuser\n<USER_REQUEST>\n[partyline-paste: abc]\n```sh\nls\n```\n"
+                f"</USER_REQUEST>\n{metadata}",
+                [role],
+            ),
+            "whole turn before a closing fence": (f"```\nmake\nuser\n{leak}```\n", ["```\nmake"]),
+            "request on the tag's line": (
+                f"Shipped.\nuser\n<USER_REQUEST>Say hello.</USER_REQUEST>\n{metadata}", ["Shipped."]
+            ),
+            "tag's line without the user line": (
+                f"Shipped.\n<USER_REQUEST>Say hello.</USER_REQUEST>\n{metadata}", ["Shipped."]
+            ),
+            "opening tag quoted inside the leak": (
+                "```sh\nmake\nuser\n<USER_REQUEST>\n[partyline-paste: abc]\nHere is the tag:\n"
+                f"```\n<USER_REQUEST>\n```\n</USER_REQUEST>\n{metadata}",
+                ["```sh\nmake"],
+            ),
+            "whole turn quoted inside the leak": (
+                f"```sh\nmake\nuser\n<USER_REQUEST>\n[partyline-paste: abc]\n```\nuser\n{leak}```\n"
+                f"</USER_REQUEST>\n{metadata}",
+                ["```sh\nmake"],
+            ),
+            "fence inside the leak": (
+                "```\nmake\n<USER_REQUEST>\n[partyline-paste: abc]\n```\nls\n```\n</USER_REQUEST>\n",
+                ["```\nmake"],
+            ),
+            "nothing but the leak": (f"user\n{leak}", []),
+        }
+        for label, (content, posted) in cases.items():
+            with self.subTest(label), self.assertLogs(
+                "partyline.adapters.bundled.antigravity.leaked_turns", "WARNING"
+            ) as logs:
+                self.assertEqual(await self.relay_reply(content), (posted, [BEGAN, ENDED]))
+                self.assertEqual(len(logs.output), 1)
+                self.assertNotIn("partyline-paste", logs.output[0])
+
+    async def test_a_reply_that_quotes_the_turn_tags_is_posted_intact(self):
+        block = (
+            "<USER_REQUEST>\n[partyline-paste: x]\nhi\n</USER_REQUEST>\n"
+            "<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>"
+        )
+        cases = {
+            "backtick fence": f"The CLI writes:\n```xml\n{block}\n```\nand we parse it.\n",
+            "tilde fence": f"The CLI writes:\n~~~\n{block}\n~~~\n",
+            "fence in a list": f"- The CLI writes:\n  ```\n  {block}\n  ```\n",
+            "longer fence": f"````\n```\n{block}\n```\n````\n",
+            "bare tag in a fence": "```\nuser\n<USER_REQUEST>\n```\n",
+            "turn split across fences": (
+                "It opens with:\n```xml\nuser\n<USER_REQUEST>\n[partyline-paste: x]\n```\nand ends with:\n"
+                "```xml\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n"
+                "</ADDITIONAL_METADATA>\n```\nDone."
+            ),
+            "turn split across bare fences": (
+                "```\nuser\n<USER_REQUEST>\n[partyline-paste: x]\n```\nthen\n"
+                "```\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>\n```\nDone."
+            ),
+            "another fence left open": f"```\n{block}\n```\nThen run:\n```sh\nmake\n",
+            "closing tag named later": (
+                "```\n<USER_REQUEST>\n[partyline-paste: x]\n```\nIt ends at `</USER_REQUEST>`."
+            ),
+            "metadata in an open fence": (
+                "```\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>\n"
+            ),
+            "inline code": "`<USER_REQUEST>` opens it and\n`<ADDITIONAL_METADATA>` follows.",
+            "prose": "The wrapper is\n<USER_REQUEST> followed by the text.",
+        }
+        for label, content in cases.items():
+            with self.subTest(label), self.assertNoLogs(
+                "partyline.adapters.bundled.antigravity.leaked_turns", "WARNING"
+            ):
+                self.assertEqual(await self.relay_reply(content), ([content], [BEGAN, ENDED]))
+
+
 
 if __name__ == "__main__":
     unittest.main()

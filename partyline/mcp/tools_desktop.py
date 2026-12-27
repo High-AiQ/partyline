@@ -7,6 +7,7 @@ from .desktop_format import default_formatter, extract_raw_document_url
 
 OPERATIONS = {"desktop_request": "request", "desktop_drive": "drive", "desktop_look": "look",
               "desktop_act": "act", "desktop_find": "find", "desktop_release": "release"}
+DRIVE_MAX_TURNS = 12
 MIN_UIA_ELEMENTS_TO_OMIT_IMAGE = 3
 UIA_IMAGE_OMITTED = "UIA controls returned; pass include_image=true or call desktop_look if you need pixels"
 
@@ -42,9 +43,22 @@ def tool_list():
         tool("desktop_request", "Request exclusive desktop control and wait for private human approval.", {
             "reason": {"type": "string", "minLength": 1, "maxLength": 500},
             "device_id": {"type": "string"}}, ["reason"]),
-        tool("desktop_drive", "Execute one instruction on your approved desktop. A person can interrupt.", {
-            "instruction": {"type": "string", "minLength": 1, "maxLength": 4096},
-            "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600}}, ["instruction"]),
+        tool("desktop_drive", "Delegate a bounded sub-goal on your approved desktop to a fast UIA+vision "
+             "executor: multi-step UI navigation, scrolling, table reading, routine data extraction and "
+             "routine form filling. State the goal and what to report back; the reply carries a summary, "
+             "notes, and the landing window and controls, keeping your own context small. Keep "
+             "desktop_look / desktop_act for precision pixel checks, ambiguous layouts and high-stakes "
+             "actions (payments, deletes, launches). A person can interrupt.", {
+                 "instruction": {"type": "string", "minLength": 1, "maxLength": 4096},
+                 "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600},
+                 "max_turns": {"type": "integer", "minimum": 1, "maximum": 40, "default": DRIVE_MAX_TURNS,
+                               "description": "Planner turns before the sub-goal is cut off."},
+                 "read_only": {"type": "boolean", "default": False, "description":
+                     "Inspect, navigate and extract only: typing, dragging and non-navigation keys are "
+                     "refused. Clicks still run, so it is a guardrail rather than a sandbox."},
+                 "include_final_elements": {"type": "boolean", "default": True, "description":
+                     "Return notes plus the landing window and UIA controls."},
+             }, ["instruction"]),
         tool("desktop_look", "See your approved desktop: UI Automation controls with text and exact "
              "(cx, cy) click coordinates, plus an optional screenshot. Also returns recent human clicks "
              "and chat. Prefer a tight crop={x,y,width,height} around the window, form, table or region "
@@ -112,7 +126,8 @@ MAX_IMAGE_BYTES = 1_300_000  # the MCP client caps a response at 2 MiB, base64 i
 def call(client, name, args):
     path = f"/api/conversations/{quote(client.home, safe='')}/desktop/{OPERATIONS[name]}"
     if name == "desktop_drive":
-        return client.request("POST", path, args, timeout=args.get("timeout_s", 240) + 10)
+        payload = {"max_turns": DRIVE_MAX_TURNS, "include_final_elements": True, **args}
+        return client.request("POST", path, payload, timeout=args.get("timeout_s", 240) + 10)
     if name == "desktop_find":
         return client.request("POST", path, {**args, "compact": True})
     if name in ("desktop_look", "desktop_act"):

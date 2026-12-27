@@ -1,0 +1,275 @@
+"""Bounded sub-goals: UIA context, semantic steps, turn caps, read-only and the landing report."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from partyline.desktop_drive_protocol import UserInput, decode_binary
+from partyline.desktop_drive_routes import Drive
+from partyline.desktop_drive_subgoal import SubGoal, refusal, stream_options
+from partyline.desktop_drive_tools import ToolCall
+from partyline.desktop_drive_uia import resolve_uia
+from tests.test_desktop_drive_engine import EngineTestCase, frame
+
+ELEMENTS = [{"role": "Button", "name": "Save", "cx": 10, "cy": 20}]
+
+
+def bounded(**options):
+    """A `/desktop/drive` sub-goal: the planner path that lists controls."""
+    return SubGoal(controls=True, **options)
+
+
+AGENT = bounded(skip_step_eval=True, include_final_elements=True)
+
+
+def tool_names(tools):
+    declared = [d for t in tools for d in t.get("functionDeclarations", [t])]
+    return {d.get("name") or d["function"]["name"] for d in declared}
+
+
+class SubGoalTests(EngineTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.prompts, self.options = [], []
+        socket = self.session.device["socket"]
+        send = socket.send_json
+
+        async def send_json(message):
+            await send(message)
+            if message["type"] == "drive_uia_request":
+                resolve_uia(self.session, {"req_id": message["req_id"], "ok": True,
+                                           "window": {"title": "Ready"}, "elements": ELEMENTS})
+
+        socket.send_json = send_json
+        self.session.device["capabilities"] = ["drive_uia"]
+        still = patch.object(self.session, "frame_for_turn", AsyncMock(return_value=self.session.latest))
+        still.start()
+        self.addCleanup(still.stop)
+
+    async def drive(self, *turns, goal=AGENT, text="inspect the list"):
+        """Run one directive; each turn is the items the planner streams, the last one repeating."""
+        async def plan(_client, _settings, prompt, _jpeg, **options):
+            self.prompts.append(json.loads(prompt))
+            self.options.append(options)
+            for item in turns[min(len(self.prompts), len(turns)) - 1]:
+                yield item
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan):
+            return await self.session.run(text=text, goal=goal)
+
+    def commands(self):
+        return [(m["verb"], m["args"]) for m in self.sent if m["type"] == "drive_cmd"]
+
+    async def test_controls_reach_the_planner_only_when_supported(self):
+        await self.drive(['done "ok"\n'])
+        self.assertEqual(self.prompts[0]["window"], {"title": "Ready"})
+        self.assertEqual(self.prompts[0]["elements"], ['Button "Save" (10,20)'])
+        self.assertNotIn("turns_left", self.prompts[0])
+        self.assertLessEqual({"click_element", "wait_for", "type_text"},
+                             tool_names(self.options[0]["tools_override"]))
+        self.assertIn("click_element", self.options[0]["system_prompt"])
+
+        self.session.device["capabilities"] = []
+        self.sent.clear()
+        self.prompts.clear()
+        self.options.clear()
+        result = await self.drive(['done "ok"\n'])
+        self.assertNotIn("elements", self.prompts[0])
+        self.assertNotIn("tools_override", self.options[0])
+        self.assertIsNone(result.elements)
+        self.assertFalse([m for m in self.sent if m["type"] == "drive_uia_request"])
+
+    async def test_semantic_steps_run_from_tool_calls_and_command_lines(self):
+        result = await self.drive(
+            [ToolCall("click_element", {"name": "Save", "role": None}),
+             ToolCall("wait_for", {"text": "ready"})],
+            ['click_element {"name": "Save", "double": true}\n'], ['done "saved"\n'])
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual([verb for verb, _ in self.commands()], ["click", "double"])
+        self.assertEqual(self.commands()[0][1], {"x": 10, "y": 20, "button": "left"})
+        self.assertEqual([a["verb"] for a in result.actions], ["click_element", "wait_for", "click_element"])
+        self.assertTrue(result.actions[1]["matched"])
+
+    async def test_failed_semantic_step_stops_the_batch_and_nudges(self):
+        result = await self.drive(
+            [ToolCall("click_element", {"name": "Missing"}), ToolCall("type_text", {"text": "x"})],
+            [ToolCall("wait_for", {})],
+            ["click 3 4\n"], ['done "recovered"\n'])
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual(result.summary, "recovered")
+        self.assertEqual([verb for verb, _ in self.commands()], ["click"])
+        self.assertIn("No clickable element", self.prompts[1]["continuation_nudge"])
+        self.assertIn("condition is required", self.prompts[2]["continuation_nudge"])
+
+    async def test_repeated_semantic_failures_give_up_with_the_reason(self):
+        result = await self.drive([ToolCall("click_element", {"name": "Missing"})])
+        self.assertEqual((result.ok, result.status), (False, "error"))
+        self.assertIn("No clickable element", result.summary)
+        self.assertEqual(len(self.prompts), 3)
+
+    async def test_repeat_guard_still_stops_actions_that_precede_a_failing_step(self):
+        result = await self.drive(["click 5 5\n", ToolCall("click_element", {"name": "Missing"})])
+        self.assertEqual((result.ok, result.status), (False, "error"))
+        self.assertIn("No clickable element", result.summary)
+        self.assertEqual(len(self.prompts), 4)
+
+    async def test_input_after_completion_does_not_undo_the_drive(self):
+        asked, _, answer = self.hold_final_capture()
+        run = asyncio.create_task(self.drive(['done "read it"\n']))
+        await asyncio.wait_for(asked.wait(), 2)
+        await self.session.user_input(UserInput(session_id=self.session.id, kind="key"))
+        answer()
+        result = await run
+        self.assertEqual((result.ok, result.summary, result.paused_by_user), (True, "read it", False))
+        self.assertEqual(result.elements, ['Button "Save" (10,20)'])
+
+    def test_no_vendor_schema_nests_what_gemini_rejects(self):
+        settings = SimpleNamespace(planner_model="gemini:any")
+        for goal in (SubGoal(), SubGoal(read_only=True)):
+            tools = stream_options(settings, goal, True)["tools_override"]
+            self.assertIn("click_element", tool_names(tools))
+            self.assertNotIn("additionalProperties", json.dumps(tools))
+
+    async def test_malformed_semantic_line_is_not_taken_as_a_summary(self):
+        result = await self.drive(['click_element(name="Save")\n'])
+        self.assertEqual((result.ok, result.status), (False, "error"))
+        self.assertEqual(self.commands(), [])
+
+    async def test_turn_cap_still_reports_notes_and_landing_screen(self):
+        result = await self.drive(
+            [ToolCall("note", {"text": "row one"}), "scroll 1 1 0 -5\n"],
+            goal=bounded(max_turns=2, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual(len(self.prompts), 2)
+        self.assertEqual([p["turns_left"] for p in self.prompts], [2, 1])
+        self.assertIn("step limit", result.summary)
+        self.assertEqual(result.notes, ["row one", "row one"])
+        self.assertEqual(result.window, {"title": "Ready"})
+        self.assertEqual(result.elements, ['Button "Save" (10,20)'])
+
+    async def test_voice_keeps_the_screenshot_only_planner(self):
+        result = await self.drive([ToolCall("note", {"text": "private"}), 'done "ok"\n'], goal=SubGoal())
+        self.assertEqual((result.notes, result.window, result.elements), ([], None, None))
+        self.assertFalse([m for m in self.sent if m["type"] == "drive_uia_request"])
+        self.assertFalse(set(self.options[0]) & {"tools_override", "system_prompt"})
+        self.assertFalse(set(self.prompts[0]) & {"window", "elements", "turns_left", "read_only"})
+        refused = await self.drive([ToolCall("click_element", {"name": "Save"})], goal=SubGoal())
+        self.assertEqual((refused.ok, self.commands()), (False, []))
+
+    def hold_final_capture(self):
+        """Leave the request after the only planner turn's unanswered."""
+        socket, asked, requests = self.session.device["socket"], asyncio.Event(), []
+        send = socket.send_json
+
+        async def send_json(message):
+            if message["type"] == "drive_uia_request":
+                requests.append(message["req_id"])
+                if len(requests) == 2:
+                    return asked.set()
+            await send(message)
+
+        socket.send_json = send_json
+
+        def answer():
+            resolve_uia(self.session, {"req_id": requests[1], "ok": True, "elements": ELEMENTS})
+
+        return asked, requests, answer
+
+    async def test_a_later_directive_never_lends_its_screen(self):
+        asked, _, answer = self.hold_final_capture()
+        first = asyncio.create_task(self.drive(['done "first"\n']))
+        await asyncio.wait_for(asked.wait(), 2)
+        second = await self.session.run(text="next tab")
+        answer()
+        result = await first
+        self.assertTrue(second.ok)
+        self.assertEqual((result.ok, result.summary), (True, "first"))
+        self.assertEqual((result.window, result.elements), (None, None))
+
+    async def test_landing_capture_spends_only_the_remaining_time(self):
+        self.hold_final_capture()
+        expired = asyncio.timeout
+        with patch("partyline.desktop_drive_subgoal.asyncio.timeout_at",
+                   side_effect=lambda _: expired(0)) as bound:
+            before = asyncio.get_running_loop().time()
+            result = await self.drive(['done "in time"\n'])
+        self.assertAlmostEqual(bound.call_args.args[0], before + 240, delta=5)
+        self.assertEqual((result.ok, result.status, result.summary), (True, "done", "in time"))
+        self.assertIsNone(result.elements)
+
+    async def test_timed_out_drive_is_not_captured_again(self):
+        _, requests, _ = self.hold_final_capture()
+
+        async def plan(*args):
+            raise TimeoutError
+            yield
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan):
+            result = await self.session.run(text="slow", goal=AGENT)
+        self.assertEqual((result.status, len(requests)), ("timeout", 1))
+
+    async def test_step_evaluation_is_skipped_only_on_request(self):
+        send = self.session.device["socket"].send_json
+        seq = 1
+
+        async def send_json(message):
+            nonlocal seq
+            await send(message)
+            if message["type"] == "drive_cmd":
+                seq += 1
+                self.session.frame(*decode_binary(frame(self.session.id, seq)))
+                self.session.frame_for_turn.return_value = self.session.latest
+
+        self.session.device["socket"].send_json = send_json
+        turns = (["move 1 1\nmove 50 1\n"], ['done "ok"\n'])
+        verdict = SimpleNamespace(step_done=False, replan=False)
+        for skip, expected in ((False, True), (True, False)):
+            self.prompts.clear()
+            with patch("partyline.desktop_drive_loop.evaluate_step",
+                       AsyncMock(return_value=verdict)) as evaluate:
+                result = await self.drive(*turns, goal=bounded(skip_step_eval=skip))
+            self.assertTrue(result.ok, result.summary)
+            self.assertEqual(bool(evaluate.await_count), expected)
+
+    async def test_read_only_runs_navigation_and_refuses_writes(self):
+        result = await self.drive(
+            ["click 1 1\nscroll 2 2 0 -5\npress pagedown\npress Ctrl+Shift+Tab\n"],
+            ['type "secret"\nclick 9 9\n'], ['done "read it"\n'],
+            goal=bounded(read_only=True, skip_step_eval=True))
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual([verb for verb, _ in self.commands()], ["click", "scroll", "press", "press"])
+        self.assertIn("READ-ONLY", self.prompts[0]["read_only"])
+        self.assertIn("Refused", self.prompts[2]["continuation_nudge"])
+        offered = tool_names(self.options[0]["tools_override"])
+        self.assertLessEqual({"click", "scroll", "press_key", "click_element", "done"}, offered)
+        self.assertFalse(offered & {"type_text", "hold_key", "release_key", "drag", "key_burst", "set_keys",
+                                    "move_relative", "realtime_mode"})
+
+    async def test_read_only_covers_the_instant_and_realtime_paths(self):
+        goal = bounded(read_only=True)
+        result = await self.drive(['done "no"\n'], goal=goal, text="undo")
+        self.assertIn("Refused", result.summary)
+        self.assertEqual((self.commands(), self.prompts), ([], []))
+        self.assertTrue((await self.drive(['done "no"\n'], goal=goal, text="page down")).ok)
+        self.assertEqual(self.commands(), [("press", {"key": "pagedown"})])
+        with patch("partyline.desktop_drive_loop.run_realtime_motor", AsyncMock()) as motor:
+            await self.drive([ToolCall("realtime_mode", {"enabled": True})], ['done "ok"\n'], goal=goal)
+        motor.assert_not_awaited()
+
+    def test_read_only_key_allowlist(self):
+        goal = SubGoal(read_only=True)
+        for key in ("pageup", "page_down", "home", "end", "esc", "arrowdown", "tab", "f5", "ctrl+r",
+                    "control+tab"):
+            self.assertIsNone(refusal(goal, "press", {"key": key}), key)
+        for key in ("enter", "delete", "backspace", "space", "ctrl+s", "ctrl+v", "alt+f4", "shift+delete"):
+            self.assertIsNotNone(refusal(goal, "press", {"key": key}), key)
+        for verb in ("type", "hold", "release", "key_burst", "set_keys", "drag"):
+            self.assertIsNotNone(refusal(goal, verb, {}), verb)
+            self.assertIsNone(refusal(SubGoal(), verb, {}), verb)
+
+    def test_agent_route_defaults(self):
+        body = Drive(instruction="read the table")
+        self.assertEqual((body.max_turns, body.read_only, body.skip_step_eval, body.include_final_elements),
+                         (None, False, True, True))
+        with self.assertRaises(ValueError):
+            Drive(instruction="x", max_turns=41)

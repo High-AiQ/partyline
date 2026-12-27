@@ -24,7 +24,7 @@ STAGNANT_NUDGE = (
 
 
 def build_turn_prompt(session, frame, instruction, actions, notes, active_zoom, nudge,
-                      screen_changed: bool | None = None) -> str:
+                      screen_changed: bool | None = None, extra: dict | None = None) -> str:
     payload = {
         "instruction": instruction, "width": frame.width, "height": frame.height,
         "conversation": session.conversation_history(), "active_overlay": session.active_overlay,
@@ -38,7 +38,7 @@ def build_turn_prompt(session, frame, instruction, actions, notes, active_zoom, 
         payload["zoom_region"] = active_zoom[1]
     if nudge is not None:
         payload["continuation_nudge"] = nudge
-    return json.dumps(payload)
+    return json.dumps({**payload, **(extra or {})})
 KEY = r"[a-zA-Z0-9_=-]{1,32}"
 NUM = re.compile(r"-?\d{1,9}(?:\.\d{1,16})?")
 KNOWN_VERBS = frozenset({

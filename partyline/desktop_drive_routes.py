@@ -9,6 +9,7 @@ from .desktop_drive_semantic import FindIn, find_controls
 from .desktop_drive_loop import Result
 from .desktop_drive_protocol import Utterance
 from .desktop_drive_settings import DriveSettings, local_realtime_targets
+from .desktop_drive_subgoal import SubGoal
 from .desktop_drive_usage_routes import usage_router
 from .transcribe_routes import bounded_body
 from .transcriber import DEFAULT_MAX_BYTES
@@ -27,6 +28,11 @@ class Ask(BaseModel):
 class Drive(BaseModel):
     instruction: str = Field(min_length=1, max_length=4096, pattern=r"\S")
     timeout_s: float = Field(default=240, gt=0, le=600)
+    # An agent's sub-goal: the planner judges completion itself and reports where it ended.
+    max_turns: int | None = Field(default=None, ge=1, le=40)
+    read_only: bool = False
+    skip_step_eval: bool = True
+    include_final_elements: bool = True
 
 
 def human(request):
@@ -110,7 +116,8 @@ def desktop_router(hub, store=None):
     @router.post(line + "/drive", response_model=Result)
     async def drive(request: Request, conv_id: str, body: Drive):
         session = hub.session(agent(request, conv_id))
-        return await session.run(text=body.instruction, timeout=body.timeout_s)
+        goal = SubGoal(controls=True, **body.model_dump(exclude={"instruction", "timeout_s"}))
+        return await session.run(text=body.instruction, timeout=body.timeout_s, goal=goal)
 
     @router.post(line + "/look")
     async def look(request: Request, conv_id: str, body: LookIn | None = None):
