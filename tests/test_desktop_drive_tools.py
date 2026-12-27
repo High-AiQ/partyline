@@ -291,7 +291,7 @@ class CropRoiTests(unittest.TestCase):
         shrunk = shrink_planner_jpeg(large)
         self.assertLess(len(shrunk), len(large))
         with Image.open(io.BytesIO(shrunk)) as img:
-            self.assertEqual(img.size, (768, 432))
+            self.assertEqual(img.size, (1024, 576))
 
         small = make_test_jpeg(640, 480)
         self.assertIs(shrink_planner_jpeg(small), small)

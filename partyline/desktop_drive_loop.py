@@ -6,12 +6,12 @@ from contextlib import aclosing
 
 import httpx
 
-from . import desktop_drive_stt as _stt, desktop_drive_subgoal as _goal, desktop_drive_tools as _tools
+from . import (desktop_drive_coords as _coords, desktop_drive_stt as _stt,
+               desktop_drive_subgoal as _goal, desktop_drive_tools as _tools)
 from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
-from .desktop_drive_guard import (
-    META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, check_mid_batch, guard_action, handle_problem, log_turn,
-    resolve_post_turn)
+from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, check_mid_batch, guard_action,
+                                  handle_problem, log_turn, resolve_post_turn)
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (
     SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
@@ -28,9 +28,10 @@ _STAGNANT_ASK = "I tried that action a few times and the screen didn't change â€
 _MAX_IDLE_META_TURNS = 3
 
 
-async def _act(session, result, verb, args, frame=None, cached_uia=None):
+async def _act(session, result, verb, args, frame=None, cached_uia=None, *, norm=False):
     if verb in _goal.SEMANTIC_VERBS:
-        return await _goal.run_semantic(session, result, verb, args, frame, cached_uia)
+        return await _goal.run_semantic(
+            session, result, verb, args, frame, cached_uia, normalized_coords=norm)
     target = args if "x" in args else None
     if session.status != "driving" or target:
         await session.hud("driving", verb.capitalize(), target)
@@ -47,6 +48,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
     checked_seq, prev_seq, prev_jpeg, pending_zoom = -1, -1, None, None
     notes = result.notes if goal.include_final_elements else []
     limit, failed, evaluate = goal.max_turns or MAX_TURNS, 0, not goal.skip_step_eval
+    norm = _coords.uses_normalized_coords(settings.planner_model)
     planner = _goal.stream_options(settings, goal, goal.controls and _goal.uia_available(session))
     decode = _goal.decode_plan_item if goal.controls else _tools.decode_plan_item
     idle_turns, say_nudged, stagnant_nudged, wait_frame, nudge = 0, False, False, False, None
@@ -91,9 +93,9 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                     used_tools = used_tools or kind == "tool"
                     has_out = bool(turn_actions or overlay_used or last_said is not None)
                     try:
-                        parsed = decode(
-                            kind, item, frame.width, frame.height, session.active_overlay,
-                            used_tools=used_tools, has_output=has_out, plain_lines=plain_lines, logger=logger)
+                        parsed = decode(kind, item, frame.width, frame.height, session.active_overlay,
+                                        used_tools=used_tools, has_output=has_out, plain_lines=plain_lines,
+                                        logger=logger, normalized_coords=norm)
                     except ValueError as exc:
                         raise _SafeFailure(_UNPARSED) from exc
                     if parsed is None:
@@ -139,9 +141,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                     elif verb == "zoom":
                         src = session.latest[1] if session.latest is not None else jpeg
                         try:
-                            pending_zoom = _tools.crop_roi_jpeg(
-                                src, args["x"], args["y"], args["width"], args["height"],
-                                frame.width, frame.height)
+                            pending_zoom = _tools.crop_roi_jpeg(src, args["x"], args["y"], args["width"],
+                                                                args["height"], frame.width, frame.height)
                         except ValueError as exc:
                             raise _SafeFailure("Could not zoom into the current screen frame.") from exc
                         meta_steps += 1
@@ -159,7 +160,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                     else:
                         turn_verbs.append(verb)
                         cached_uia = None if turn_actions else raw_uia
-                        if problem := await _act(session, result, verb, args, frame, cached_uia):
+                        if problem := await _act(session, result, verb, args, frame, cached_uia, norm=norm):
                             break
                         turn_actions.append(guard_action(verb, args, result.actions))
         except Exception as exc:

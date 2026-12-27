@@ -566,7 +566,7 @@ class SubGoalTests(EngineTestCase):
         # Turn 2: nudge set after failed click_element -> full-res.
         shrink_spy.assert_called_once_with(large_jpeg)
         self.assertLess(len(seen_jpegs[0]), len(large_jpeg))
-        self.assertEqual(Image.open(io.BytesIO(seen_jpegs[0])).size, (768, 432))
+        self.assertEqual(Image.open(io.BytesIO(seen_jpegs[0])).size, (1024, 576))
         self.assertEqual((self.prompts[0]["width"], self.prompts[0]["height"]), (1280, 720))
         self.assertEqual(seen_jpegs[1], large_jpeg)
         self.assertEqual(seen_jpegs[2], large_jpeg)

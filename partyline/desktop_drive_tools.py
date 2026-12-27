@@ -11,15 +11,15 @@ from dataclasses import dataclass
 from PIL import Image
 
 from .desktop_drive_commands import (
-    DEFAULT_ZOOM_H, DEFAULT_ZOOM_W, MAX_NOTE_TEXT, MIN_ZOOM_H, MIN_ZOOM_W, OVERLAY_SIZES,
-    OVERLAY_THEMES, _is_fence, clamp_coord, clamp_zoom_dim, diagnostic_verb, is_plain_text_line,
-    parse_command, validate_key, validate_overlay_payload)
+    DEFAULT_ZOOM_H, DEFAULT_ZOOM_W, MAX_NOTE_TEXT, MIN_ZOOM_H, MIN_ZOOM_W, OVERLAY_SIZES, OVERLAY_THEMES,
+    _is_fence, clamp_coord, clamp_zoom_dim, diagnostic_verb, is_plain_text_line, parse_command, validate_key,
+    validate_overlay_payload)
+from .desktop_drive_coords import scale_command_line, scale_tool_args
 from .desktop_drive_realtime_grammar import (
     REALTIME_MOTOR_TOOL_SPECS, REALTIME_TOOL_NAMES, REALTIME_TOOL_SPECS, REALTIME_TOOL_TO_VERB,
     format_tools_for_vendor, realtime_dispatch_ready, validate_realtime_tool)
 
-MIN_ROI_IMAGE_SIDE = 16
-MAX_TEXT_LEN = 4096
+MIN_ROI_IMAGE_SIDE, MAX_TEXT_LEN = 16, 4096
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,10 +30,9 @@ class ToolCall:
 
 TOOL_TO_VERB = {
     "click": "click", "double_click": "double", "move": "move", "drag": "drag", "scroll": "scroll",
-    "type_text": "type", "press_key": "press", "hold_key": "hold", "release_key": "release",
-    "wait": "wait", "zoom": "zoom", "note": "note", "say": "say", "ask": "ask",
-    "overlay": "overlay", "clear_overlay": "clear", "done": "done",
-    **REALTIME_TOOL_TO_VERB,
+    "type_text": "type", "press_key": "press", "hold_key": "hold", "release_key": "release", "wait": "wait",
+    "zoom": "zoom", "note": "note", "say": "say", "ask": "ask", "overlay": "overlay",
+    "clear_overlay": "clear", "done": "done", **REALTIME_TOOL_TO_VERB,
 }
 _PX = {"type": "integer", "description": "Full-screen X pixel coordinate (origin top left)."}
 _PY = {"type": "integer", "description": "Full-screen Y pixel coordinate (origin top left)."}
@@ -41,8 +40,7 @@ _NOTCH = {"type": "integer", "minimum": -100, "maximum": 100}
 _S = {"type": "string"}
 _TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
     ("click", "Click the mouse at full-screen coordinates (x, y).",
-     {"x": _PX, "y": _PY, "button": {"type": "string", "enum": ["left", "right", "middle"]}},
-     ["x", "y"]),
+     {"x": _PX, "y": _PY, "button": {"type": "string", "enum": ["left", "right", "middle"]}}, ["x", "y"]),
     ("double_click", "Double-click the left button at full-screen (x, y).", {"x": _PX, "y": _PY}, ["x", "y"]),
     ("move", "Move the pointer to full-screen (x, y).", {"x": _PX, "y": _PY}, ["x", "y"]),
     ("drag", "Drag from (x1, y1) to (x2, y2) in full-screen pixels.",
@@ -76,8 +74,7 @@ _TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
     *REALTIME_TOOL_SPECS,
 )
 _CORE_SPECS = tuple(spec for spec in _TOOL_SPECS if spec[0] not in REALTIME_TOOL_TO_VERB)
-_REALTIME_SPECS = (
-    *[spec for spec in _TOOL_SPECS if spec[0] in REALTIME_TOOL_NAMES], *REALTIME_MOTOR_TOOL_SPECS)
+_REALTIME_SPECS = (*[s for s in _TOOL_SPECS if s[0] in REALTIME_TOOL_NAMES], *REALTIME_MOTOR_TOOL_SPECS)
 
 
 def openai_tools(*, include_realtime: bool = True) -> list[dict]:
@@ -220,7 +217,7 @@ def crop_roi_jpeg(jpeg: bytes, x: int, y: int, box_w: int, box_h: int,
                             "image_width": img_w, "image_height": img_h}
 
 
-def shrink_planner_jpeg(jpeg: bytes, *, max_long_edge: int = 768, quality: int = 65) -> bytes:
+def shrink_planner_jpeg(jpeg: bytes, *, max_long_edge: int = 1024, quality: int = 72) -> bytes:
     """Downscale jpeg only when its longest edge exceeds max_long_edge; return unchanged on error."""
     if not isinstance(jpeg, (bytes, bytearray)) or not jpeg or max_long_edge <= 0:
         return jpeg
@@ -256,11 +253,12 @@ def usage_hook(session, settings):
 
 
 def decode_plan_item(kind, item, width, height, active_overlay, *,
-                     used_tools, has_output, plain_lines, logger):
+                     used_tools, has_output, plain_lines, logger, normalized_coords=False):
     if kind == "tool":
         plain_lines.clear()
         try:
-            return validate_tool_call(item.name, item.args, width, height, active_overlay=active_overlay)
+            args = scale_tool_args(item.name, item.args, width, height) if normalized_coords else item.args
+            return validate_tool_call(item.name, args, width, height, active_overlay=active_overlay)
         except ValueError:
             safe = item.name if isinstance(item.name, str) and item.name in TOOL_TO_VERB else "<unknown>"
             logger.warning("desktop drive invalid tool call name=%s", safe)
@@ -268,7 +266,8 @@ def decode_plan_item(kind, item, width, height, active_overlay, *,
     if used_tools:
         return None
     try:
-        parsed = parse_command(item, width, height, active_overlay=active_overlay)
+        line = scale_command_line(item, width, height) if normalized_coords else item
+        parsed = parse_command(line, width, height, active_overlay=active_overlay)
     except ValueError:
         logger.warning("desktop drive unparsed planner line verb=%r", diagnostic_verb(item))
         if has_output or not is_plain_text_line(item):
