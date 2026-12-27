@@ -6,7 +6,7 @@ from pathlib import Path
 
 from . import storage_survey as survey
 from .agent_connection import connection_directory
-from .mcp_attach import CONFIG_SUFFIX
+from .mcp_attach import ANTIGRAVITY_DIR_SUFFIX, CONFIG_SUFFIX
 from .storage_removal import RetainedEntries, remove_contents
 from .storage_recovery_accounting import RecoveryAccounting
 from .storage_recovery_space import RecoverySpaceError
@@ -68,7 +68,7 @@ def clean_attachments(db, report, ident=None, *, purging=False):
     base = connection_directory(db.path)
     paths = []
     if not base.is_symlink() and base.is_dir():
-        paths = ([base / (ident + suffix) for suffix in ('.json', CONFIG_SUFFIX)]
+        paths = ([base / (ident + suffix) for suffix in ('.json', CONFIG_SUFFIX, ANTIGRAVITY_DIR_SUFFIX)]
                  if ident else sorted(base.iterdir()))
     for kind, home in sweeps.track(homes + [(None, path) for path in paths], report):
         if kind is None:
@@ -98,8 +98,11 @@ def clean_attachments(db, report, ident=None, *, purging=False):
 
 
 def clean_connection(db, report, path, ident):
-    suffix = CONFIG_SUFFIX if path.name.endswith(CONFIG_SUFFIX) else '.json'
-    if not path.name.endswith(suffix) or path.is_symlink() or not path.is_file():
+    suffix = next((item for item in (ANTIGRAVITY_DIR_SUFFIX, CONFIG_SUFFIX, '.json')
+                   if path.name.endswith(item)), None)
+    if suffix is None or path.is_symlink():
+        return
+    if not (path.is_dir() if suffix == ANTIGRAVITY_DIR_SUFFIX else path.is_file()):
         return
     owner = path.name[:-len(suffix)]
     if ident and owner != ident:

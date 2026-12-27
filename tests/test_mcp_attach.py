@@ -18,9 +18,11 @@ from partyline.adapters.base import Adapter as BaseAdapter
 from partyline.adapters.bundled.claude.adapter import PartylineAdapter as ClaudeAdapter
 from partyline.adapters.bundled.codex.adapter import PartylineAdapter as CodexAdapter
 from partyline.adapters.bundled.opencode.v2 import PartylineAdapter as OpenCodeAdapter
+from partyline import handover_mcp
 from partyline.agent_connection import provision_connection, remove_connection
 from partyline.mcp_attach import (
-    claude_command, codex_overrides, config_path, opencode_config_content, remove_config,
+    antigravity_command, antigravity_dir, claude_command, codex_overrides, config_path,
+    opencode_config_content, remove_config,
 )
 
 
@@ -107,6 +109,136 @@ class McpConfigFileTests(unittest.TestCase):
     def test_invalid_attachment_id_is_refused(self):
         with self.assertRaises(ValueError):
             config_path(self.db, "../escape")
+
+
+class AntigravityConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.db = str(self.root / "test.db")
+        self.att = {"id": "agy-one", "conv_id": "line-one", "name": "lead", "adapter": "antigravity",
+                    "command": ["agy"], "cwd": str(self.root), "api_token": "private-test-token",
+                    "hook_url": "http://0.0.0.0:8643/api/hooks/a"}
+        self.dir = antigravity_dir(self.db, "agy-one")
+        self.config = self.dir / ".agents" / "mcp_config.json"
+
+    def test_provision_writes_a_private_workspace_and_detach_removes_it(self):
+        for _ in range(2):  # a resume provisions again over the existing directory
+            provision_connection(self.db, self.att)
+            self.assertEqual(self.att["antigravity_mcp_dir"], str(self.dir))
+            for path, mode in ((self.dir, 0o700), (self.config.parent, 0o700), (self.config, 0o600)):
+                self.assertEqual(path.stat().st_mode & 0o777, mode)
+                path.chmod(0o755)
+        self.assertEqual(self.config.read_text(), Path(self.att["mcp_config"]).read_text())
+        self.assertNotIn(self.att["api_token"], self.config.read_text())
+        self.assertEqual(os.listdir(self.config.parent), ["mcp_config.json"])
+        remove_connection(self.db, "agy-one")
+        self.assertFalse(self.dir.exists())
+        self.assertEqual(list(self.dir.parent.iterdir()), [])
+        remove_config(self.db, "agy-one")  # idempotent
+
+    def test_other_adapters_get_no_antigravity_workspace(self):
+        self.att["adapter"] = "claude"
+        provision_connection(self.db, self.att)
+        self.assertFalse(self.dir.exists())
+        self.assertNotIn("antigravity_mcp_dir", self.att)
+
+    def test_symlinks_are_replaced_or_unlinked_but_never_followed(self):
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "keep").write_text("keep")
+        provision_connection(self.db, self.att)
+        remove_config(self.db, "agy-one")
+        self.dir.symlink_to(outside)
+        remove_config(self.db, "agy-one")
+        self.assertFalse(self.dir.is_symlink())
+        self.dir.symlink_to(outside)
+        provision_connection(self.db, self.att)
+        self.assertFalse(self.dir.is_symlink())
+        self.config.unlink()
+        self.config.parent.rmdir()
+        self.config.parent.symlink_to(outside)
+        provision_connection(self.db, self.att)
+        self.assertFalse(self.config.parent.is_symlink())
+        (self.dir / "link").symlink_to(outside)
+        remove_connection(self.db, "agy-one")
+        self.assertFalse(self.dir.exists())
+        self.assertEqual([path.name for path in outside.iterdir()], ["keep"])
+
+    def test_failed_removal_does_not_break_detach(self):
+        provision_connection(self.db, self.att)
+        with patch("partyline.mcp_attach.shutil.rmtree", side_effect=PermissionError("busy")), \
+             self.assertLogs("partyline.mcp_attach", "WARNING"):
+            remove_connection(self.db, "agy-one")
+        self.assertFalse(config_path(self.db, "agy-one").exists())
+
+    def test_handover_recognizes_the_partyline_server(self):
+        provision_connection(self.db, self.att)
+        adapter = type("Live", (), {"att": self.att,
+                                    "spawn_argv": antigravity_command(["agy", "-c"], self.att)})()
+        found = handover_mcp.commands(adapter)
+        self.assertEqual(found, [[sys.executable, "-P", "-m", "partyline.mcp"]])
+        self.assertTrue(handover_mcp.matches(found[0], found))
+
+
+class AntigravityMergeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        (self.root / "real").mkdir()
+        self.cwd, self.mcp = str(self.root / "cwd"), str(self.root / "mcp")
+        for link in (self.cwd, self.mcp):
+            Path(link).symlink_to(self.root / "real")
+        self.att = {"cwd": self.cwd, "antigravity_mcp_dir": self.mcp}
+        self.trusted = [self.cwd, str(self.root / "real"), self.mcp]
+
+    def settings(self, cmd):
+        return json.loads(cmd[cmd.index("--settings") + 1])
+
+    def test_adds_directory_and_deduplicated_trust(self):
+        cmd = antigravity_command(["agy"], self.att)
+        self.assertEqual(cmd[:4], ["agy", "--add-dir", self.mcp, "--settings"])
+        self.assertEqual(self.settings(cmd), {"trustedWorkspaces": self.trusted})
+        self.assertEqual(antigravity_command(cmd, self.att), cmd)
+
+    def test_partial_attachments(self):
+        self.assertEqual(antigravity_command(["agy"], {}), ["agy"])
+        self.assertNotIn("--add-dir", antigravity_command(["agy"], {"cwd": self.cwd}))
+        cmd = antigravity_command(["agy"], {"antigravity_mcp_dir": self.mcp})
+        self.assertEqual(self.settings(cmd)["trustedWorkspaces"], [self.mcp, str(self.root / "real")])
+
+    def test_add_dir_is_not_repeated_and_user_directories_stay(self):
+        for given in (["--add-dir", self.mcp], ["--add-dir=" + self.mcp]):
+            cmd = antigravity_command(["agy", *given], self.att)
+            self.assertEqual(sum(arg.startswith("--add-dir") for arg in cmd), 1)
+        cmd = antigravity_command(["agy", "--add-dir", "/user"], self.att)
+        self.assertEqual(cmd[:5], ["agy", "--add-dir", "/user", "--add-dir", self.mcp])
+
+    def test_inline_settings_keep_user_keys_and_trust(self):
+        user = {"model": "x", "trustedWorkspaces": ["/user", self.cwd]}
+        want = {"model": "x", "trustedWorkspaces": ["/user", *self.trusted]}
+        cmd = antigravity_command(["agy", "--settings", json.dumps(user), "-i", "hi"], self.att)
+        self.assertEqual((cmd[1], json.loads(cmd[2]), cmd[3:5]), ("--settings", want, ["-i", "hi"]))
+        cmd = antigravity_command(["agy", "--settings=" + json.dumps(user)], self.att)
+        self.assertEqual(json.loads(cmd[1].removeprefix("--settings=")), want)
+        self.assertNotIn("--settings", cmd)
+
+    def test_settings_file_is_read_inline_and_never_written(self):
+        source = self.root / "real" / "user.json"
+        source.write_text('{"model": "x"}')
+        for value in (str(source), "user.json"):  # relative to the process's cwd
+            with self.subTest(value=value):
+                cmd = antigravity_command(["agy", "--settings", value], self.att)
+                self.assertEqual(self.settings(cmd), {"model": "x", "trustedWorkspaces": self.trusted})
+                self.assertEqual(source.read_text(), '{"model": "x"}')
+
+    def test_unusable_settings_are_left_for_agy_to_report(self):
+        for value in ("missing.json", "{bad", '{"trustedWorkspaces": "all"}'):
+            with self.subTest(value=value):
+                cmd = antigravity_command(["agy", "--settings", value], self.att)
+                self.assertEqual(cmd, ["agy", "--settings", value, "--add-dir", self.mcp])
 
 
 class ClaudeMergeTests(unittest.TestCase):

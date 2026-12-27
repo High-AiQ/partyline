@@ -61,6 +61,8 @@ def read_paths(adapter, environment):
             roots.append(root)
     if connection := adapter.att.get('_agent_connection_file'):
         roots.append(Path(connection))
+    if mcp_dir := adapter.att.get('antigravity_mcp_dir'):
+        roots.append(Path(mcp_dir))
     if adapter.kind == 'grok':
         from .adapters.bundled.grok.turn_hooks import hook_file, hooks_paths_file
         session = getattr(adapter, '_session_id', adapter.att['id'])

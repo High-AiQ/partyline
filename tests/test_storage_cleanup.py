@@ -35,6 +35,28 @@ class CleanupTest(CleanupFixture):
         self.assertFalse(orphan.exists())
         self.assertEqual(list(Path(self.db.path + '.agent-connections').iterdir()), [])
 
+    def test_antigravity_mcp_directories_follow_their_attachment(self):
+        folder = Path(self.db.path + '.agent-connections')
+        outside = Path(self.directory.name) / 'outside'
+        outside.mkdir()
+        (outside / 'keep').write_text('keep')
+        self.att('running', 'running')
+        for ident in ('running', 'lost', 'stopped', 'other'):
+            agents = folder / f'{ident}.agy-mcp' / '.agents'
+            agents.mkdir(parents=True)
+            (agents / 'mcp_config.json').write_text('config')
+            (agents / 'link').symlink_to(outside)
+        (folder / 'linked.agy-mcp').symlink_to(outside)
+        gc.cleanup(self.db, attachment_id='stopped')
+        self.assertFalse((folder / 'stopped.agy-mcp').exists())
+        self.assertTrue((folder / 'other.agy-mcp').exists())
+        report = gc.cleanup(self.db)
+        self.assertIn(str(folder / 'lost.agy-mcp'), report['removed'])
+        self.assertEqual({path.name for path in folder.glob('*.agy-mcp')},
+                         {'running.agy-mcp', 'linked.agy-mcp'})
+        self.assertTrue((folder / 'running.agy-mcp' / '.agents' / 'mcp_config.json').exists())
+        self.assertEqual((outside / 'keep').read_text(), 'keep')
+
     def test_a_stopped_pi_process_keeps_the_session_pinned_to_its_attachment(self):
         """pi records no session id: its session is pinned to the attachment and lives in the home.
 

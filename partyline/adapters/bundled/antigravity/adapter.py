@@ -8,7 +8,6 @@ tool-free `PLANNER_RESPONSE` ends them once background tasks settle.
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import re
 import time
@@ -23,6 +22,7 @@ from partyline.adapters.bundled.antigravity import interrupt as interrupts
 from partyline.adapters.compaction import is_compaction_record
 from partyline.adapters.turn_usage import TurnUsage
 from partyline.interrupts import InterruptStatus
+from partyline.mcp_attach import antigravity_command
 from partyline.turn_usage_parse import AntigravityTurns
 from partyline.adapters.bundled.antigravity.conversation_log import conversation_from_log, log_mark
 from partyline.adapters.bundled.antigravity.wakes import Wake, WakeSettlement
@@ -161,15 +161,14 @@ class PartylineAdapter(TurnUsage, WakeSettlement, Adapter):
         """One log file per attachment — the conversation id cannot be ambiguous."""
         return os.path.join(LOG_ROOT, self.att["id"] + ".log")
 
+    def mcp_argv(self, cmd: list[str]) -> list[str]:
+        return antigravity_command(cmd, self.att)
+
     def build_command(self) -> list[str]:
         cmd = list(self.att["command"]) or ["agy"]
         if "--log-file" not in cmd:
             cmd += ["--log-file", self.log_path()]
-        if (cwd := self.att.get("cwd")) and not any(
-            arg == "--settings" or arg.startswith("--settings=") for arg in cmd
-        ):
-            paths = list(dict.fromkeys((str(cwd), os.path.realpath(str(cwd)))))
-            cmd += ["--settings", json.dumps({"trustedWorkspaces": paths})]
+        cmd = self.mcp_argv(cmd)
         if self.resume and self.att.get("cli_session"):
             if "--conversation" not in cmd:
                 cmd += ["--conversation", str(self.att["cli_session"])]
