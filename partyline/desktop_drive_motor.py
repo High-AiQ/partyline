@@ -5,7 +5,7 @@ import inspect
 import json
 import logging
 import time
-from contextlib import aclosing, suppress
+from contextlib import aclosing, asynccontextmanager, suppress
 
 from . import desktop_drive_tools as _tools
 from .desktop_drive_commands import MAX_OVERLAY_TEXT
@@ -41,6 +41,26 @@ __all__ = ["MAX_REPEAT_ANY", "MAX_STAGNANT_REPEATS", "RepeatGuard", "_NEAR_PX", 
 
 class SafeFailure(RuntimeError):
     pass
+
+
+@asynccontextmanager
+async def supervisor_lease(session, settings, *, loading_hud: str | None = None):
+    """Acquire and release an idle-managed local model lease when planner_model is openai-compatible."""
+    supervisor = getattr(getattr(session, "hub", None), "realtime_supervisor", None)
+    lease = None
+    if supervisor and settings.planner_model.startswith("openai-compatible:"):
+        kw = {}
+        if loading_hud:
+            async def status(_text):
+                await session.hud("driving", loading_hud)
+            kw["on_status"] = status
+        lease = await supervisor.acquire(settings.planner_model, settings.planner_base_url, **kw)
+    try:
+        yield lease
+    finally:
+        if lease is not None:
+            with suppress(Exception):
+                await supervisor.release(lease)
 
 def clip_overlay(text: str) -> str:
     s = text.strip()
@@ -205,61 +225,53 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
     settings = resolve_motor_settings(settings)
     if getattr(session, "record_usage", None) and getattr(settings, "motor_model", "same") != "same":
         on_usage = _tools.usage_hook(session, settings)
-    tracker, lease = MotorTracker(), None
-    supervisor = getattr(getattr(session, "hub", None), "realtime_supervisor", None)
+    tracker = MotorTracker()
     ws = MotorSocket.for_run(settings, stream_plan)  # One persistent socket per OpenAI run.
     logger.info("desktop drive motor start model=%s transport=%s",
                 settings.planner_model, "ws" if ws else "https")
     try:
-        if supervisor and settings.planner_model.startswith("openai-compatible:"):
-            async def status(_text):
-                await session.hud("driving", "Loading vision model…")
-            lease = await supervisor.acquire(settings.planner_model, settings.planner_base_url,
-                                             on_status=status)
-        await session.set_capture_profile(**RT_PROFILE)
-        await session.hud("driving", objective)
-        while not max_ticks or ticks < max_ticks:
-            frame, jpeg = await _next_frame(session, last_seq)
-            last_seq, began = frame.seq, time.monotonic()
-            feedback = await asyncio.to_thread(tracker.observe, jpeg, frame.seq, last)
-            try:
-                outcome, actions = await _tick(client, session, settings, objective, result, frame, jpeg,
-                                               session.drain_steering(), last, on_usage, ws, feedback)
-            except SafeFailure:
-                last = []  # the previous actions were already accounted for by observe
-                bad += 1
-                if bad >= _MAX_BAD_TICKS:
-                    raise
-                continue
-            bad, last = 0, [[a["verb"], a["args"]] for a in actions]
-            result.actions.extend(actions)
-            del result.actions[:-200]
-            ticks, now = ticks + 1, time.monotonic()
-            spent += now - began
-            if ticks == 1 or ticks % 5 == 0 or tracker.stagnant >= 2 or outcome is not None:
-                logger.info("desktop drive motor tick=%d ms=%d hz=%.1f frame_age_ms=%d "
-                            "changed=%s diff=%.2f actions=%s",
-                            ticks, (now - began) * 1000, ticks / max(now - started, 1e-6),
-                            max(0, (time.time() - getattr(frame, "ts", time.time())) * 1000),
-                            feedback["changed"], feedback["diff_pct"] or 0, last)
-            if outcome == "planner":
-                return RESUME_PLANNER, False
-            if outcome is not None:
-                text = outcome[1]
-                if outcome[0] == "ask":
-                    return await pause_for_input(session, text)
-                return await finish_step(session, text, record=not same_reply(result.said, text, True),
-                                         show_overlay=show_overlay)
-            if now - hud_at >= _HUD_EVERY_S:
-                hud_at = now
-                await session.hud("driving", objective)
-        return RESUME_PLANNER, False
+        async with supervisor_lease(session, settings, loading_hud="Loading vision model…"):
+            await session.set_capture_profile(**RT_PROFILE)
+            await session.hud("driving", objective)
+            while not max_ticks or ticks < max_ticks:
+                frame, jpeg = await _next_frame(session, last_seq)
+                last_seq, began = frame.seq, time.monotonic()
+                feedback = await asyncio.to_thread(tracker.observe, jpeg, frame.seq, last)
+                try:
+                    outcome, actions = await _tick(client, session, settings, objective, result, frame, jpeg,
+                                                   session.drain_steering(), last, on_usage, ws, feedback)
+                except SafeFailure:
+                    last = []  # the previous actions were already accounted for by observe
+                    bad += 1
+                    if bad >= _MAX_BAD_TICKS:
+                        raise
+                    continue
+                bad, last = 0, [[a["verb"], a["args"]] for a in actions]
+                result.actions.extend(actions)
+                del result.actions[:-200]
+                ticks, now = ticks + 1, time.monotonic()
+                spent += now - began
+                if ticks == 1 or ticks % 5 == 0 or tracker.stagnant >= 2 or outcome is not None:
+                    logger.info("desktop drive motor tick=%d ms=%d hz=%.1f frame_age_ms=%d "
+                                "changed=%s diff=%.2f actions=%s",
+                                ticks, (now - began) * 1000, ticks / max(now - started, 1e-6),
+                                max(0, (time.time() - getattr(frame, "ts", time.time())) * 1000),
+                                feedback["changed"], feedback["diff_pct"] or 0, last)
+                if outcome == "planner":
+                    return RESUME_PLANNER, False
+                if outcome is not None:
+                    text = outcome[1]
+                    if outcome[0] == "ask":
+                        return await pause_for_input(session, text)
+                    return await finish_step(session, text, record=not same_reply(result.said, text, True),
+                                             show_overlay=show_overlay)
+                if now - hud_at >= _HUD_EVERY_S:
+                    hud_at = now
+                    await session.hud("driving", objective)
+            return RESUME_PLANNER, False
     finally:
         logger.info("desktop drive motor summary ticks=%d elapsed_ms=%d",
                     ticks, (time.monotonic() - started) * 1000)
-        if lease is not None:
-            with suppress(Exception):
-                await supervisor.release(lease)
         session.realtime_active = False
         if ws is not None:
             await ws.close()

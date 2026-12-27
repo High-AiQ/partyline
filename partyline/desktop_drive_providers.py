@@ -8,6 +8,7 @@ import json
 from contextlib import suppress
 from urllib.parse import quote, urlsplit, urlunsplit
 
+from .desktop_drive_coords import uses_normalized_coords
 from .desktop_drive_realtime_grammar import planner_grammar, realtime_dispatch_ready
 from .desktop_drive_settings import key_for
 from .desktop_drive_stream_parser import OPENAI_RESPONSE_ERRORS, StreamParser
@@ -22,7 +23,17 @@ class MissingProviderKeyError(ValueError):
         super().__init__(f"missing provider key for {vendor}")
 
 
-def _zoom_caption(region: dict | None) -> str:
+def _zoom_caption(region: dict | None, *, normalized: bool = False) -> str:
+    if normalized:
+        if not isinstance(region, dict):
+            return ("Zoomed high-resolution crop. Still use full-screen 0..1000 normalized "
+                    "coordinates for all actions.")
+        x, y, w, h = region.get("x", 0), region.get("y", 0), region.get("width", 0), region.get("height", 0)
+        return (
+            f"Zoomed high-resolution crop covering full-screen native rectangle x={x}, y={y}, width={w}, "
+            f"height={h}. Emit all click, drag, scroll, and zoom coordinates in full-screen 0..1000 "
+            "normalized coordinates."
+        )
     if not isinstance(region, dict):
         return "Zoomed high-resolution crop. Still use full-screen pixel coordinates for all actions."
     x, y, w, h = region.get("x", 0), region.get("y", 0), region.get("width", 0), region.get("height", 0)
@@ -51,7 +62,8 @@ def _request(
         raise MissingProviderKeyError(vendor)
     rt_ready = realtime_dispatch_ready()
     grammar = planner_grammar(include_realtime=rt_ready) if system_prompt is None else system_prompt
-    caption = _zoom_caption(zoom_region) if zoom_b64 else None
+    is_norm = uses_normalized_coords(settings.planner_model)
+    caption = _zoom_caption(zoom_region, normalized=is_norm) if zoom_b64 else None
     tools = tools_for_vendor(vendor, include_realtime=rt_ready) if tools_override is None else tools_override
     z_txt = {"openai": "input_text", "gemini": None}.get(vendor, "text")
     zoom_items = ([{"text": caption} if z_txt is None else {"type": z_txt, "text": caption},

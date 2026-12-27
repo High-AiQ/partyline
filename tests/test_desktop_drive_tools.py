@@ -22,6 +22,7 @@ from partyline.desktop_drive_tools import (
     gemini_tools,
     openai_tools,
     realtime_tools_for_vendor,
+    shrink_planner_jpeg,
     tools_for_vendor,
     validate_tool_call,
 )
@@ -211,6 +212,7 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
         for args in (
             {"x": 10, "y": 10, "dx": 0, "dy": 10001},
             {"x": 10, "y": 10, "dx": -10001, "dy": 0},
+            {"x": 10, "y": 10, "dy": 10**400},
             {"x": 10, "y": 10, "dy": float("nan")},
             {"x": 10, "y": 10, "dy": float("inf")},
             {"x": 10, "y": 10, "dy": True},
@@ -283,3 +285,15 @@ class CropRoiTests(unittest.TestCase):
                                 (tiny, 8, 8), (jpeg, 0, 600)):
             with self.assertRaises(ValueError):
                 crop_roi_jpeg(bad_bytes, 10, 10, 200, 200, w, h)
+
+    def test_shrink_planner_jpeg_downscales_only_large_images(self):
+        large = make_test_jpeg(1920, 1080)
+        shrunk = shrink_planner_jpeg(large)
+        self.assertLess(len(shrunk), len(large))
+        with Image.open(io.BytesIO(shrunk)) as img:
+            self.assertEqual(img.size, (1024, 576))
+
+        small = make_test_jpeg(640, 480)
+        self.assertIs(shrink_planner_jpeg(small), small)
+        for bad in (b"", b"not-a-jpeg", make_test_jpeg(8, 8)):
+            self.assertIs(shrink_planner_jpeg(bad), bad)

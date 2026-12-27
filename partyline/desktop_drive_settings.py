@@ -15,6 +15,9 @@ KEYS = {
     "openrouter": ("OPENROUTER_API_KEY",),
     "openai-compatible": (),
 }
+DEFAULT_LOCAL_PLANNER_URL = "http://127.0.0.1:8125"
+LOCAL_PLANNER_VLM_MODEL = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct"
+LOCAL_PLANNER_VLM_8B_MODEL = "openai-compatible:Qwen/Qwen3-VL-8B-Instruct-FP8"
 PLANNERS = (
     "openai:gpt-6-luna",
     "openai:gpt-6.1-terra",
@@ -30,6 +33,8 @@ PLANNERS = (
     "openrouter:anthropic/claude-haiku-5.5",
     "openrouter:openai/gpt-6-luna",
     "openrouter:google/gemini-helium",
+    LOCAL_PLANNER_VLM_MODEL,
+    LOCAL_PLANNER_VLM_8B_MODEL,
     "openai-compatible:local",
 )
 DECIDERS = (
@@ -49,6 +54,8 @@ LEGACY_MOTOR_VLM_MODEL = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct"
 LOCAL_MOTOR_VLM_MODEL = LEGACY_MOTOR_VLM_MODEL  # Back-compat alias for external test imports.
 LOCAL_REALTIME_DEFAULTS = {
     LOCAL_NEMOTRON_MODEL: DEFAULT_LOCAL_NEMOTRON_URL,
+    LOCAL_PLANNER_VLM_MODEL: DEFAULT_LOCAL_PLANNER_URL,
+    LOCAL_PLANNER_VLM_8B_MODEL: DEFAULT_LOCAL_PLANNER_URL,
 }
 MOTOR_MODELS = (
     "same",
@@ -138,10 +145,20 @@ def realtime_stt_streaming_enabled(settings: "DriveSettings") -> bool:
     return settings.realtime_stt_streaming and realtime_stt_configured(settings)
 
 
+def _resolve_compatible_url(model: str, base_url: str | None, autofill: bool,
+                            msg: str) -> str | None:
+    if model.split(":", 1)[0] == "openai-compatible" and not base_url:
+        if autofill and (default_url := LOCAL_REALTIME_DEFAULTS.get(model)):
+            return default_url
+        raise ValueError(msg)
+    return base_url
+
+
 def local_realtime_targets(settings: "DriveSettings | None" = None) -> dict[str, str | None]:
     targets: dict[str, str | None] = dict(LOCAL_REALTIME_DEFAULTS)
     if settings:
-        for model, url in ((settings.realtime_stt_model, settings.realtime_stt_base_url),
+        for model, url in ((settings.planner_model, settings.planner_base_url),
+                           (settings.realtime_stt_model, settings.realtime_stt_base_url),
                            (settings.motor_model, settings.motor_base_url)):
             if model.startswith("openai-compatible:"):
                 targets[model] = url or LOCAL_REALTIME_DEFAULTS.get(model)
@@ -175,42 +192,23 @@ class DriveSettings(BaseModel):
 
     @model_validator(mode="after")
     def validate_provider(self):
-        provider = self.planner_model.split(":", 1)[0]
-        if provider not in (*KEYS, "fake"):
-            raise ValueError("unsupported planner")
-        if provider == "openai-compatible" and not self.planner_base_url:
-            raise ValueError("compatible planners require a base URL")
-        _validate_base_url(self.planner_base_url)
-
-        if self.decision_model not in ("local", "fake"):
-            dec_provider = self.decision_model.split(":", 1)[0]
-            if dec_provider not in (*KEYS, "fake"):
-                raise ValueError("unsupported decision model")
-            if dec_provider == "openai-compatible" and not self.decision_base_url:
-                raise ValueError("compatible decision models require a base URL")
-        _validate_base_url(self.decision_base_url)
-
-        if self.realtime_stt_model not in ("off", "fake"):
-            rt_provider = self.realtime_stt_model.split(":", 1)[0]
-            if rt_provider not in (*REALTIME_STT_PROVIDERS, "fake"):
-                raise ValueError("unsupported realtime transcription model")
-            if rt_provider == "openai-compatible" and not self.realtime_stt_base_url:
-                if default_url := LOCAL_REALTIME_DEFAULTS.get(self.realtime_stt_model):
-                    self.realtime_stt_base_url = default_url
-                else:
-                    raise ValueError("compatible realtime transcription models require a base URL")
-        _validate_base_url(self.realtime_stt_base_url, allow_ws=True)
-
-        if self.motor_model not in ("same", "fake"):
-            motor_provider = self.motor_model.split(":", 1)[0]
-            if motor_provider not in (*KEYS, "fake"):
-                raise ValueError("unsupported motor model")
-            if motor_provider == "openai-compatible" and not self.motor_base_url:
-                if default_url := LOCAL_REALTIME_DEFAULTS.get(self.motor_model):
-                    self.motor_base_url = default_url
-                else:
-                    raise ValueError("compatible motor models require a base URL")
-        _validate_base_url(self.motor_base_url)
+        for field, url_field, autofill, off_vals, allowed, allow_ws, label in (
+            ("planner_model", "planner_base_url", True, (), (*KEYS, "fake"), False, "planner"),
+            ("decision_model", "decision_base_url", False, ("local", "fake"), (*KEYS, "fake"), False,
+             "decision model"),
+            ("realtime_stt_model", "realtime_stt_base_url", True, ("off", "fake"),
+             (*REALTIME_STT_PROVIDERS, "fake"), True, "realtime transcription model"),
+            ("motor_model", "motor_base_url", True, ("same", "fake"), (*KEYS, "fake"), False,
+             "motor model"),
+        ):
+            model = getattr(self, field)
+            if model not in off_vals:
+                if model.split(":", 1)[0] not in allowed:
+                    raise ValueError(f"unsupported {label}")
+                setattr(self, url_field, _resolve_compatible_url(
+                    model, getattr(self, url_field), autofill,
+                    f"compatible {label}s require a base URL"))
+            _validate_base_url(getattr(self, url_field), allow_ws=allow_ws)
         return self
 
     def save(self, db, owner):
@@ -236,8 +234,7 @@ class DriveSettings(BaseModel):
             if isinstance(data.get(url_key), str) and _bad_port(urlsplit(data[url_key])):
                 data[url_key] = None
                 model = str(data.get(model_key, ""))
-                autofills = model_key in ("realtime_stt_model", "motor_model")
-                autofills = autofills and model in LOCAL_REALTIME_DEFAULTS
+                autofills = model_key != "decision_model" and model in LOCAL_REALTIME_DEFAULTS
                 if model.startswith("openai-compatible:") and not autofills:
                     data.pop(model_key, None)  # Without a URL (or default to fill) the field default applies.
         try:

@@ -45,6 +45,7 @@ from partyline.desktop_drive_session import DriveSession
 from partyline.desktop_drive_settings import (
     LOCAL_MOTOR_VLM_MODEL,
     LOCAL_NEMOTRON_MODEL,
+    LOCAL_PLANNER_VLM_MODEL,
     DriveSettings,
 )
 from tests.test_desktop_drive_engine import frame, packet
@@ -2010,15 +2011,21 @@ class LocalRealtimeSupervisorTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.dict(os.environ, {
             "PARTYLINE_NEMOTRON_REALTIME_CMD": "/bin/echo nemotron",
-            "PARTYLINE_LOCAL_VLM_CMD": "/bin/echo env-vlm",
+            "PARTYLINE_LOCAL_PLANNER_CMD": "/bin/echo env-planner",
             "PARTYLINE_REALTIME_STT_LAUNCHERS": json.dumps({
                 LOCAL_MOTOR_VLM_MODEL: ["/bin/echo", "mapped-vlm"],
             }),
         }, clear=True):
             self.assertEqual(resolve_launcher(LOCAL_MOTOR_VLM_MODEL), ["/bin/echo", "mapped-vlm"])
             self.assertEqual(resolve_launcher(LOCAL_NEMOTRON_MODEL), ["/bin/echo", "nemotron"])
-        with patch.dict(os.environ, {"PARTYLINE_LOCAL_VLM_CMD": "/bin/echo env-vlm"}, clear=True):
-            self.assertIsNone(resolve_launcher(LOCAL_MOTOR_VLM_MODEL))
+        with patch.dict(os.environ, {"PARTYLINE_LOCAL_PLANNER_CMD": "/bin/echo env-planner"}, clear=True):
+            self.assertEqual(resolve_launcher(LOCAL_PLANNER_VLM_MODEL), ["/bin/echo", "env-planner"])
+        with patch.dict(os.environ, {}, clear=True):
+            with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
+                self.assertEqual(resolve_launcher(LOCAL_PLANNER_VLM_MODEL),
+                                 ["/mnt/ai/run-qwen3-vl-planner.sh"])
+            with patch("os.path.isfile", return_value=False):
+                self.assertIsNone(resolve_launcher(LOCAL_PLANNER_VLM_MODEL))
 
     async def test_on_demand_spawn_idle_unload_reuse_and_shutdown(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -519,3 +519,159 @@ class SubGoalTests(EngineTestCase):
     def ack_without_boundary(self, message):
         """Acknowledge a command while leaving the last frame marked as unseen."""
         self.session.pending[message.cmd_id].set_result(message.ok)
+
+    async def test_uia_rich_subgoal_uses_lighter_jpeg_except_zoom_nudge_and_voice(self):
+        import io
+        from PIL import Image
+        from partyline.desktop_drive_tools import shrink_planner_jpeg
+
+        buf = io.BytesIO()
+        Image.new("RGB", (1280, 720), "navy").save(buf, "JPEG", quality=92)
+        large_jpeg = buf.getvalue()
+        meta = decode_binary(frame(self.session.id, 1))[0]
+        meta = SimpleNamespace(**{**vars(meta), "width": 1280, "height": 720})
+        self.session.latest = (meta, large_jpeg)
+        self.session.frame_for_turn.return_value = self.session.latest
+
+        rich_elements = [{"role": "Button", "name": f"Item {i}", "cx": 10 + i, "cy": 20} for i in range(10)]
+        socket = self.session.device["socket"]
+        orig_send = socket.send_json
+
+        async def send_rich(message):
+            if message["type"] == "drive_uia_request":
+                resolve_uia(self.session, {"req_id": message["req_id"], "ok": True,
+                                           "window": {"title": "Rich"}, "elements": rich_elements})
+                return
+            await orig_send(message)
+
+        socket.send_json = send_rich
+        seen_jpegs = []
+        replies = [
+            [ToolCall("zoom", {"x": 640, "y": 360, "width": 320, "height": 240})],
+            [ToolCall("click_element", {"name": "Missing"})],
+            ['done "ok"\n'],
+        ]
+
+        async def plan(_client, _settings, prompt, jpeg, **options):
+            self.prompts.append(json.loads(prompt))
+            seen_jpegs.append(jpeg)
+            yield replies[len(seen_jpegs) - 1][0]
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_tools.shrink_planner_jpeg",
+                      wraps=shrink_planner_jpeg) as shrink_spy:
+            result = await self.session.run(text="inspect", goal=AGENT)
+        self.assertTrue(result.ok, result.summary)
+        # Turn 0: UIA-rich without zoom/nudge -> downscaled; Turn 1: active_zoom -> full-res;
+        # Turn 2: nudge set after failed click_element -> full-res.
+        shrink_spy.assert_called_once_with(large_jpeg)
+        self.assertLess(len(seen_jpegs[0]), len(large_jpeg))
+        self.assertEqual(Image.open(io.BytesIO(seen_jpegs[0])).size, (1024, 576))
+        self.assertEqual((self.prompts[0]["width"], self.prompts[0]["height"]), (1280, 720))
+        self.assertEqual(seen_jpegs[1], large_jpeg)
+        self.assertEqual(seen_jpegs[2], large_jpeg)
+
+        # Voice mode never downscales even if called with large frame.
+        seen_jpegs.clear()
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_tools.shrink_planner_jpeg") as voice_shrink:
+            replies[:] = [['done "voice"\n']]
+            res_voice = await self.session.run(text="hello", goal=SubGoal())
+        self.assertTrue(res_voice.ok)
+        voice_shrink.assert_not_called()
+        self.assertEqual(seen_jpegs[0], large_jpeg)
+
+    async def test_local_vlm_planner_acquires_and_releases_supervisor_lease(self):
+        from partyline.desktop_drive_settings import LOCAL_PLANNER_VLM_MODEL
+
+        acquired, released = [], []
+
+        class FakeSupervisor:
+            async def acquire(self, model, base_url):
+                acquired.append((model, base_url))
+                return model
+
+            async def release(self, lease):
+                released.append(lease)
+
+        self.session.hub.realtime_supervisor = FakeSupervisor()
+        self.session.db.get_setting.return_value = json.dumps({
+            "planner_model": LOCAL_PLANNER_VLM_MODEL, "decision_model": "local",
+        })
+        res = await self.drive(['done "ok"\n'])
+        self.assertTrue(res.ok, res.summary)
+        self.assertEqual(acquired, [(LOCAL_PLANNER_VLM_MODEL, "http://127.0.0.1:8125")])
+        self.assertEqual(released, [LOCAL_PLANNER_VLM_MODEL])
+
+        # Release still runs on planner failure.
+        acquired.clear()
+        released.clear()
+
+        async def failing_plan(*_a, **_kw):
+            raise RuntimeError("boom")
+            yield
+
+        with patch("partyline.desktop_drive_loop.stream_plan", failing_plan):
+            failed = await self.session.run(text="fail", goal=AGENT)
+        self.assertEqual(failed.status, "error")
+        self.assertEqual(acquired, [(LOCAL_PLANNER_VLM_MODEL, "http://127.0.0.1:8125")])
+        self.assertEqual(released, [LOCAL_PLANNER_VLM_MODEL])
+
+    async def test_bounded_scroll_streak_injects_scroll_nudge(self):
+        # Two scrolls, a failed turn with no actions, then one scroll does not trigger SCROLL_NUDGE.
+        res_reset = await self.drive(
+            ["scroll 100 100 0 -3\n"],
+            ["scroll 100 100 0 -4\n"],
+            [ToolCall("click_element", {"name": "Missing"})],
+            ["scroll 100 100 0 -5\n"],
+            ['done "ok"\n'],
+            goal=bounded(max_turns=6, skip_step_eval=True))
+        self.assertTrue(res_reset.ok, res_reset.summary)
+        self.assertNotIn("continuation_nudge", self.prompts[4])
+
+        self.prompts.clear()
+        result = await self.drive(
+            ["scroll 100 100 0 -3\n"],
+            ["scroll 100 100 0 -4\n"],
+            ["scroll 100 100 0 -5\n"],
+            ['done "checked"\n'],
+            goal=bounded(max_turns=6, skip_step_eval=True))
+        self.assertTrue(result.ok, result.summary)
+        self.assertIn("pagedown", self.prompts[3]["continuation_nudge"])
+        self.assertIn("dy=-15", self.prompts[3]["continuation_nudge"])
+
+    async def test_mixed_click_element_and_pixel_click_cycle_trips_oscillation(self):
+        seq = 1
+
+        async def fresh_frame(_turn):
+            nonlocal seq
+            seq += 1
+            self.session.frame(*decode_binary(frame(self.session.id, seq)))
+            return self.session.latest
+
+        els = [
+            {"role": "Button", "name": "Save", "cx": 10, "cy": 20},
+            {"role": "Button", "name": "Cancel", "cx": 90, "cy": 20},
+        ]
+        socket = self.session.device["socket"]
+        orig_send = socket.send_json
+
+        async def send_two(message):
+            if message["type"] == "drive_uia_request":
+                resolve_uia(self.session, {"req_id": message["req_id"], "ok": True,
+                                           "window": {"title": "Ready"}, "elements": els})
+                return
+            await orig_send(message)
+
+        socket.send_json = send_two
+        with patch.object(self.session, "frame_for_turn", side_effect=fresh_frame):
+            result = await self.drive(
+                [ToolCall("click_element", {"name": "Save", "button": None})],
+                [ToolCall("click_element", {"name": "Cancel"})],
+                ["click 12 22\n"],
+                [ToolCall("click_element", {"name": "Cancel"})],
+                ['done "stopped"\n'],
+                goal=bounded(max_turns=8, skip_step_eval=True))
+        self.assertTrue(result.ok, result.summary)
+        self.assertIn("oscillating", self.prompts[4]["continuation_nudge"])
+        self.assertFalse(any("_x" in a["args"] or "_y" in a["args"] for a in result.actions))
