@@ -41,6 +41,9 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         self.assertIs(properties["read_only"]["default"], False)
         self.assertIs(properties["include_final_elements"]["default"], True)
         self.assertEqual(drive["inputSchema"]["required"], ["instruction"])
+        for phrase in ("single-purpose", "max_turns=12", "mega-drives", "desktop_look / desktop_act",
+                       "ignore clicks"):
+            self.assertIn(phrase, drive["description"])
 
         client = StubDesktopClient(lambda *_: {"ok": True})
         args = {"instruction": "read the table"}

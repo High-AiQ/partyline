@@ -297,5 +297,47 @@ class GateDecisionAndSupervisorLoggingTests(EngineTestCase):
             self.assertIn("desktop_drive_realtime event=error", "\n".join(err_cm.output))
             await sup.close()
 
+    async def test_loop_logs_allowlisted_problem_categories_and_terminal_summary(self):
+        from partyline.desktop_drive_subgoal import StepProblem, SubGoal, problem_code
+        from partyline.desktop_drive_uia import resolve_uia
+
+        self.assertEqual(problem_code(None), None)
+        self.assertEqual(problem_code("Refused in a read-only sub-goal: type could change state."), "refused")
+        self.assertEqual(problem_code(StepProblem("secret", code="truncated")), "truncated")
+        self.assertEqual(problem_code("other"), "error")
+
+        self.session.device["capabilities"] = ["drive_uia"]
+        socket_obj = self.session.device["socket"]
+        send = socket_obj.send_json
+
+        async def send_json(message):
+            await send(message)
+            if message["type"] == "drive_uia_request":
+                resolve_uia(self.session, {
+                    "req_id": message["req_id"], "ok": True, "window": {"title": "App"},
+                    "elements": [{"role": "Button", "name": "Save", "cx": 10, "cy": 10}]})
+
+        socket_obj.send_json = send_json
+        turns = iter([
+            [ToolCall("click_element", {"name": "truncated_SECRET_LABEL"})],
+            [ToolCall("done", {"text": "SECRET_DONE"})],
+        ])
+
+        async def plan(*_args, **_kw):
+            for item in next(turns):
+                yield item
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                self.assertLogs("partyline.desktop_drive_loop", level="INFO") as cm:
+            result = await self.session.run(text="check", goal=SubGoal(controls=True, skip_step_eval=True))
+        self.assertTrue(result.ok)
+        joined = "\n".join(cm.output)
+        self.assertIn("desktop drive turn=0 tools=['click_element'] actions=0 problem=no_match", joined)
+        self.assertIn("desktop drive turn=1 tools=['done'] actions=0", joined)
+        self.assertIn("desktop drive finished status=done turns=2 actions=0", joined)
+        self.assertNotIn("SECRET_LABEL", joined)
+        self.assertNotIn("truncated", joined)
+        self.assertNotIn("SECRET_DONE", joined)
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

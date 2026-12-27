@@ -383,6 +383,29 @@ class RepeatGuardTests(unittest.TestCase):
         moving.reset()
         self.assertIsNone(moving.update([click(5, 5)], True))
 
+    def test_click_element_near_same_and_oscillation_detection(self):
+        el = lambda name, **kw: ("click_element", {"name": name, **kw})  # noqa: E731
+        self.assertTrue(motor.near_same(el("Settings", role="Button"), el("  settings  ", index=0)))
+        self.assertTrue(motor.near_same(el("Save", button="left"), el("save")))
+        self.assertFalse(motor.near_same(el("Save", button="right"), el("Save", button="left")))
+        self.assertFalse(motor.near_same(el("Save"), el("Cancel")))
+        self.assertFalse(motor.near_same(el(""), el("  ")))
+
+        cycle2 = motor.RepeatGuard()
+        seq2 = [el("Heading A"), el("Accordion B"), el("heading a ", index=1), el("accordion b")]
+        self.assertEqual([cycle2.update([a], True) for a in seq2], [None, None, None, "oscillation"])
+
+        cycle3 = motor.RepeatGuard()
+        seq3 = [el("A"), el("B"), el("C"), el("a"), el("b"), el("c")]
+        self.assertEqual([cycle3.update([a], True) for a in seq3], [None] * 5 + ["oscillation"])
+
+        no_osc = motor.RepeatGuard(detect_oscillation=False)
+        self.assertEqual([no_osc.update([a], True) for a in seq2], [None] * 4)
+        self.assertEqual([no_osc.update([el("X")], False) for _ in range(3)], [None, None, "stagnant"])
+        # Consecutive repeats never misclassify as oscillation.
+        consec = motor.RepeatGuard()
+        self.assertEqual([consec.update([el("X")], True) for _ in range(5)], [None] * 4 + ["repeat"])
+
 
 class MotorFeedbackTests(unittest.TestCase):
     def test_feedback_tracks_stagnation_and_visual_change(self):

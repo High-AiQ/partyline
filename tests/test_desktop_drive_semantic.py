@@ -83,6 +83,75 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(SemanticActionError, "UI Automation support"):
             await execute_wait_for(session, {"text": "ready"})
 
+    def test_automation_id_fallback_and_interactive_role_priority(self):
+        elements = [
+            {"role": "Heading", "name": "Settings", "cx": 1, "cy": 1},
+            {"role": "Button", "name": "Settings", "cx": 2, "cy": 2},
+            {"role": "Button", "name": "", "automation_id": "Settings", "cx": 3, "cy": 3},
+            {"role": "Button", "name": "", "automation_id": "view_42", "cx": 4, "cy": 4},
+            {"role": "Link", "name": "Cancel", "automation_id": "Settings", "cx": 5, "cy": 5},
+        ]
+        # Interactive role beats passive heading; explicit name beats fallback automation_id.
+        self.assertEqual(match_elements(elements, name="settings", clickable_only=True),
+                         [elements[1], elements[0], elements[2]])
+        self.assertEqual(match_elements(elements, name="view_42", clickable_only=True), [])
+        # Role filter overrides priority.
+        self.assertEqual(match_elements(elements, name="settings", role="Heading", clickable_only=True),
+                         [elements[0]])
+        # Fallback automation_id works when it is the only matching element.
+        auto_only = [{"role": "Button", "name": "  ", "automation_id": "ExpandAll", "cx": 9, "cy": 8}]
+        self.assertEqual(match_elements(auto_only, name="expandall", clickable_only=True), auto_only)
+        # Non-clickable matching ignores automation_id fallback when query is omitted.
+        self.assertEqual(match_elements(auto_only, name="expandall", clickable_only=False), [])
+
+    async def test_click_prefers_single_interactive_control_over_passive_ties(self):
+        session = unittest.mock.Mock(device={"capabilities": ["drive_uia"]})
+        session.hud, session.command = AsyncMock(), AsyncMock()
+        heading_and_btn = [
+            {"role": "Heading", "name": "Settings", "cx": 10, "cy": 10},
+            {"role": "Text", "name": "Settings", "cx": 11, "cy": 11},
+            {"role": "Button", "name": "Settings", "cx": 25, "cy": 30},
+        ]
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value={"elements": heading_and_btn})):
+            picked = await execute_click_element(session, {"name": "Settings", "exact": True})
+        self.assertEqual((picked["x"], picked["y"], picked["role"]), (25, 30, "Button"))
+
+        # Two interactive controls still fail closed as ambiguous.
+        two_btns = [*heading_and_btn, {"role": "Link", "name": "Settings", "cx": 40, "cy": 50}]
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value={"elements": two_btns})):
+            with self.assertRaises(SemanticActionError) as caught:
+                await execute_click_element(session, {"name": "Settings"})
+        self.assertEqual(caught.exception.code, "ambiguous")
+
+        # An unknown role alongside an interactive control remains ambiguous.
+        unknown_tie = [
+            {"role": "Button", "name": "Settings", "cx": 25, "cy": 30},
+            {"role": "CustomControl", "name": "Settings", "cx": 55, "cy": 60},
+        ]
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value={"elements": unknown_tie})):
+            with self.assertRaises(SemanticActionError) as caught:
+                await execute_click_element(session, {"name": "Settings"})
+        self.assertEqual(caught.exception.code, "ambiguous")
+
+        # Error codes on common semantic failures.
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value={"elements": [], "elements_truncated": True})):
+            with self.assertRaises(SemanticActionError) as caught:
+                await execute_click_element(session, {"name": "Settings"})
+        self.assertEqual(caught.exception.code, "truncated")
+        single_btn = {"elements": [{"role": "Button", "name": "Go", "cx": 1, "cy": 1}]}
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value=single_btn)):
+            with self.assertRaises(SemanticActionError) as caught:
+                await execute_click_element(session, {"name": "Missing"})
+            self.assertEqual(caught.exception.code, "no_match")
+            with self.assertRaises(SemanticActionError) as caught:
+                await execute_click_element(session, {"name": "Go", "index": 3})
+            self.assertEqual(caught.exception.code, "out_of_range")
+
     async def test_truncated_snapshot_cannot_prove_uniqueness_or_absence(self):
         from types import SimpleNamespace
 

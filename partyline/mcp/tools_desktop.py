@@ -43,12 +43,15 @@ def tool_list():
         tool("desktop_request", "Request exclusive desktop control and wait for private human approval.", {
             "reason": {"type": "string", "minLength": 1, "maxLength": 500},
             "device_id": {"type": "string"}}, ["reason"]),
-        tool("desktop_drive", "Delegate a bounded sub-goal on your approved desktop to a fast UIA+vision "
-             "executor: multi-step UI navigation, scrolling, table reading, routine data extraction and "
-             "routine form filling. State the goal and what to report back; the reply carries a summary, "
-             "notes, and the landing window and controls, keeping your own context small. Keep "
-             "desktop_look / desktop_act for precision pixel checks, ambiguous layouts and high-stakes "
-             "actions (payments, deletes, launches). A person can interrupt.", {
+        tool("desktop_drive", "Delegate a narrow, single-purpose sub-goal on your approved desktop to a "
+             "fast UIA+vision executor: one dialog, panel, or focused step (default max_turns=12) — "
+             "such as short UI navigation, scrolling, table reading, or routine form filling. Avoid "
+             "multi-view or multi-report mega-drives; split larger workflows into separate calls. State "
+             "the goal and what to report back; the reply carries a summary, notes, and the landing "
+             "window and controls, keeping your own context small. Fall back to desktop_look / "
+             "desktop_act for precision pixel checks, ambiguous layouts, dynamic UI controls that "
+             "ignore clicks, or high-stakes actions (payments, deletes, launches). A person can "
+             "interrupt.", {
                  "instruction": {"type": "string", "minLength": 1, "maxLength": 4096},
                  "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600},
                  "max_turns": {"type": "integer", "minimum": 1, "maximum": 40, "default": DRIVE_MAX_TURNS,

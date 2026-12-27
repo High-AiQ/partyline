@@ -19,16 +19,66 @@ class FindIn(BaseModel):
     compact: bool = False
 
 
+INTERACTIVE_ROLES = frozenset({
+    "button", "link", "hyperlink", "menuitem", "tabitem", "combobox", "checkbox",
+    "radiobutton", "edit", "listitem", "treeitem", "splitbutton", "togglebutton",
+    "slider", "spinbutton", "menubar",
+})
+PASSIVE_ROLES = frozenset({
+    "text", "heading", "static", "document", "pane", "group", "image", "table", "custom",
+})
+
+
 class SemanticActionError(Exception):
     """An actionable failure which does not invalidate the session."""
+
+    def __init__(self, message: str, *, code: str = "error"):
+        super().__init__(message)
+        self.code = code
 
 
 def _text(value):
     return value.casefold() if isinstance(value, str) else ""
 
 
-def match_elements(elements, *, query=None, name=None, role=None, exact=False, clickable_only=False):
-    needle = _text(name if name is not None else query)
+def _fallback_label(element) -> str:
+    name = element.get("name")
+    if isinstance(name, str) and name.strip():
+        return ""
+    auto_id = element.get("automation_id")
+    if isinstance(auto_id, str) and auto_id.strip() and not auto_id.startswith("view_"):
+        return " ".join(auto_id.split()).casefold()
+    return ""
+
+
+def _role_tier(element) -> int:
+    role = _text(element.get("role"))
+    if role in INTERACTIVE_ROLES:
+        return 0
+    return 2 if role in PASSIVE_ROLES else 1
+
+
+def _rank_match(needle, label, fallback, others, exact):
+    if label == needle:
+        return 0
+    if not exact and label.startswith(needle):
+        return 1
+    if not exact and needle in label:
+        return 2
+    if fallback:
+        if fallback == needle:
+            return 3
+        if not exact and fallback.startswith(needle):
+            return 4
+        if not exact and needle in fallback:
+            return 5
+    if any(needle == v if exact else needle in v for v in others):
+        return 3
+    return None
+
+
+def _match_ranked(elements, *, query=None, name=None, role=None, exact=False, clickable_only=False):
+    needle = _text(name if name is not None else query).strip()
     ranked = []
     for element in elements:
         if role is not None and _text(element.get("role")) != _text(role):
@@ -36,20 +86,18 @@ def match_elements(elements, *, query=None, name=None, role=None, exact=False, c
         if clickable_only and (element.get("enabled") is False or any(
                 type(element.get(k)) is not int for k in ("cx", "cy"))):
             continue
-        label = _text(element.get("name"))
+        label = _text(element.get("name")).strip()
+        fallback = _fallback_label(element) if name is not None and clickable_only else ""
         others = [_text(element.get(k)) for k in ("value", "automation_id")] if query is not None else []
-        if label == needle:
-            rank = 0
-        elif not exact and label.startswith(needle):
-            rank = 1
-        elif not exact and needle in label:
-            rank = 2
-        elif any(needle == v if exact else needle in v for v in others):
-            rank = 3
-        else:
-            continue
-        ranked.append((rank, element))
-    return [e for _, e in sorted(ranked, key=lambda item: item[0])]
+        rank = _rank_match(needle, label, fallback, others, exact)
+        if rank is not None:
+            ranked.append((rank, element))
+    return sorted(ranked, key=lambda item: (item[0], _role_tier(item[1])))
+
+
+def match_elements(elements, *, query=None, name=None, role=None, exact=False, clickable_only=False):
+    return [e for _, e in _match_ranked(
+        elements, query=query, name=name, role=role, exact=exact, clickable_only=clickable_only)]
 
 
 def validate_semantic_step(name, args, width, height):
@@ -89,12 +137,13 @@ def validate_semantic_step(name, args, width, height):
 
 def _supported(session, action):
     if not uia_supported(session):
-        raise SemanticActionError(f"{action} requires a helper with UI Automation support")
+        raise SemanticActionError(f"{action} requires a helper with UI Automation support",
+                                  code="uia_unavailable")
 
 
 def _elements(uia):
     if not uia or uia.get("elements_error"):
-        raise SemanticActionError("UI elements unavailable; try again")
+        raise SemanticActionError("UI elements unavailable; try again", code="uia_unavailable")
     return uia.get("elements", [])
 
 
@@ -103,23 +152,37 @@ async def execute_click_element(session, args):
     uia = await request_uia(session, max_elements=250, crop=args.get("crop"))
     elements = _elements(uia)
     if uia.get("elements_truncated") and "index" not in args:
-        raise SemanticActionError("UI elements truncated; narrow the crop or specify an index")
-    matches = match_elements(elements, name=args["name"], role=args.get("role"),
-                             exact=args.get("exact", False), clickable_only=True)
+        raise SemanticActionError("UI elements truncated; narrow the crop or specify an index",
+                                  code="truncated")
+    ranked = _match_ranked(elements, name=args["name"], role=args.get("role"),
+                           exact=args.get("exact", False), clickable_only=True)
+    matches = [e for _, e in ranked]
     if not matches:
-        raise SemanticActionError(f"No clickable element matching {args['name']!r}")
+        raise SemanticActionError(f"No clickable element matching {args['name']!r}", code="no_match")
     index = args.get("index")
     if index is None and len(matches) > 1:
-        exact = [e for e in matches if _text(e.get("name")) == _text(args["name"])]
+        needle = _text(args["name"]).strip()
+        exact = [e for e in matches if _text(e.get("name")).strip() == needle]
+        top_rank = ranked[0][0]
+        top = [e for r, e in ranked if r == top_rank]
         if not args.get("exact", False) and len(exact) == 1:
             matches = exact
-        else:
+        elif not args.get("exact", False) and len(top) == 1:
+            matches = top
+        elif args.get("role") is None:
+            interactive = [e for e in top if _text(e.get("role")) in INTERACTIVE_ROLES]
+            others = [e for e in top if _text(e.get("role")) not in INTERACTIVE_ROLES]
+            if (len(interactive) == 1 and others
+                    and all(_text(e.get("role")) in PASSIVE_ROLES for e in others)):
+                matches = interactive
+        if len(matches) > 1:
             candidates = "; ".join(compact_elements(matches[:5]))
             raise SemanticActionError(f"Ambiguous match for {args['name']!r} ({len(matches)} matches): "
-                                      f"{candidates}. Specify index or role.")
+                                      f"{candidates}. Specify index or role.", code="ambiguous")
     index = index if index is not None else 0
     if index >= len(matches):
-        raise SemanticActionError(f"Match index {index} out of range (found {len(matches)})")
+        raise SemanticActionError(f"Match index {index} out of range (found {len(matches)})",
+                                  code="out_of_range")
     target = matches[index]
     point = {"x": target["cx"], "y": target["cy"]}
     await session.hud("driving", "Click", point)
@@ -136,7 +199,7 @@ async def execute_wait_for(session, args, *, poll_interval=0.35):
     conditions = ", ".join(f"{k}={args[k]!r}" for k in ("text", "gone", "url_contains") if k in args)
 
     def timed_out():
-        return SemanticActionError(f"Timed out waiting for {conditions}")
+        return SemanticActionError(f"Timed out waiting for {conditions}", code="timeout")
 
     while True:
         if session.stopped or session.owner is not owner:

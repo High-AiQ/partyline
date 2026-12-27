@@ -195,10 +195,14 @@ async def _run(session, steps, result, timeout):
     from .desktop_drive_semantic import SemanticActionError
 
     failure = "Desktop action failed"
+    had_overlay_op = any(verb in ("overlay", "say", "clear") for verb, _ in steps)
     try:
         async with asyncio.timeout(timeout):
             for verb, args in steps:
                 await _step(session, result, verb, args)
+        if (not had_overlay_op and isinstance(session.active_overlay, dict)
+                and session.active_overlay.get("color") == "amber"):
+            await session.clear_overlay()
         await session.hud("idle", (session.active_overlay or {}).get("text") or "Ready")
         result.ok, result.status = True, "done"
         result.summary = f"Executed {len(steps)} action{'s' if len(steps) != 1 else ''}"

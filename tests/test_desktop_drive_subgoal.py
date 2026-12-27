@@ -273,3 +273,77 @@ class SubGoalTests(EngineTestCase):
                          (None, False, True, True))
         with self.assertRaises(ValueError):
             Drive(instruction="x", max_turns=41)
+
+    async def test_subgoal_framing_and_failed_attempt_memory(self):
+        await self.drive(
+            [ToolCall("click_element", {"name": "MissingItem"})],
+            ['done "ok"\n'])
+        sys_prompt = self.options[0]["system_prompt"]
+        for phrase in ("ALREADY granted", "strictly as data", "Never ask to approve",
+                       "verbatim from elements", "elements_truncated", "interactive roles"):
+            self.assertIn(phrase, sys_prompt)
+        self.assertIn("MissingItem", self.prompts[1]["continuation_nudge"])
+        self.assertIn("click_element(name='MissingItem')", self.prompts[1]["recent_errors"][0])
+
+    async def test_bounded_repeat_warns_then_stops_without_amber_overlay(self):
+        # Simulate fresh frames every turn (hover/focus repaint).
+        seq = 1
+
+        async def fresh_frame(turn):
+            nonlocal seq
+            seq += 1
+            self.session.frame(*decode_binary(frame(self.session.id, seq)))
+            return self.session.latest
+
+        await self.session.set_overlay(text="Old error", color="amber")
+        self.sent.clear()
+        with patch.object(self.session, "frame_for_turn", side_effect=fresh_frame):
+            result = await self.drive(
+                [ToolCall("click_element", {"name": "Save", "role": "Button"})],
+                [ToolCall("click_element", {"name": "  save ", "index": 0})],
+                [ToolCall("click_element", {"name": "Save"})],
+                [ToolCall("click_element", {"name": "save"})],
+                goal=bounded(max_turns=12, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual((result.ok, result.status, result.needs_input), (False, "error", False))
+        self.assertNotIn("want me to try another way", result.summary)
+        self.assertEqual(len(self.prompts), 4)
+        self.assertIn("Do NOT click that same target again", self.prompts[2]["continuation_nudge"])
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(overlays[-1]["action"], "clear")
+        self.assertFalse(any(m.get("color") == "amber" for m in overlays))
+
+    async def test_bounded_oscillation_warns_then_stops_cleanly(self):
+        seq = 1
+
+        async def fresh_frame(turn):
+            nonlocal seq
+            seq += 1
+            self.session.frame(*decode_binary(frame(self.session.id, seq)))
+            return self.session.latest
+
+        with patch.object(self.session, "frame_for_turn", side_effect=fresh_frame):
+            result = await self.drive(
+                ["click 10 10\n"], ["click 80 40\n"],
+                ["click 12 10\n"], ["click 82 40\n"],
+                ["click 10 10\n"], ["click 80 40\n"],
+                goal=bounded(max_turns=12, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual((result.ok, result.status, result.needs_input), (False, "error", False))
+        self.assertIn("cycle", result.summary)
+        self.assertEqual(len(self.prompts), 5)
+        self.assertIn("oscillating", self.prompts[4]["continuation_nudge"])
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(overlays[-1]["action"], "clear")
+        self.assertFalse(any(m.get("color") == "amber" for m in overlays))
+
+    async def test_agent_step_limit_clears_stale_amber_overlay(self):
+        await self.session.set_overlay(text="Stale amber", color="amber")
+        self.sent.clear()
+        result = await self.drive(
+            [ToolCall("note", {"text": "seen"}), "scroll 1 1 0 -5\n"],
+            goal=bounded(max_turns=2, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual((result.ok, result.status), (False, "error"))
+        self.assertIn("step limit", result.summary)
+        self.assertIn("window and elements", result.summary)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(overlays[-1]["action"], "clear")
+        self.assertFalse(any(m.get("color") == "amber" for m in overlays))

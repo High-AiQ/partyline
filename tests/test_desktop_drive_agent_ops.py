@@ -337,6 +337,19 @@ class ActTests(AgentOpsCase):
         self.assertEqual(len(out["executed"]), 1)
         self.assertIn("cap", out["look_error"])
 
+    async def test_successful_act_clears_stale_amber_overlay_only(self):
+        await self.session.set_overlay(text="Old error", color="amber")
+        out = await ops.act(self.session, None, act_body(("wait", {"ms": 1}), look_after=False))
+        self.assertTrue(out["ok"])
+        self.assertIsNone(self.session.active_overlay)
+
+        # An explicit amber overlay set by the batch itself is preserved.
+        out = await ops.act(self.session, None, act_body(
+            ("overlay", {"text": "Heads up", "color": "amber"}), look_after=False))
+        self.assertTrue(out["ok"])
+        self.assertEqual(self.session.active_overlay["color"], "amber")
+        self.assertEqual(self.session.active_overlay["text"], "Heads up")
+
 
 class McpTests(unittest.TestCase):
     def test_image_moves_out_of_json_into_an_image_block(self):
