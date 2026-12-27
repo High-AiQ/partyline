@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from partyline import git_fence, storage_cleanup as gc, storage_survey as survey
+from partyline.agent_connection import remove_connection
 from partyline.mcp_attach import remove_config
 from partyline.storage_details import details
 from partyline.storage_removal import is_link
@@ -90,6 +91,27 @@ class CleanupTest(CleanupFixture):
             gc.clean_connection(self.db, gc.result(), folder / 'top.agy-mcp', None)
         self.assertFalse(links & set(entered))
         self.assertEqual((folder / 'top.agy-mcp' / 'target').read_text(), 'keep')
+
+    def test_a_junctioned_connection_directory_is_never_swept(self):
+        folder = Path(self.db.path + '.agent-connections')
+        (folder / 'lost.agy-mcp').mkdir(parents=True)
+        for name in ('lost.json', 'lost.mcp.json', 'lost.agy-mcp/keep'):
+            (folder / name).write_text('keep')
+        before, real = sorted(folder.rglob('*')), os.lstat
+
+        def lstat(path, **kwargs):
+            info = real(path, **kwargs)
+            if str(path) != str(folder):
+                return info
+            return SimpleNamespace(st_mode=info.st_mode, st_size=0, st_file_attributes=0x410,
+                                   st_reparse_tag=0xA0000003)
+
+        with patch('os.lstat', lstat), self.assertLogs('partyline', 'WARNING'):
+            for ident in (None, 'lost'):
+                gc.clean_attachments(self.db, gc.result(), ident)
+            remove_connection(self.db.path, 'lost')
+            remove_config(self.db.path, 'lost')
+        self.assertEqual(sorted(folder.rglob('*')), before)
 
     def test_cloud_placeholders_are_not_links(self):
         info = SimpleNamespace(st_mode=0o40700, st_file_attributes=0x410, st_reparse_tag=0x9000001A)

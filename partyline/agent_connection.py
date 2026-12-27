@@ -1,6 +1,7 @@
 """Private, per-attachment API coordinates for tools that filter their environment."""
 
 import json
+import logging
 import os
 from pathlib import Path
 import shlex
@@ -9,6 +10,9 @@ import sys
 import tempfile
 
 from .adapters.briefing import child_env
+from .storage_removal import is_link
+
+logger = logging.getLogger(__name__)
 
 
 def connection_directory(db_path: str) -> Path:
@@ -73,7 +77,11 @@ def provision_connection(db_path: str, att: dict) -> None:
 def remove_connection(db_path: str, att_id: str) -> None:
     if Path(att_id).name != att_id or att_id in (".", ".."):
         raise ValueError("invalid attachment ID")
-    (connection_directory(db_path) / (att_id + ".json")).unlink(missing_ok=True)
+    directory = connection_directory(db_path)
+    if is_link(directory):  # provisioning refuses a linked root, so nothing behind it is ours
+        logger.warning("kept the connection of %s: %s is a link", att_id, directory)
+        return
+    (directory / (att_id + ".json")).unlink(missing_ok=True)
     from .mcp_attach import remove_config
 
     remove_config(db_path, att_id)

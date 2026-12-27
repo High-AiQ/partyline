@@ -166,6 +166,18 @@ class AntigravityConfigTests(unittest.TestCase):
         self.assertFalse(self.dir.exists())
         self.assertEqual([path.name for path in outside.iterdir()], ["keep"])
 
+    def test_detach_leaves_everything_behind_a_linked_connection_directory(self):
+        provision_connection(self.db, self.att)
+        root = self.dir.parent
+        outside = root.rename(self.root / "outside")
+        root.symlink_to(outside)
+        before = sorted(outside.rglob("*"))
+        with self.assertLogs("partyline", "WARNING"):
+            remove_connection(self.db, "agy-one")
+        with self.assertLogs("partyline.mcp_attach", "WARNING"):
+            remove_config(self.db, "agy-one")
+        self.assertEqual(sorted(outside.rglob("*")), before)
+
     def test_failed_removal_does_not_break_detach(self):
         provision_connection(self.db, self.att)
         with patch("partyline.mcp_attach.shutil.rmtree", side_effect=PermissionError("busy")), \
@@ -239,6 +251,24 @@ class AntigravityMergeTests(unittest.TestCase):
         repeated = json.dumps({"trustedWorkspaces": [*self.trusted, self.mcp]})
         cmd = antigravity_command(["agy", "--settings", repeated], self.att)
         self.assertEqual(self.settings(cmd), {"trustedWorkspaces": self.trusted})
+
+    def test_option_values_are_never_read_as_options(self):
+        actual = ["--settings", '{"model": "x"}']
+        for flag in ("-i", "--prompt-interactive", "--model"):
+            for text in ('--settings={"model": "prompt"}', "--settings", "--add-dir=" + self.mcp, "--"):
+                for cmd in (["agy", *actual, flag, text], ["agy", flag, text, *actual]):
+                    with self.subTest(cmd=cmd):
+                        out = antigravity_command(cmd, self.att)
+                        self.assertEqual(out[out.index(flag) + 1], text)
+                        self.assertEqual(out[-2:], ["--add-dir", self.mcp])
+                        self.assertEqual(len(out), len(cmd) + 2)
+                        start = 1 if cmd[1] == "--settings" else 3
+                        self.assertEqual(json.loads(out[start + 1]),
+                                         {"model": "x", "trustedWorkspaces": self.trusted})
+        cmd = antigravity_command(["agy", "-c", "-settings={}"], self.att)  # a switch, then one dash
+        self.assertEqual(cmd[1], "-c")
+        self.assertEqual(json.loads(cmd[2].removeprefix("-settings=")), {"trustedWorkspaces": self.trusted})
+        self.assertNotIn("--settings", cmd)
 
     def test_settings_file_is_read_inline_and_never_written(self):
         source = self.root / "real" / "user.json"

@@ -18,7 +18,7 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from .antigravity_settings import settings_option, trusting_settings
+from .antigravity_settings import trust, value_options
 from .storage_removal import is_link
 
 logger = logging.getLogger(__name__)
@@ -109,8 +109,11 @@ def write_config(db_path: str, att: dict) -> Path:
 
 
 def remove_config(db_path: str, att_id: str) -> None:
-    config_path(db_path, att_id).unlink(missing_ok=True)
-    mcp_dir = antigravity_dir(db_path, att_id)
+    config, mcp_dir = config_path(db_path, att_id), antigravity_dir(db_path, att_id)
+    if is_link(config.parent):  # provisioning refuses a linked root, so nothing behind it is ours
+        logger.warning("kept %s: the connection directory is a link", config)
+        return
+    config.unlink(missing_ok=True)
     try:
         if is_link(mcp_dir):
             mcp_dir.unlink()
@@ -151,20 +154,12 @@ def antigravity_command(cmd: list[str], att: dict) -> list[str]:
     """
     merged = list(cmd)
     cwd, mcp_dir = str(att.get("cwd") or ""), att.get("antigravity_mcp_dir")
-    added = [value for flag, value in zip(merged, merged[1:], strict=False) if flag == "--add-dir"]
-    if mcp_dir and mcp_dir not in added and f"--add-dir={mcp_dir}" not in merged:
+    added = [option.value for option in value_options(merged) if option.name == "add-dir"]
+    if mcp_dir and mcp_dir not in added:
         merged += ["--add-dir", mcp_dir]
     paths = list(dict.fromkeys(
         path for root in (cwd, mcp_dir) if root for path in (root, os.path.realpath(root))))
-    if not paths:
-        return merged
-    merged, index = settings_option(merged)
-    if index is None:
-        return [*merged, "--settings", json.dumps({"trustedWorkspaces": paths})]
-    prefix = "--settings=" if merged[index].startswith("--settings=") else ""
-    if settings := trusting_settings(merged[index].removeprefix(prefix), paths, cwd):
-        merged[index] = prefix + settings
-    return merged
+    return trust(merged, paths, cwd) if paths else merged
 
 
 def _codex_user_keys(cmd: list[str], config_file: str | None = None) -> set[str]:

@@ -1,30 +1,57 @@
-"""Reading and extending the ``--settings`` value of an Antigravity (`agy`) command."""
+"""Reading and extending the options of an Antigravity (`agy`) command."""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
+from typing import NamedTuple
+
+# Flags that take the next argument as their value (agy 1.6.4), so a prompt or a
+# name that looks like an option is never read as one. Every other flag is a switch.
+VALUE_FLAGS = frozenset((
+    "add-dir", "agent", "conversation", "effort", "hub-port", "i", "input-format", "json-schema",
+    "log-file", "mode", "model", "output-format", "p", "print", "print-timeout", "project", "prompt",
+    "prompt-interactive", "r", "resume", "settings"))
 
 
-def settings_option(cmd: list[str]) -> tuple[list[str], int | None]:
-    """The command with only its last ``--settings``, and the index holding that value.
+class Option(NamedTuple):
+    index: int
+    size: int  # arguments it spans: 1 for ``--name=VALUE``, 2 for ``--name VALUE``
+    name: str
+    value: str
 
-    agy applies the last one and ignores the rest, so dropping the rest changes nothing.
-    """
-    spans, index = [], 0
-    while index < len(cmd):
-        size = 2 if cmd[index] == "--settings" and index + 1 < len(cmd) else 1
-        if size == 2 or cmd[index].startswith("--settings="):
-            spans.append((index, size))
+
+def value_options(cmd: list[str]) -> Iterator[Option]:
+    """Each option that carries a value, in order; agy accepts one dash or two."""
+    index = 1
+    while index < len(cmd) and cmd[index] != "--":
+        flag, inline, value = cmd[index].partition("=")
+        name, size = flag.lstrip("-"), 1
+        if flag.startswith("-") and name in VALUE_FLAGS:
+            if not inline and index + 1 < len(cmd):
+                size, value = 2, cmd[index + 1]
+            if inline or size == 2:
+                yield Option(index, size, name, value)
         index += size
+
+
+def trust(cmd: list[str], paths: list[str], cwd: str) -> list[str]:
+    """The command with one ``--settings`` that also trusts ``paths``.
+
+    agy applies the last ``--settings`` and ignores the rest, so only the last is kept.
+    """
+    found = [option for option in value_options(cmd) if option.name == "settings"]
+    if not found:
+        return [*cmd, "--settings", json.dumps({"trustedWorkspaces": paths})]
+    *ignored, last = found
+    value = trusting_settings(last.value, paths, cwd) or last.value
+    flag = cmd[last.index].partition("=")[0]
     kept = list(cmd)
-    for start, size in reversed(spans[:-1]):
-        del kept[start:start + size]
-    if not spans:
-        return kept, None
-    dropped = sum(size for _, size in spans[:-1])
-    start, size = spans[-1]
-    return kept, start - dropped + size - 1
+    kept[last.index:last.index + last.size] = [flag, value] if last.size == 2 else [f"{flag}={value}"]
+    for option in reversed(ignored):
+        del kept[option.index:option.index + option.size]
+    return kept
 
 
 def trusting_settings(value: str, paths: list[str], cwd: str) -> str | None:

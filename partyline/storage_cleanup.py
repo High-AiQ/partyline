@@ -63,18 +63,18 @@ def clean_attachments(db, report, ident=None, *, purging=False):
     homes = []
     for kind in survey.SESSION_HOME_KINDS:
         base = Path(survey.SESSIONS_ROOT) / kind
-        if base.is_dir() and not base.is_symlink():
+        if base.is_dir() and not is_link(base):
             homes.extend((kind, home) for home in ([base / ident] if ident else sorted(base.iterdir())))
     base = connection_directory(db.path)
     paths = []
-    if not base.is_symlink() and base.is_dir():
+    if not is_link(base) and base.is_dir():
         paths = ([base / (ident + suffix) for suffix in ('.json', CONFIG_SUFFIX, ANTIGRAVITY_DIR_SUFFIX)]
                  if ident else sorted(base.iterdir()))
     for kind, home in sweeps.track(homes + [(None, path) for path in paths], report):
         if kind is None:
             clean_connection(db, report, home, ident)
             continue
-        if home.is_symlink() or not home.is_dir():
+        if is_link(home) or not home.is_dir():
             continue
         if reason := attachment_reason(db, home.name):
             kept(report, home, reason)
