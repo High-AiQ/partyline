@@ -36,7 +36,8 @@ export const SECTIONS: readonly SectionInfo[] = [
   {
     id: "desktop-drive",
     label: "Desktop control",
-    blurb: "Live speech transcription, voice fallback, and paired computers for desktop control",
+    blurb:
+      "Planner, decision, and motor models, live speech transcription, and paired computers for desktop control",
   },
   { id: "advanced", label: "Advanced", blurb: "Feature flags this server runs with" },
   { id: "about", label: "About", blurb: "Version, build and checkout" },
@@ -173,6 +174,29 @@ export const SETTINGS: readonly SettingInfo[] = [
     label: "Storage usage",
     description: "Disk used by lines, media and worktrees; clear what Partyline can recreate",
     keywords: "disk space clear cache media",
+  },
+  {
+    id: "setting-desktop-drive-planner",
+    section: "desktop-drive",
+    label: "Planner model",
+    description: "Model that turns desktop screenshots and directives into pointer and keyboard actions",
+    keywords:
+      "desktop drive control planner vlm qwen qwen3-vl llm model provider openai anthropic gemini openrouter compatible",
+  },
+  {
+    id: "setting-desktop-drive-decision",
+    section: "desktop-drive",
+    label: "Decision model",
+    description: "Fast model that checks completion and replanning between desktop actions",
+    keywords:
+      "desktop drive control decision model openai gemini anthropic openrouter compatible local replan fast",
+  },
+  {
+    id: "setting-desktop-drive-motor",
+    section: "desktop-drive",
+    label: "Motor model",
+    description: "Optional faster model for real-time pointer and keyboard actions",
+    keywords: "desktop drive control motor real-time fast model openai gemini compatible same as planner",
   },
   {
     id: "setting-desktop-drive-realtime-stt",

@@ -1,14 +1,18 @@
-/** Grouping, formatting, live-state badge metadata, and validation for Realtime STT settings. */
+/** Grouping, formatting, live-state badge metadata, and validation for Realtime STT and Motor settings. */
 import type {
   DesktopDriveSettingsListing,
+  DesktopMotorOption,
   DesktopRealtimeSttOption,
   DesktopRealtimeSttState,
 } from "./desktop-drive-contracts";
 import {
   DEFAULT_LOCAL_NEMOTRON_URL,
+  DEFAULT_LOCAL_PLANNER_URL,
   LOCAL_NEMOTRON_MODEL,
+  LOCAL_PLANNER_VLM_8B_MODEL,
   LOCAL_REALTIME_DEFAULTS,
   MOTOR_CLOUD_MODELS,
+  MOTOR_COMPATIBLE_MODELS,
   MOTOR_PRESET_MODELS,
   MOTOR_SAME_VALUE,
   REALTIME_STT_PRESETS,
@@ -16,9 +20,12 @@ import {
 
 export {
   DEFAULT_LOCAL_NEMOTRON_URL,
+  DEFAULT_LOCAL_PLANNER_URL,
   LOCAL_NEMOTRON_MODEL,
+  LOCAL_PLANNER_VLM_8B_MODEL,
   LOCAL_REALTIME_DEFAULTS,
   MOTOR_CLOUD_MODELS,
+  MOTOR_COMPATIBLE_MODELS,
   MOTOR_PRESET_MODELS,
   MOTOR_SAME_VALUE,
   REALTIME_STT_PRESETS,
@@ -38,6 +45,11 @@ export interface RealtimeSttOptionGroup {
   configured: boolean;
   requiresKey: boolean;
   options: DesktopRealtimeSttOption[];
+}
+
+export interface MotorOptionGroups {
+  cloud: DesktopMotorOption[];
+  compatible: DesktopMotorOption[];
 }
 
 export interface RealtimeSttBadgeMeta {
@@ -129,7 +141,7 @@ export function formatRealtimeSttLabel(option: DesktopRealtimeSttOption): string
   return `${option.model} (${option.available ? "API key set" : `${label} key not configured`})`;
 }
 
-function isValidRealtimeUrl(baseUrl: string, allowWs = true): boolean {
+export function isValidBaseUrl(baseUrl: string, allowWs = false): boolean {
   if (baseUrl.length > 1024 || baseUrl.includes("\\")) return false;
   try {
     const p = new URL(baseUrl);
@@ -163,7 +175,7 @@ export function validateRealtimeStt(
   const url = (rawBaseUrl ?? "").trim();
   if (isCompatibleRealtimeStt(model) && !url && !defaultRealtimeUrlFor(model)) {
     errors.realtime_stt_base_url = "OpenAI-compatible live transcription requires an HTTP(S)/WS(S) base URL.";
-  } else if (url && !isValidRealtimeUrl(url)) {
+  } else if (url && !isValidBaseUrl(url, true)) {
     errors.realtime_stt_base_url =
       "Use an HTTP(S) or WS(S) base URL without credentials, query, or fragment.";
   }
@@ -173,6 +185,39 @@ export function validateRealtimeStt(
 export const MOTOR_CUSTOM_VALUE = "__custom__";
 const MOTOR_MODEL_PATTERN = /^(?:same|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$/;
 const MOTOR_PROVIDERS = new Set(["openai", "anthropic", "gemini", "openrouter", "openai-compatible", "fake"]);
+
+export function buildMotorGroups(listing: DesktopDriveSettingsListing): MotorOptionGroups {
+  const configured = new Set(listing.providers);
+  const availability = new Map(listing.motor_options.map((opt) => [opt.model, opt.available]));
+  const cloudModels: string[] = [...MOTOR_CLOUD_MODELS];
+  const compatibleModels: string[] = [...MOTOR_COMPATIBLE_MODELS];
+  for (const opt of listing.motor_options) {
+    if (opt.model === MOTOR_SAME_VALUE || opt.model === "fake") continue;
+    if (opt.model.startsWith("openai-compatible:")) {
+      if (!compatibleModels.includes(opt.model)) compatibleModels.push(opt.model);
+    } else if (!cloudModels.includes(opt.model)) {
+      cloudModels.push(opt.model);
+    }
+  }
+  return {
+    cloud: cloudModels.map((model) => ({
+      model,
+      available: availability.get(model) ?? configured.has(modelProvider(model)),
+    })),
+    compatible: compatibleModels.map((model) => ({
+      model,
+      available: availability.get(model) ?? true,
+    })),
+  };
+}
+
+export function knownMotorModels(groups: MotorOptionGroups): Set<string> {
+  return new Set([
+    MOTOR_SAME_VALUE,
+    ...groups.cloud.map((opt) => opt.model),
+    ...groups.compatible.map((opt) => opt.model),
+  ]);
+}
 
 export function formatMotorLabel(model: string, available = true): string {
   if (model === MOTOR_SAME_VALUE) return "Same as planner (default)";
@@ -194,7 +239,7 @@ export function validateMotor(
   const url = (rawBaseUrl ?? "").trim();
   if (isCompatibleRealtimeStt(model) && !url) {
     errors.motor_base_url = "OpenAI-compatible motor models require an HTTP(S) base URL.";
-  } else if (url && !isValidRealtimeUrl(url, false)) {
+  } else if (url && !isValidBaseUrl(url, false)) {
     errors.motor_base_url = "Use an HTTP(S) base URL without credentials, query, or fragment.";
   }
   return errors;

@@ -16,8 +16,8 @@ KEYS = {
     "openai-compatible": (),
 }
 DEFAULT_LOCAL_PLANNER_URL = "http://127.0.0.1:8125"
-LOCAL_PLANNER_VLM_MODEL = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct"
 LOCAL_PLANNER_VLM_8B_MODEL = "openai-compatible:Qwen/Qwen3-VL-8B-Instruct-FP8"
+LOCAL_PLANNER_VLM_MODEL = LOCAL_PLANNER_VLM_8B_MODEL  # Back-compat alias; 4B preset was removed.
 PLANNERS = (
     "openai:gpt-6-luna",
     "openai:gpt-6.1-terra",
@@ -33,7 +33,6 @@ PLANNERS = (
     "openrouter:anthropic/claude-haiku-5.5",
     "openrouter:openai/gpt-6-luna",
     "openrouter:google/gemini-helium",
-    LOCAL_PLANNER_VLM_MODEL,
     LOCAL_PLANNER_VLM_8B_MODEL,
     "openai-compatible:local",
 )
@@ -54,7 +53,6 @@ LEGACY_MOTOR_VLM_MODEL = "openai-compatible:Qwen/Qwen3-VL-4B-Instruct"
 LOCAL_MOTOR_VLM_MODEL = LEGACY_MOTOR_VLM_MODEL  # Back-compat alias for external test imports.
 LOCAL_REALTIME_DEFAULTS = {
     LOCAL_NEMOTRON_MODEL: DEFAULT_LOCAL_NEMOTRON_URL,
-    LOCAL_PLANNER_VLM_MODEL: DEFAULT_LOCAL_PLANNER_URL,
     LOCAL_PLANNER_VLM_8B_MODEL: DEFAULT_LOCAL_PLANNER_URL,
 }
 MOTOR_MODELS = (

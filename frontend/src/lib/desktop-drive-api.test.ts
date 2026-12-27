@@ -8,7 +8,14 @@ import {
   DesktopUtteranceResultSchema,
 } from "./desktop-drive-contracts";
 import {
+  buildDecisionGroups,
+  buildMotorGroups,
+  buildPlannerGroups,
   buildRealtimeSttGroups,
+  defaultRealtimeUrlFor,
+  formatDecisionLabel,
+  formatMotorLabel,
+  formatPlannerLabel,
   formatStatusLabel,
   sortPendingApprovals,
   statusDotClass,
@@ -342,7 +349,7 @@ describe("desktopDriveApi serialization", () => {
 });
 
 describe("desktop-drive helpers", () => {
-  it("groups realtime STT presets with provider configuration and availability", () => {
+  it("groups planner, decision, motor, and realtime STT presets with configuration and availability", () => {
     const listing = {
       planner_model: "gemini:gemini-helium",
       planner_base_url: null,
@@ -353,10 +360,24 @@ describe("desktop-drive helpers", () => {
       realtime_stt_streaming: true,
       motor_model: "same",
       motor_base_url: null,
-      motor_options: [],
+      motor_options: [
+        { model: "same", available: true },
+        { model: "openai:gpt-6-luna", available: false },
+        { model: "gemini:gemini-4-hydrogen", available: true },
+        { model: "openai-compatible:local", available: true },
+      ],
       providers: ["gemini"],
-      available_planners: [],
-      decision_options: [],
+      available_planners: [
+        "gemini:gemini-helium",
+        "openai-compatible:Qwen/Qwen3-VL-8B-Instruct-FP8",
+        "openai-compatible:local",
+      ],
+      decision_options: [
+        { model: "openai:gpt-6-luna", available: false },
+        { model: "gemini:gemini-decision-2", available: true },
+        { model: "openai-compatible:local", available: true },
+        { model: "local", available: true },
+      ],
       realtime_stt_providers: ["gemini"],
       realtime_stt_options: [
         { model: "off", available: true },
@@ -372,6 +393,22 @@ describe("desktop-drive helpers", () => {
         reason: null,
       },
     };
+    const plannerGroups = buildPlannerGroups(listing);
+    expect(plannerGroups[0]?.provider).toBe("gemini");
+    const compatPlanner = plannerGroups.find((g) => g.provider === "openai-compatible");
+    expect(compatPlanner?.models).toContain("openai-compatible:Qwen/Qwen3-VL-8B-Instruct-FP8");
+    expect(compatPlanner?.models).not.toContain("openai-compatible:Qwen/Qwen3-VL-4B-Instruct");
+    expect(compatPlanner?.models).toContain("openai-compatible:local");
+
+    const decisionGroups = buildDecisionGroups(listing);
+    expect(decisionGroups.find((g) => g.provider === "gemini")?.configured).toBe(true);
+    expect(decisionGroups.find((g) => g.provider === "openai")?.configured).toBe(false);
+
+    const motorGroups = buildMotorGroups(listing);
+    expect(motorGroups.cloud.find((o) => o.model === "gemini:gemini-4-hydrogen")?.available).toBe(true);
+    expect(motorGroups.cloud.find((o) => o.model === "openai:gpt-6-luna")?.available).toBe(false);
+    expect(motorGroups.compatible.map((o) => o.model)).toContain("openai-compatible:local");
+
     const groups = buildRealtimeSttGroups(listing);
     expect(groups.map((g) => g.provider)).toEqual(["off", "openai", "gemini", "openai-compatible"]);
     expect(groups.find((g) => g.provider === "openai")?.configured).toBe(false);
@@ -379,48 +416,151 @@ describe("desktop-drive helpers", () => {
     expect(groups.find((g) => g.provider === "openai-compatible")?.configured).toBe(true);
   });
 
-  it("validates realtime STT model formats and base URL constraints", () => {
+  it("validates planner, decision, motor, and realtime STT model formats and base URL constraints", () => {
+    const validBase = {
+      planner_model: "openai:gpt-6-luna",
+      planner_base_url: null,
+      decision_model: "local",
+      decision_base_url: null,
+      realtime_stt_model: "off",
+      realtime_stt_base_url: null,
+      realtime_stt_streaming: true,
+      motor_model: "same",
+      motor_base_url: null,
+    };
+
+    // Built-in local Qwen3-VL-8B preset allows omitted base URL and defaults to :8125; 4B is not built-in.
+    expect(defaultRealtimeUrlFor("openai-compatible:Qwen/Qwen3-VL-8B-Instruct-FP8")).toBe(
+      "http://127.0.0.1:8125",
+    );
+    expect(defaultRealtimeUrlFor("openai-compatible:Qwen/Qwen3-VL-4B-Instruct")).toBeNull();
     expect(
       validateDriveSettings({
+        ...validBase,
+        planner_model: "openai-compatible:Qwen/Qwen3-VL-8B-Instruct-FP8",
+        planner_base_url: null,
+      }),
+    ).toEqual({});
+    expect(
+      validateDriveSettings({
+        ...validBase,
+        planner_model: "openai-compatible:Qwen/Qwen3-VL-4B-Instruct",
+        planner_base_url: null,
+      }).planner_base_url,
+    ).toBeTruthy();
+
+    // Arbitrary or generic openai-compatible planners require a base URL.
+    expect(
+      validateDriveSettings({
+        ...validBase,
+        planner_model: "openai-compatible:custom",
+        planner_base_url: null,
+      }).planner_base_url,
+    ).toBeTruthy();
+    expect(
+      validateDriveSettings({
+        ...validBase,
+        planner_model: "openai-compatible:local",
+        planner_base_url: null,
+      }).planner_base_url,
+    ).toBeTruthy();
+    expect(
+      validateDriveSettings({
+        ...validBase,
+        planner_model: "bogus:model",
+      }).planner_model,
+    ).toBeTruthy();
+
+    expect(
+      validateDriveSettings({
+        ...validBase,
+        decision_model: "openai-compatible:local",
+        decision_base_url: null,
+      }).decision_base_url,
+    ).toBeTruthy();
+    expect(
+      validateDriveSettings({
+        ...validBase,
+        decision_model: "openai-compatible:local",
+        decision_base_url: "https://user:pass@decisions.example.com/v1",
+      }).decision_base_url,
+    ).toBeTruthy();
+
+    expect(
+      validateDriveSettings({
+        ...validBase,
         realtime_stt_model: "openai-compatible:custom-asr",
         realtime_stt_base_url: null,
       }).realtime_stt_base_url,
     ).toBeTruthy();
-
     expect(
       validateDriveSettings({
+        ...validBase,
         realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
         realtime_stt_base_url: "ws://user:pass@127.0.0.1:8124",
       }).realtime_stt_base_url,
     ).toBeTruthy();
-
     expect(
       validateDriveSettings({
+        ...validBase,
         realtime_stt_model: "bogus:model",
-        realtime_stt_base_url: null,
       }).realtime_stt_model,
     ).toBeTruthy();
 
     expect(
       validateDriveSettings({
-        realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
-        realtime_stt_base_url: "ws://127.0.0.1:8124",
-      }),
-    ).toEqual({});
+        ...validBase,
+        motor_model: "openai-compatible:custom",
+        motor_base_url: null,
+      }).motor_base_url,
+    ).toBeTruthy();
+    expect(
+      validateDriveSettings({
+        ...validBase,
+        motor_model: "openai-compatible:custom",
+        motor_base_url: "ws://127.0.0.1:9000",
+      }).motor_base_url,
+    ).toBeTruthy();
+    expect(
+      validateDriveSettings({
+        ...validBase,
+        motor_model: "bogus:model",
+      }).motor_model,
+    ).toBeTruthy();
 
     expect(
       validateDriveSettings({
-        realtime_stt_model: "off",
-        realtime_stt_base_url: null,
+        planner_model: "openai-compatible:local",
+        planner_base_url: "https://planner.example.com/v1",
+        decision_model: "anthropic:claude-haiku-5-5",
+        decision_base_url: null,
+        realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
+        realtime_stt_base_url: "ws://127.0.0.1:8124",
+        realtime_stt_streaming: true,
+        motor_model: "openai-compatible:my-vlm",
+        motor_base_url: "http://127.0.0.1:9000",
       }),
     ).toEqual({});
   });
 
-  it("formats status labels and sorts current-line approvals first", () => {
+  it("formats status, planner, decision, and motor labels and sorts current-line approvals first", () => {
     expect(formatStatusLabel("idle")).toBe("Ready");
     expect(formatStatusLabel("driving")).toBe("Driving");
     expect(formatStatusLabel("needs_input")).toBe("Needs input");
     expect(statusDotClass("needs_input")).toContain("bg-gold");
+    expect(formatPlannerLabel("openai-compatible:Qwen/Qwen3-VL-8B-Instruct-FP8")).toContain(
+      "Local Qwen3-VL 8B",
+    );
+    expect(formatPlannerLabel("openai-compatible:Qwen/Qwen3-VL-4B-Instruct")).toContain("(custom URL)");
+    expect(formatDecisionLabel({ model: "local", available: true })).toContain("offline heuristics");
+    expect(formatDecisionLabel({ model: "openai-compatible:local", available: true })).toContain(
+      "custom URL",
+    );
+    expect(formatDecisionLabel({ model: "openai:gpt-6-luna", available: false })).toContain(
+      "OpenAI key not configured",
+    );
+    expect(formatMotorLabel("same")).toContain("Same as planner");
+    expect(formatMotorLabel("openai-compatible:local")).toContain("custom URL");
 
     const sorted = sortPendingApprovals(
       [

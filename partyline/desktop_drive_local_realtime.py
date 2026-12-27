@@ -15,18 +15,16 @@ from .desktop_drive_local_probe import (
 from .desktop_drive_log import elapsed_ms, log_realtime
 from .desktop_drive_realtime_stt import RealtimeSTTError
 
-IDLE_STOP_S = 30.0
+IDLE_STOP_S = 150.0
 STARTUP_TIMEOUT_S = 120.0
 STOP_GRACE_S = 5.0
 LAUNCHER_ENV_MAP = "PARTYLINE_REALTIME_STT_LAUNCHERS"
 MODEL_ENV_VARS = {
     "nvidia/nemotron-speech-streaming-en-0.6b": "PARTYLINE_NEMOTRON_REALTIME_CMD",
-    "Qwen/Qwen3-VL-4B-Instruct": "PARTYLINE_LOCAL_PLANNER_CMD",
     "Qwen/Qwen3-VL-8B-Instruct-FP8": "PARTYLINE_LOCAL_PLANNER_8B_CMD",
 }
 DEFAULT_LAUNCHER_PATHS = {
     "nvidia/nemotron-speech-streaming-en-0.6b": "/mnt/ai/run-nemotron-realtime.sh",
-    "Qwen/Qwen3-VL-4B-Instruct": "/mnt/ai/run-qwen3-vl-planner.sh",
     "Qwen/Qwen3-VL-8B-Instruct-FP8": "/mnt/ai/run-qwen3-vl-8b-planner.sh",
 }
 

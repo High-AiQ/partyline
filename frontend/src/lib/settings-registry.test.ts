@@ -31,17 +31,25 @@ describe("settings registry", () => {
     expect(counts.get("voice")).toBeUndefined();
   });
 
-  it("indexes Live transcription, Voice fallback, and Paired computers without removed Planner, Decision, or Usage rows", () => {
+  it("indexes Planner, Decision, Motor, Live transcription, Voice fallback, and Paired computers without Usage", () => {
     const desktopSettings = SETTINGS.filter((s) => s.section === "desktop-drive");
     expect(desktopSettings.map((s) => s.id)).toEqual([
+      "setting-desktop-drive-planner",
+      "setting-desktop-drive-decision",
+      "setting-desktop-drive-motor",
       "setting-desktop-drive-realtime-stt",
       "setting-desktop-drive-voice",
       "setting-screen-devices",
     ]);
-    expect(sectionInfo("desktop-drive").blurb.toLowerCase()).not.toContain("planner");
-    expect(sectionInfo("desktop-drive").blurb.toLowerCase()).not.toContain("decision");
-    expect(searchSettings("planner").filter((s) => s.section === "desktop-drive")).toEqual([]);
-    expect(searchSettings("decision").filter((s) => s.section === "desktop-drive")).toEqual([]);
+    const blurb = sectionInfo("desktop-drive").blurb.toLowerCase();
+    expect(blurb).toContain("planner");
+    expect(blurb).toContain("decision");
+    expect(blurb).toContain("motor");
+    expect(blurb).toContain("paired computers");
+    expect(searchSettings("planner").map((s) => s.id)).toContain("setting-desktop-drive-planner");
+    expect(searchSettings("qwen3-vl").map((s) => s.id)).toEqual(["setting-desktop-drive-planner"]);
+    expect(searchSettings("decision").map((s) => s.id)).toEqual(["setting-desktop-drive-decision"]);
+    expect(searchSettings("motor").map((s) => s.id)).toEqual(["setting-desktop-drive-motor"]);
     expect(searchSettings("usage and cost").filter((s) => s.section === "desktop-drive")).toEqual([]);
     expect(searchSettings("nemotron").map((s) => s.id)).toEqual(["setting-desktop-drive-realtime-stt"]);
     expect(searchSettings("live speech").map((s) => s.id)).toEqual(["setting-desktop-drive-realtime-stt"]);

@@ -1,4 +1,4 @@
-/** Pure helpers for desktop drive live transcription settings validation and status labels. */
+/** Pure helpers for desktop drive validation, status labels, and approval sorting. */
 import type {
   DesktopApproval,
   DesktopDevice,
@@ -6,27 +6,77 @@ import type {
   DesktopDriveStatusPhase,
 } from "./desktop-drive-contracts";
 
-import { validateRealtimeStt } from "./desktop-drive-realtime";
+import { DESKTOP_DRIVE_PROVIDERS } from "./desktop-drive-presets";
+import { isCompatiblePlanner, plannerProvider } from "./desktop-drive-models";
+import {
+  defaultRealtimeUrlFor,
+  isValidBaseUrl,
+  validateMotor,
+  validateRealtimeStt,
+} from "./desktop-drive-realtime";
+
+export { DECISION_PRESETS, DESKTOP_DRIVE_PROVIDERS } from "./desktop-drive-presets";
+export type { ProviderMeta } from "./desktop-drive-presets";
+export {
+  DECISION_CUSTOM_VALUE,
+  PLANNER_CUSTOM_VALUE,
+  buildDecisionGroups,
+  buildPlannerGroups,
+  formatDecisionLabel,
+  formatPlannerLabel,
+  isCompatibleDecision,
+  isCompatiblePlanner,
+  isDriveSettingsDirty,
+  knownDecisionModels,
+  knownPlannerModels,
+  plannerProvider,
+  splitModelChoice,
+  toDriveSettings,
+  type DecisionOptionGroup,
+  type PlannerOptionGroup,
+} from "./desktop-drive-models";
 export {
   DEFAULT_LOCAL_NEMOTRON_URL,
+  DEFAULT_LOCAL_PLANNER_URL,
   LOCAL_NEMOTRON_MODEL,
+  LOCAL_PLANNER_VLM_8B_MODEL,
   LOCAL_REALTIME_DEFAULTS,
+  MOTOR_CLOUD_MODELS,
+  MOTOR_COMPATIBLE_MODELS,
+  MOTOR_CUSTOM_VALUE,
+  MOTOR_PRESET_MODELS,
+  MOTOR_SAME_VALUE,
   REALTIME_STT_CUSTOM_VALUE,
   REALTIME_STT_PRESETS,
+  buildMotorGroups,
   buildRealtimeSttGroups,
   defaultRealtimeUrlFor,
+  formatMotorLabel,
   formatRealtimeSttLabel,
   isCompatibleRealtimeStt,
+  knownMotorModels,
   knownRealtimeSttModels,
   realtimeStateMeta,
+  validateMotor,
   validateRealtimeStt,
+  type MotorOptionGroups,
   type RealtimeSttBadgeMeta,
   type RealtimeSttOptionGroup,
 } from "./desktop-drive-realtime";
 
+const SUPPORTED_PROVIDERS = new Set([...DESKTOP_DRIVE_PROVIDERS.map((provider) => provider.id), "fake"]);
+const MODEL_PATTERN = /^[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*$/;
+const DECISION_MODEL_PATTERN = /^(?:local|fake|[a-z-]+:[\w.-]+(?:[/:][\w.-]+)*)$/;
+
 export interface DriveSettingsValidationErrors {
+  planner_model?: string;
+  planner_base_url?: string;
+  decision_model?: string;
+  decision_base_url?: string;
   realtime_stt_model?: string;
   realtime_stt_base_url?: string;
+  motor_model?: string;
+  motor_base_url?: string;
 }
 
 export function normalizeBaseUrl(raw: string | null | undefined): string | null {
@@ -34,10 +84,56 @@ export function normalizeBaseUrl(raw: string | null | undefined): string | null 
   return trimmed.length > 0 ? trimmed : null;
 }
 
-export function validateDriveSettings(
-  draft: Pick<DesktopDriveSettings, "realtime_stt_model" | "realtime_stt_base_url">,
-): DriveSettingsValidationErrors {
-  return validateRealtimeStt(draft.realtime_stt_model, draft.realtime_stt_base_url);
+function validateBaseUrlField(
+  compatible: boolean,
+  raw: string | null | undefined,
+  label: string,
+  defaultUrl: string | null = null,
+): string | undefined {
+  const url = normalizeBaseUrl(raw);
+  if (compatible && !url && !defaultUrl) return `OpenAI-compatible ${label} require an HTTP(S) base URL.`;
+  if (url && !isValidBaseUrl(url, false)) {
+    return "Use an HTTP(S) base URL without credentials, query, or fragment.";
+  }
+  return undefined;
+}
+
+export function validateDriveSettings(draft: DesktopDriveSettings): DriveSettingsValidationErrors {
+  const errors: DriveSettingsValidationErrors = {};
+  const planner = draft.planner_model.trim();
+  if (!MODEL_PATTERN.test(planner) || planner.length > 200) {
+    errors.planner_model = "Use vendor:model format (for example openai:gpt-6-luna).";
+  } else if (!SUPPORTED_PROVIDERS.has(plannerProvider(planner))) {
+    errors.planner_model = "Unsupported planner provider.";
+  }
+  const plannerUrlErr = validateBaseUrlField(
+    isCompatiblePlanner(planner),
+    draft.planner_base_url,
+    "planners",
+    defaultRealtimeUrlFor(planner),
+  );
+  if (plannerUrlErr) errors.planner_base_url = plannerUrlErr;
+
+  const decision = draft.decision_model.trim();
+  if (!DECISION_MODEL_PATTERN.test(decision) || decision.length > 200) {
+    errors.decision_model = "Use local or vendor:model format (for example openai:gpt-6-luna).";
+  } else if (
+    decision !== "local" &&
+    decision !== "fake" &&
+    !SUPPORTED_PROVIDERS.has(plannerProvider(decision))
+  ) {
+    errors.decision_model = "Unsupported decision provider.";
+  }
+  const decUrlErr = validateBaseUrlField(
+    isCompatiblePlanner(decision),
+    draft.decision_base_url,
+    "decision models",
+  );
+  if (decUrlErr) errors.decision_base_url = decUrlErr;
+
+  Object.assign(errors, validateRealtimeStt(draft.realtime_stt_model, draft.realtime_stt_base_url));
+  Object.assign(errors, validateMotor(draft.motor_model, draft.motor_base_url));
+  return errors;
 }
 
 const STATUS_LABELS: Record<DesktopDriveStatusPhase, string> = {
