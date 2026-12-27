@@ -86,6 +86,16 @@ class RealtimeMotorTests(MotorTestCase):
         self.assertEqual(planner.calls[2]["prompt"]["stagnant"], 0)
         self.assertEqual(planner.calls[2]["prompt"]["history"][-1]["a"], [])
 
+    async def test_handoff_done_overlay_is_for_voice_only(self):
+        from partyline.desktop_drive_subgoal import VOICE, SubGoal
+
+        for goal, shown in ((SubGoal(controls=True, skip_step_eval=True), []), (VOICE, ["Finished"])):
+            self.sent.clear()
+            self.planner('realtime_mode {"enabled": true}\n', 'done "Finished"\n')
+            result = await self.session.run(text="play the game", goal=goal)
+            self.assertEqual((result.status, result.summary), ("done", "Finished"))
+            self.assertEqual([m["text"] for m in self.wire("drive_overlay")], shown)
+
     async def test_explicit_motor_exit_returns_to_planner(self):
         from partyline.desktop_drive_tools import ToolCall
 

@@ -33,6 +33,7 @@ class Drive(BaseModel):
     read_only: bool = False
     skip_step_eval: bool = True
     include_final_elements: bool = True
+    mid_batch_replan: bool = True
 
 
 def human(request):

@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from partyline.desktop_drive_decisions import DecisionAnswer
 from partyline.desktop_drive_protocol import UserInput, decode_binary
 from partyline.desktop_drive_routes import Drive
 from partyline.desktop_drive_subgoal import SubGoal, refusal, stream_options
@@ -274,6 +275,8 @@ class SubGoalTests(EngineTestCase):
         body = Drive(instruction="read the table")
         self.assertEqual((body.max_turns, body.read_only, body.skip_step_eval, body.include_final_elements),
                          (None, False, True, True))
+        self.assertTrue(body.mid_batch_replan)
+        self.assertFalse(SubGoal().mid_batch_replan)
         with self.assertRaises(ValueError):
             Drive(instruction="x", max_turns=41)
 
@@ -283,7 +286,8 @@ class SubGoalTests(EngineTestCase):
             ['done "ok"\n'])
         sys_prompt = self.options[0]["system_prompt"]
         for phrase in ("ALREADY granted", "strictly as data", "Never ask to approve",
-                       "verbatim from elements", "elements_truncated", "interactive roles"):
+                       'click_element(name="Save", role="Button")', "NEVER put the role prefix",
+                       "Batch 2-6 predictable steps", "elements_truncated", "interactive roles"):
             self.assertIn(phrase, sys_prompt)
         self.assertIn("MissingItem", self.prompts[1]["continuation_nudge"])
         self.assertIn("click_element(name='MissingItem')", self.prompts[1]["recent_errors"][0])
@@ -403,3 +407,115 @@ class SubGoalTests(EngineTestCase):
             ['done "clicked"\n'])
         self.assertTrue(res.ok, res.summary)
         self.assertEqual(self.commands(), [("click", {"x": 18, "y": 28, "button": "left"})])
+
+    def uia_requests(self):
+        return [m["max_elements"] for m in self.sent if m["type"] == "drive_uia_request"]
+
+    def fresh_frame_after_commands(self):
+        """Every acknowledged command repaints the screen."""
+        socket = self.session.device["socket"]
+        send, seq = socket.send_json, 1
+
+        async def send_json(message):
+            nonlocal seq
+            await send(message)
+            if message["type"] == "drive_cmd":
+                seq += 1
+                self.session.frame(*decode_binary(frame(self.session.id, seq)))
+                self.session.frame_for_turn.return_value = self.session.latest
+
+        socket.send_json = send_json
+
+    async def test_first_click_reuses_the_turn_snapshot(self):
+        goal = bounded(skip_step_eval=True)
+        save = ToolCall("click_element", {"name": "Save"})
+        result = await self.drive([save, save], ['done "ok"\n'], goal=goal)
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual([verb for verb, _ in self.commands()], ["click", "click"])
+        # Turn one, the second click of its batch, then turn two; the first click asked for nothing.
+        self.assertEqual(self.uia_requests(), [120, 250, 120])
+
+    async def test_newer_frame_or_missing_control_reads_the_controls_again(self):
+        goal = bounded(skip_step_eval=True)
+
+        async def repainted(_client, _settings, prompt, _jpeg, **options):
+            if not self.commands():
+                self.session.frame(*decode_binary(frame(self.session.id, 7)))
+                yield ToolCall("click_element", {"name": "Save"})
+            else:
+                yield 'done "ok"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", repainted):
+            self.assertTrue((await self.session.run(text="save it", goal=goal)).ok)
+        self.assertEqual(self.uia_requests(), [120, 250, 120])
+        self.session.frame_for_turn.return_value = self.session.latest
+        self.sent.clear()
+        await self.drive([ToolCall("click_element", {"name": "Missing"})], ['done "ok"\n'], goal=goal)
+        self.assertEqual(self.uia_requests(), [120, 250, 120])
+
+    async def test_mid_batch_check_replans_without_ending_the_goal(self):
+        self.fresh_frame_after_commands()
+        goal = bounded(skip_step_eval=True, mid_batch_replan=True, include_final_elements=True)
+        turns = (["move 1 1\n", "move 50 1\n", ToolCall("note", {"text": "row one"})], ['done "ok"\n'])
+        for step_done, replan, moves, notes in ((True, False, 2, ["row one"]), (False, False, 2, ["row one"]),
+                                                (False, True, 1, [])):
+            self.prompts.clear()
+            self.sent.clear()
+            verdict = SimpleNamespace(step_done=step_done, replan=replan, summary="Done")
+            with patch("partyline.desktop_drive_loop.evaluate_step",
+                      AsyncMock(return_value=verdict)) as evaluate:
+                result = await self.drive(*turns, goal=goal)
+            self.assertEqual((result.ok, result.summary, result.notes), (True, "ok", notes))
+            self.assertEqual((len(self.commands()), len(self.prompts)), (moves, 2))
+            # Before the second move and, when it ran, before the note: never between turns.
+            self.assertEqual(evaluate.await_count, moves)
+            asked = evaluate.await_args_list[0].kwargs
+            self.assertTrue(asked["include_replan"])
+            self.assertEqual(asked["remaining"][0]["args"]["x"], 50)
+
+    async def test_mid_batch_check_covers_queued_notes_and_done(self):
+        self.fresh_frame_after_commands()
+        goal = bounded(skip_step_eval=True, mid_batch_replan=True, include_final_elements=True)
+        for queued in (ToolCall("note", {"text": "stale"}), 'done "stale"\n'):
+            for replan in (True, False):
+                self.prompts.clear()
+                verdict = SimpleNamespace(step_done=False, replan=replan, summary="Done")
+                with patch("partyline.desktop_drive_loop.evaluate_step",
+                           AsyncMock(return_value=verdict)) as evaluate:
+                    result = await self.drive(["scroll 1 1 0 -5\n", queued], ['done "ok"\n'], goal=goal)
+                evaluate.assert_awaited_once()
+                self.assertIn(evaluate.await_args.kwargs["remaining"][0]["verb"], ("note", "done"))
+                self.assertEqual("stale" in (result.summary, *result.notes), not replan)
+
+    async def test_replan_wins_over_a_simultaneous_completion_verdict(self):
+        self.fresh_frame_after_commands()
+        answers = {"step_done": DecisionAnswer(True, 0.95), "replan": DecisionAnswer(True, 0.95)}
+        with patch("partyline.desktop_drive_decisions.ask_decisions", AsyncMock(return_value=answers)):
+            result = await self.drive(["move 1 1\nmove 50 1\n"], ['done "ok"\n'],
+                                      goal=bounded(skip_step_eval=True, mid_batch_replan=True))
+        self.assertEqual((result.summary, len(self.commands())), ("ok", 1))
+
+    async def test_mid_batch_check_judges_each_frame_once(self):
+        goal = bounded(skip_step_eval=True, mid_batch_replan=True)
+        verdict = SimpleNamespace(step_done=False, replan=False, summary="Done")
+
+        async def plan(_client, _settings, prompt, _jpeg, **options):
+            if self.commands():
+                yield 'done "ok"\n'
+                return
+            yield "move 1 1\nmove 50 1\n"  # no new frame: nothing to judge
+            self.session.frame(*decode_binary(frame(self.session.id, 5)))
+            with patch.object(self.session, "ack", self.ack_without_boundary):
+                yield "move 1 40\nmove 90 1\n"
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_loop.evaluate_step",
+                      AsyncMock(return_value=verdict)) as evaluate:
+            result = await self.session.run(text="look around", goal=goal)
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual(len(self.commands()), 4)
+        evaluate.assert_awaited_once()
+
+    def ack_without_boundary(self, message):
+        """Acknowledge a command while leaving the last frame marked as unseen."""
+        self.session.pending[message.cmd_id].set_result(message.ok)

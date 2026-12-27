@@ -12,12 +12,17 @@ MIN_UIA_ELEMENTS_TO_OMIT_IMAGE = 3
 UIA_IMAGE_OMITTED = "UIA controls returned; pass include_image=true or call desktop_look if you need pixels"
 
 
+CROP_CENTER = ("Crop centered on (x, y) in full-screen pixels (NOT top-left corner): {x, y, width, height} "
+               "crops [x - width/2 .. x + width/2, y - height/2 .. y + height/2].")
+
+
 def _crop_schema(description):
     return {
         "type": "object",
-        "description": description,
+        "description": f"{CROP_CENTER} {description}",
         "properties": {
-            "x": {"type": "integer", "minimum": 0}, "y": {"type": "integer", "minimum": 0},
+            "x": {"type": "integer", "minimum": 0, "description": "CENTER x of the box, not its left edge"},
+            "y": {"type": "integer", "minimum": 0, "description": "CENTER y of the box, not its top edge"},
             "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1},
         },
         "required": ["x", "y", "width", "height"],
@@ -31,9 +36,8 @@ def tool_list():
             "type": "object", "properties": properties, "required": required, "additionalProperties": False}}
 
     crop = _crop_schema(
-        "Crop the screenshot to {x, y, width, height} around just the relevant window, form, "
-        "table or region. Preferred over a full-screen screenshot: saves image tokens and "
-        "keeps small text sharp."
+        "Center it on just the relevant window, form, table or region. Preferred over a full-screen "
+        "screenshot: saves image tokens and keeps small text sharp."
     )
     elements = {"include_elements": {"type": "boolean", "default": True, "description":
                 "Windows UI Automation controls as compact one-line strings, "
@@ -64,10 +68,11 @@ def tool_list():
              }, ["instruction"]),
         tool("desktop_look", "See your approved desktop: UI Automation controls with text and exact "
              "(cx, cy) click coordinates, plus an optional screenshot. Also returns recent human clicks "
-             "and chat. Prefer a tight crop={x,y,width,height} around the window, form, table or region "
-             "you are inspecting instead of a full-screen screenshot: fewer image tokens and sharper "
-             "small text. Pass include_image=false when the UIA elements already give the text and "
-             "(cx, cy) click coordinates you need. Read-only.", {
+             "and chat. Prefer a tight crop={x,y,width,height}, where (x, y) is the CENTER of the box (NOT "
+             "the top-left corner), around the window, form, table or region you are inspecting instead of "
+             "a full-screen screenshot: fewer image tokens and sharper small text. Pass "
+             "include_image=false when the UIA elements already give the text and (cx, cy) click "
+             "coordinates you need. Read-only.", {
                  "crop": crop,
                  "include_image": {"type": "boolean", "default": True, "description":
                      "Attach a screenshot (default true). Pass false once you know the layout and only "
@@ -83,8 +88,8 @@ def tool_list():
              "(falls back to attaching the screenshot on canvas/game/non-UIA screens); pass "
              "include_image=true to force pixels, include_image=false to skip pixels, or "
              "look_after=false between chained action batches. To verify a small region afterwards, "
-             "pass crop={x,y,width,height} or desktop_look(crop={x,y,width,height}) over "
-             "a full-screen screenshot. "
+             "pass crop={x,y,width,height} or desktop_look(crop={x,y,width,height}), with (x, y) the "
+             "CENTER of the box (NOT the top-left corner), over a full-screen screenshot. "
              "Names: click_element, wait_for, click, double_click, move, drag, scroll, type_text, "
              "press_key, hold_key, release_key, wait, key_burst, set_keys, move_relative, overlay, "
              "clear_overlay, say. A person can interrupt.", {
@@ -115,7 +120,7 @@ def tool_list():
                  "exact": {"type": "boolean", "default": False, "description":
                      "Require an exact text match instead of substring match."},
                  "crop": _crop_schema(
-                     "Optional {x, y, width, height} region to restrict the control search."),
+                     "Optional region to restrict the control search."),
                  "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description":
                      "Maximum number of matching controls to return."},
              }, ["query"]),

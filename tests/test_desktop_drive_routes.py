@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from partyline import auth_store, auth_tokens
 from partyline.auth_guard import install_auth_guard
 from partyline.db import Db
-from partyline.desktop_drive_routes import desktop_router
+from partyline.desktop_drive_routes import Result, desktop_router
 from partyline.mcp import catalog
 from partyline.media import MediaStore
 from partyline.runtime import ChatRuntime
@@ -210,6 +210,17 @@ class Routes(DesktopFixture):
                               ("rival", "Desktop control declined.")])
             types = {call.args[0]["type"] for call in browser.send_json.await_args_list}
             self.assertTrue({"desktop_status", "desktop_approval"} <= types)
+
+    def test_drive_options_reach_the_sub_goal(self):
+        run = AsyncMock(return_value=Result(ok=True))
+        with patch.object(self.hub.drive, "session", return_value=SimpleNamespace(run=run)):
+            for options, expected in (({}, True), ({"mid_batch_replan": False}, False)):
+                response = self.client.post(LINE + "/drive", headers=self.agent,
+                                            json={"instruction": "open the table", **options})
+                self.assertEqual(response.status_code, 200)
+                goal = run.await_args.kwargs["goal"]
+                self.assertEqual((goal.controls, goal.skip_step_eval, goal.mid_batch_replan),
+                                 (True, True, expected))
 
     def test_takeover_prevents_machine_retry_and_preserves_human_context(self):
         seen = []

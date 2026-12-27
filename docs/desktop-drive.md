@@ -48,6 +48,10 @@ high-stakes actions.
 On a helper with UI Automation, every `desktop_drive` planner turn gets the foreground `window` and compact
 `elements` beside the screenshot, and may use `click_element` and `wait_for`. A semantic step that fails
 stops the rest of that turn's batch and tells the planner why; three failed turns in a row end the directive.
+A turn's first `click_element` resolves against the controls already read for that turn while the frame is
+unchanged and the list is complete; later clicks, and any that do not resolve, read the controls again.
+The planner's `done` summary is returned to the caller and not drawn on screen, unless it used `overlay`;
+instant shortcuts such as "next tab" still show "Done".
 
 `POST .../desktop/drive` takes these options. Voice `/utterance` has none of them and plans from the
 screenshot alone. The landing `window` and `elements` are read within `timeout_s`; they are left out after a
@@ -59,6 +63,7 @@ timeout or takeover, or when another directive has started.
 | `read_only` | false | false | Runs only clicks, scrolls, waits and navigation keys. |
 | `skip_step_eval` | true | true | No separate completion check: the planner calls `done`. |
 | `include_final_elements` | true | true | Adds `notes`, `window` and `elements` to the result. |
+| `mid_batch_replan` | true | true | When the screen changes mid-batch, the decision model may drop the queued steps so the next turn replans. |
 
 `read_only` refuses typing, held keys, key bursts, dragging, realtime mode and other keys such as `enter`,
 `delete` or `ctrl+s`. It limits verbs, not targets: a click on a destructive control still runs, and only
@@ -90,7 +95,7 @@ changes who owns it. It waits for the latest helper frame (HTTP 504 if none has 
 `press_key`, `hold_key`, `release_key`, `wait`, `key_burst`, `set_keys`, `move_relative`, `overlay`,
 `clear_overlay`, `say`. Prefer `click_element` (`{name, role?, index?, exact?, button?, double?, crop?}`) over
 raw `(x, y)` coordinates on dynamic pages and `wait_for` (`{text?, gone?, url_contains?, role?, timeout_ms?}`)
-over blind `wait` chains. Optional `crop` (`{x, y, width, height}`) crops the post-action look. Planner-only steps (`done`, `ask`, `zoom`, `note`, `realtime_mode`,
+over blind `wait` chains. Optional `crop` (`{x, y, width, height}`, centred on `x, y`) crops the post-action look. Planner-only steps (`done`, `ask`, `zoom`, `note`, `realtime_mode`,
 `exit_realtime_mode`) are refused.
 
 * Every step is validated against the current frame **before any is sent**; the first bad one is

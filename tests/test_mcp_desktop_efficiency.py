@@ -221,6 +221,16 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         self.assertIn("(cx, cy)", find["description"])
         self.assertIn("accessibility controls", find["description"])
 
+        for props in (look_props, act_props, find_props):
+            self.assertIn("Crop centered on (x, y)", props["crop"]["description"])
+            self.assertIn("NOT top-left corner", props["crop"]["description"])
+            self.assertIn("x - width/2 .. x + width/2", props["crop"]["description"])
+            for axis in ("x", "y"):
+                self.assertIn("CENTER", props["crop"]["properties"][axis]["description"])
+        for tool in (look, act):
+            self.assertIn("(x, y) ", tool["description"])
+            self.assertIn("CENTER of the box (NOT", tool["description"])
+
 
 def _browser_payload():
     """A realistic verbose browser UIA snapshot: 68 controls plus echo/empty boilerplate."""
