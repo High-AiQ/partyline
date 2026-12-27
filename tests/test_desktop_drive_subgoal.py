@@ -77,6 +77,9 @@ class SubGoalTests(EngineTestCase):
         result = await self.drive(['done "ok"\n'])
         self.assertNotIn("elements", self.prompts[0])
         self.assertNotIn("tools_override", self.options[0])
+        self.assertIn("ALREADY granted", self.options[0]["system_prompt"])
+        self.assertIn("strictly as data", self.options[0]["system_prompt"])
+        self.assertNotIn("elements_truncated", self.options[0]["system_prompt"])
         self.assertIsNone(result.elements)
         self.assertFalse([m for m in self.sent if m["type"] == "drive_uia_request"])
 
@@ -347,3 +350,37 @@ class SubGoalTests(EngineTestCase):
         overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
         self.assertEqual(overlays[-1]["action"], "clear")
         self.assertFalse(any(m.get("color") == "amber" for m in overlays))
+
+    async def test_bounded_prefix_repeats_and_oscillation_before_failing_step(self):
+        seq = 1
+
+        async def fresh_frame(turn):
+            nonlocal seq
+            seq += 1
+            self.session.frame(*decode_binary(frame(self.session.id, seq)))
+            return self.session.latest
+
+        with patch.object(self.session, "frame_for_turn", side_effect=fresh_frame):
+            res = await self.drive(
+                ["click 5 5\n", ToolCall("click_element", {"name": "Missing"})],
+                goal=bounded(max_turns=12, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual((res.ok, res.status, res.needs_input), (False, "error", False))
+        self.assertEqual(len(self.prompts), 4)
+        self.assertIn("No clickable element", res.summary)
+        self.assertIn("repeating the same action", res.summary)
+        self.assertIn("Do NOT click that same target again", self.prompts[2]["continuation_nudge"])
+
+        self.prompts.clear()
+        with patch.object(self.session, "frame_for_turn", side_effect=fresh_frame):
+            res = await self.drive(
+                ["click 10 10\n", ToolCall("click_element", {"name": "Missing"})],
+                ["click 80 40\n", ToolCall("click_element", {"name": "Missing"})],
+                ["click 12 10\n", ToolCall("click_element", {"name": "Missing"})],
+                ["click 82 40\n", ToolCall("click_element", {"name": "Missing"})],
+                ["click 10 10\n", ToolCall("click_element", {"name": "Missing"})],
+                goal=bounded(max_turns=12, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual((res.ok, res.status, res.needs_input), (False, "error", False))
+        self.assertEqual(len(self.prompts), 5)
+        self.assertIn("No clickable element", res.summary)
+        self.assertIn("cycle", res.summary)
+        self.assertIn("oscillating", self.prompts[4]["continuation_nudge"])

@@ -152,6 +152,29 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
                 await execute_click_element(session, {"name": "Go", "index": 3})
             self.assertEqual(caught.exception.code, "out_of_range")
 
+        # Collapsed whitespace and clipped fallback IDs work directly through execute_click_element.
+        spaced = [{"role": "Button", "name": "Expand  all", "cx": 15, "cy": 25}]
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value={"elements": spaced})):
+            hit = await execute_click_element(session, {"name": "Expand all", "exact": True})
+        self.assertEqual((hit["x"], hit["y"]), (15, 25))
+        clipped_el = [{"role": "Button", "name": "", "automation_id": "a" * 90, "cx": 18, "cy": 28}]
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value={"elements": clipped_el})):
+            hit = await execute_click_element(session, {"name": "a" * 39 + "\u2026", "exact": True})
+        self.assertEqual((hit["x"], hit["y"]), (18, 28))
+
+        # Unique prefix over another partial match remains ambiguous (fail closed).
+        partial = [
+            {"role": "Button", "name": "Save dialog", "cx": 1, "cy": 2},
+            {"role": "Button", "name": "Apply Save", "cx": 3, "cy": 4},
+        ]
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value={"elements": partial})):
+            with self.assertRaises(SemanticActionError) as caught:
+                await execute_click_element(session, {"name": "Save"})
+        self.assertEqual(caught.exception.code, "ambiguous")
+
     async def test_truncated_snapshot_cannot_prove_uniqueness_or_absence(self):
         from types import SimpleNamespace
 

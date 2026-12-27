@@ -10,7 +10,7 @@ from . import desktop_drive_stt as _stt, desktop_drive_subgoal as _goal, desktop
 from .desktop_drive_commands import (
     CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt)
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
-from .desktop_drive_guard import RepeatGuard, STEP_LIMIT_AGENT, log_turn, resolve_post_turn
+from .desktop_drive_guard import RepeatGuard, STEP_LIMIT_AGENT, handle_problem, log_turn, resolve_post_turn
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (
     SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
@@ -163,14 +163,20 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         if problem := await _act(session, result, verb, args, frame):
                             break
                         turn_actions.append((verb, args))
+        except Exception as exc:
+            problem = _goal.exc_problem(exc) if problem is None else problem
+            raise
         finally:
             log_turn(logger, turn, turn_verbs, len(turn_actions), _goal.problem_code(problem))
         prev_had_actions = bool(turn_actions)
         if problem:
             if goal.controls:
                 recent_errors = [*recent_errors[-3:], str(problem)[:200]]
-            stuck = not turn_actions or guard.update(turn_actions, screen_changed) is not None
-            failed, nudge = _goal.recover(failed, problem, not stuck)
+            failed, nudge, oscillation_warned, stop = handle_problem(
+                goal.controls, guard, turn_actions, screen_changed, failed, problem,
+                oscillation_warned, _goal.recover)
+            if stop:
+                raise _SafeFailure(stop)
             idle_turns, say_nudged, wait_frame = 0, False, prev_had_actions
             continue
         failed = 0 if turn_actions else failed
@@ -291,10 +297,4 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False,
         await session.release_keys()
         logger.info("desktop drive finished status=%s turns=%d actions=%d",
                     result.status, result._turns, len(result.actions))
-    if not result.ok and not session.stopped and not result.paused_by_user:
-        session.record_chat("assistant", result.summary, "error")
-        if goal.controls:
-            await session.clear_overlay()
-        elif clipped := _clip_overlay(result.summary):
-            await session.set_overlay(text=clipped, color="amber")
-        await session.hud("idle", result.summary)
+    await _goal.settle_failure(session, result, goal)

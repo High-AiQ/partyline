@@ -43,6 +43,28 @@ def bounded_loop_step(guard: "RepeatGuard", trip: str | None, oscillation_warned
     return oscillation_warned, None, None
 
 
+def handle_problem(goal_controls: bool, guard: "RepeatGuard", turn_actions: list, screen_changed,
+                   failed: int, problem: str, oscillation_warned: bool, recover):
+    """Update repeat guard and failure counter when a turn ends in a step problem.
+
+    Returns (failed, nudge, oscillation_warned, stop_reason).
+    """
+    trip = guard.update(turn_actions, screen_changed) if turn_actions else None
+    stuck = not turn_actions or trip is not None
+    if not goal_controls:
+        failed, nudge = recover(failed, problem, not stuck)
+        return failed, nudge, oscillation_warned, None
+    loop_nudge = None
+    if turn_actions:
+        oscillation_warned, loop_nudge, stop = bounded_loop_step(guard, trip, oscillation_warned)
+        if stop:
+            return failed, None, oscillation_warned, f"{problem} {stop}"
+    failed, nudge = recover(failed, problem, not stuck)
+    if loop_nudge:
+        nudge = f"{nudge} {loop_nudge}"
+    return failed, nudge, oscillation_warned, None
+
+
 async def resolve_post_turn(session, frame, turn: int, limit: int, controls: bool,
                             guard: "RepeatGuard", actions: list, screen_changed,
                             stagnant_nudged: bool, oscillation_warned: bool):

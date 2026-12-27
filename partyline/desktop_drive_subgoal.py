@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pydantic import BaseModel, Field, PrivateAttr
 
 from . import desktop_drive_tools as _tools
-from .desktop_drive_motor import SafeFailure
+from .desktop_drive_motor import SafeFailure, clip_overlay
 from .desktop_drive_realtime_grammar import planner_grammar, realtime_dispatch_ready
 
 MAX_ELEMENTS = 120
@@ -93,6 +93,20 @@ def problem_code(problem: str | None) -> str | None:
     if isinstance(problem, StepProblem):
         return problem.code
     return "refused" if problem.startswith("Refused ") else "error"
+
+
+def exc_problem(exc: Exception) -> StepProblem:
+    return StepProblem("error", code="timeout" if isinstance(exc, TimeoutError) else "error")
+
+
+async def settle_failure(session, result, goal):
+    if not result.ok and not session.stopped and not result.paused_by_user:
+        session.record_chat("assistant", result.summary, "error")
+        if goal.controls:
+            await session.clear_overlay()
+        elif clipped := clip_overlay(result.summary):
+            await session.set_overlay(text=clipped, color="amber")
+        await session.hud("idle", result.summary)
 
 
 class Result(BaseModel):
@@ -190,23 +204,25 @@ async def final_screen(session, result, task, goal):
 
 def stream_options(settings, goal, semantic) -> dict:
     """Planner tools and system prompt, when they differ from the provider's defaults."""
-    if not (semantic or goal.read_only):
+    if not (goal.controls or semantic or goal.read_only):
         return {}
     realtime = realtime_dispatch_ready() and not goal.read_only
-
-    def adjust(specs):
-        if goal.read_only:
-            specs = tuple(spec for spec in specs if spec[0] in _READ_ONLY_TOOLS)
-        return (*specs, *_SEMANTIC_SPECS) if semantic else specs
-
-    vendor = settings.planner_model.split(":", 1)[0]
     prompt = planner_grammar(include_realtime=realtime)
     if goal.controls:
         prompt += SUBGOAL_GUIDANCE
     if semantic:
         prompt += UIA_GUIDANCE
-    return {"tools_override": _tools.tools_for_vendor(vendor, include_realtime=realtime, adjust=adjust),
-            "system_prompt": prompt}
+    options = {"system_prompt": prompt}
+    if semantic or goal.read_only:
+        def adjust(specs):
+            if goal.read_only:
+                specs = tuple(spec for spec in specs if spec[0] in _READ_ONLY_TOOLS)
+            return (*specs, *_SEMANTIC_SPECS) if semantic else specs
+
+        vendor = settings.planner_model.split(":", 1)[0]
+        options["tools_override"] = _tools.tools_for_vendor(
+            vendor, include_realtime=realtime, adjust=adjust)
+    return options
 
 
 def decode_plan_item(kind, item, width, height, active_overlay, **options):

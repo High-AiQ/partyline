@@ -339,5 +339,19 @@ class GateDecisionAndSupervisorLoggingTests(EngineTestCase):
         self.assertNotIn("truncated", joined)
         self.assertNotIn("SECRET_DONE", joined)
 
+        # Negative helper ACK logs problem=error on the turn line.
+        self.ack = False
+
+        async def click_plan(*_args, **_kw):
+            yield ToolCall("click", {"x": 5, "y": 5})
+
+        with patch("partyline.desktop_drive_loop.stream_plan", click_plan), \
+                self.assertLogs("partyline.desktop_drive_loop", level="INFO") as ack_cm:
+            ack_res = await self.session.run(text="press the target button")
+        self.assertEqual((ack_res.ok, ack_res.status), (False, "error"))
+        ack_out = "\n".join(ack_cm.output)
+        self.assertIn("desktop drive turn=0 tools=['click'] actions=0 problem=error", ack_out)
+        self.assertIn("desktop drive finished status=error turns=1 actions=0", ack_out)
+
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

@@ -41,13 +41,17 @@ def _text(value):
     return value.casefold() if isinstance(value, str) else ""
 
 
+def _norm_label(value) -> str:
+    return " ".join(value.split()).casefold() if isinstance(value, str) else ""
+
+
 def _fallback_label(element) -> str:
     name = element.get("name")
     if isinstance(name, str) and name.strip():
         return ""
     auto_id = element.get("automation_id")
     if isinstance(auto_id, str) and auto_id.strip() and not auto_id.startswith("view_"):
-        return " ".join(auto_id.split()).casefold()
+        return _norm_label(auto_id)
     return ""
 
 
@@ -77,8 +81,20 @@ def _rank_match(needle, label, fallback, others, exact):
     return None
 
 
+def _unclip_name(name: str):
+    clipped = name.endswith("\u2026")
+    stripped = name.rstrip("\u2026") if clipped else name
+    if clipped and not stripped:
+        return name, False
+    return stripped, clipped
+
+
 def _match_ranked(elements, *, query=None, name=None, role=None, exact=False, clickable_only=False):
-    needle = _text(name if name is not None else query).strip()
+    raw_needle = name if name is not None else query
+    stripped, clipped = _unclip_name(raw_needle) if name is not None and isinstance(raw_needle, str) else (
+        raw_needle, False)
+    needle = _norm_label(stripped)
+    match_exact = exact and not clipped
     ranked = []
     for element in elements:
         if role is not None and _text(element.get("role")) != _text(role):
@@ -86,10 +102,10 @@ def _match_ranked(elements, *, query=None, name=None, role=None, exact=False, cl
         if clickable_only and (element.get("enabled") is False or any(
                 type(element.get(k)) is not int for k in ("cx", "cy"))):
             continue
-        label = _text(element.get("name")).strip()
+        label = _norm_label(element.get("name"))
         fallback = _fallback_label(element) if name is not None and clickable_only else ""
         others = [_text(element.get(k)) for k in ("value", "automation_id")] if query is not None else []
-        rank = _rank_match(needle, label, fallback, others, exact)
+        rank = _rank_match(needle, label, fallback, others, match_exact)
         if rank is not None:
             ranked.append((rank, element))
     return sorted(ranked, key=lambda item: (item[0], _role_tier(item[1])))
@@ -161,15 +177,14 @@ async def execute_click_element(session, args):
         raise SemanticActionError(f"No clickable element matching {args['name']!r}", code="no_match")
     index = args.get("index")
     if index is None and len(matches) > 1:
-        needle = _text(args["name"]).strip()
-        exact = [e for e in matches if _text(e.get("name")).strip() == needle]
+        stripped, clipped = _unclip_name(args["name"])
+        needle = _norm_label(stripped)
+        exact = [e for e in matches if _norm_label(e.get("name")) == needle]
         top_rank = ranked[0][0]
         top = [e for r, e in ranked if r == top_rank]
-        if not args.get("exact", False) and len(exact) == 1:
+        if not args.get("exact", False) and not clipped and len(exact) == 1:
             matches = exact
-        elif not args.get("exact", False) and len(top) == 1:
-            matches = top
-        elif args.get("role") is None:
+        elif args.get("role") is None and len(top) > 1:
             interactive = [e for e in top if _text(e.get("role")) in INTERACTIVE_ROLES]
             others = [e for e in top if _text(e.get("role")) not in INTERACTIVE_ROLES]
             if (len(interactive) == 1 and others
