@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from partyline.desktop_drive_decisions import DecisionAnswer
 from partyline.desktop_drive_protocol import decode_binary
+from partyline.desktop_drive_subgoal import VOICE, SubGoal
 from tests.test_desktop_drive_engine import EngineTestCase, frame
 
 
@@ -168,3 +169,25 @@ class EngineOverlayPrecedenceTests(EngineTestCase):
         self.assertTrue(res.needs_input)
         overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
         self.assertEqual([(m["text"], m["color"]) for m in overlays], [("Should I continue?", "amber")])
+
+    async def test_agent_sub_goal_done_leaves_no_overlay(self):
+        agent = SubGoal(controls=True, skip_step_eval=True)
+        note = 'overlay {"text": "Look here"}\n'
+        for goal, lines, shown in (
+                (agent, 'click 10 20\ndone "Table is open."\n', []),
+                (agent, "The table is open.\n", []),
+                (agent, note + 'done "Table is open."\n', ["Look here"]),
+                (VOICE, 'click 10 20\ndone "Table is open."\n', ["Table is open."]),
+                (VOICE, "The table is open.\n", ["The table is open."])):
+            self.sent.clear()
+            self.session.active_overlay = None
+
+            async def plan(*args, lines=lines, **options):
+                yield lines
+
+            with patch("partyline.desktop_drive_loop.stream_plan", plan):
+                res = await self.session.run(text="open the table", goal=goal)
+            self.assertTrue(res.ok, res.summary)
+            self.assertIn("able is open.", res.summary)
+            self.assertEqual([m["text"] for m in self.sent if m["type"] == "drive_overlay"], shown)
+            self.assertEqual((self.session.active_overlay or {}).get("text"), shown[-1] if shown else None)

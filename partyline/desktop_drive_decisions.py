@@ -291,7 +291,7 @@ async def evaluate_step(client, settings, *, instruction: str, actions: list[dic
     done_ans = answers.get("step_done")
     replan_ans = answers.get("replan")
     step_done = bool(done_ans and done_ans.value is True and done_ans.confidence >= HIGH_CONFIDENCE)
-    replan = bool(not step_done and include_replan and replan_ans
+    replan = bool(include_replan and replan_ans
                   and replan_ans.value is True and replan_ans.confidence >= HIGH_CONFIDENCE)
     conf = (done_ans.confidence if step_done else replan_ans.confidence if replan
             else done_ans.confidence if done_ans else None)

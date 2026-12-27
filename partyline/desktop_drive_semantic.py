@@ -1,5 +1,6 @@
 """Semantic actions resolved against live accessibility controls."""
 import asyncio
+import re
 import time
 
 from fastapi import HTTPException
@@ -29,6 +30,13 @@ PASSIVE_ROLES = frozenset({
 })
 
 
+_ICON_GLYPHS = re.compile("[\ue000-\uf8ff]+")  # Private Use Area: icon-font glyphs inside a label
+# A whole compact `elements` line: Role "Name" (cx,cy) ="value" [flags]
+_COMPACT_LINE = re.compile(
+    r'\s*([A-Za-z]\w*)\s+"\s*(\S.*?)"(?:\s*\(-?\d+,\s*-?\d+\))?(?:\s*=".*")?(?:\s*\[[^\]]*\])?\s*',
+    re.ASCII)
+
+
 class SemanticActionError(Exception):
     """An actionable failure which does not invalidate the session."""
 
@@ -42,7 +50,10 @@ def _text(value):
 
 
 def _norm_label(value) -> str:
-    return " ".join(value.split()).casefold() if isinstance(value, str) else ""
+    """Comparable label text: icon glyphs are dropped unless the label has nothing else."""
+    if not isinstance(value, str):
+        return ""
+    return " ".join(_ICON_GLYPHS.sub("", value).split() or value.split()).casefold()
 
 
 def _fallback_labels(element) -> tuple[str, str]:
@@ -154,15 +165,20 @@ def _elements(uia):
     return uia.get("elements", [])
 
 
-async def execute_click_element(session, args):
-    _supported(session, "click_element")
-    uia = await request_uia(session, max_elements=250, crop=args.get("crop"))
-    elements = _elements(uia)
-    if uia.get("elements_truncated") and "index" not in args:
-        raise SemanticActionError("UI elements truncated; narrow the crop or specify an index",
-                                  code="truncated")
-    ranked = _match_ranked(elements, name=args["name"], role=args.get("role"),
-                           exact=args.get("exact", False), clickable_only=True)
+def _match_target(elements, args):
+    """Ranked matches and the role they were filtered by; a pasted `elements` line is unwrapped."""
+    role, exact = args.get("role"), args.get("exact", False)
+    ranked = _match_ranked(elements, name=args["name"], role=role, exact=exact, clickable_only=True)
+    if not ranked and (line := _COMPACT_LINE.fullmatch(args["name"])) and _norm_label(line[2]):
+        if role is None and line[1] != "Element":  # the placeholder for a control without a role
+            role = line[1]
+        ranked = _match_ranked(elements, name=line[2], role=role, exact=exact, clickable_only=True)
+    return ranked, role
+
+
+def _pick_target(elements, args):
+    """The one control to click, or a SemanticActionError saying why there is none."""
+    ranked, role = _match_target(elements, args)
     matches = [e for _, e in ranked]
     if not matches:
         raise SemanticActionError(f"No clickable element matching {args['name']!r}", code="no_match")
@@ -173,7 +189,7 @@ async def execute_click_element(session, args):
         top = [e for r, e in ranked if r == top_rank]
         if len(exact) == 1:
             matches = exact
-        elif args.get("role") is None and len(top) > 1:
+        elif role is None and len(top) > 1:
             interactive = [e for e in top if _text(e.get("role")) in INTERACTIVE_ROLES]
             others = [e for e in top if _text(e.get("role")) not in INTERACTIVE_ROLES]
             if (len(interactive) == 1 and others
@@ -187,7 +203,33 @@ async def execute_click_element(session, args):
     if index >= len(matches):
         raise SemanticActionError(f"Match index {index} out of range (found {len(matches)})",
                                   code="out_of_range")
-    target = matches[index]
+    return matches[index]
+
+
+def _cached_target(uia, args):
+    """The control resolved from the turn's own snapshot, or None to ask the helper again.
+
+    Only a complete snapshot settles a click; every failure is judged on a fresh, larger one.
+    """
+    if not uia or uia.get("elements_error") or uia.get("elements_truncated") or args.get("crop") is not None:
+        return None
+    try:
+        return _pick_target(uia.get("elements", []), args)
+    except SemanticActionError:
+        return None
+
+
+async def execute_click_element(session, args, *, cached_uia=None):
+    """Click a control by name. The caller vouches that `cached_uia` still describes the screen."""
+    _supported(session, "click_element")
+    target = _cached_target(cached_uia, args)
+    if target is None:
+        uia = await request_uia(session, max_elements=250, crop=args.get("crop"))
+        elements = _elements(uia)
+        if uia.get("elements_truncated") and "index" not in args:
+            raise SemanticActionError("UI elements truncated; narrow the crop or specify an index",
+                                      code="truncated")
+        target = _pick_target(elements, args)
     point = {"x": target["cx"], "y": target["cy"]}
     await session.hud("driving", "Click", point)
     await session.command("double" if args.get("double") else "click",

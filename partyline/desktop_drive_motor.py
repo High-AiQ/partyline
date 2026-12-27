@@ -49,10 +49,11 @@ def clip_overlay(text: str) -> str:
 def same_reply(said: list[str], text: str, nudged: bool) -> bool:
     return bool(said and (said[-1] == text or (nudged and said[-1].strip() == text.strip())))
 
-async def finish_step(session, summary: str, *, overlay_used=False, last_said=None, record=True):
+async def finish_step(session, summary: str, *, overlay_used=False, last_said=None, record=True,
+                      show_overlay=True):
     kept = last_said is not None and (
         summary.strip().lower() in _GENERIC_DONE or clip_overlay(summary) == clip_overlay(last_said))
-    if not overlay_used and not kept and (clipped := clip_overlay(summary)):
+    if show_overlay and not overlay_used and not kept and (clipped := clip_overlay(summary)):
         await session.set_overlay(text=clipped)
     if record:
         session.record_chat("assistant", summary, "reply")
@@ -196,7 +197,7 @@ async def _tick(client, session, settings, objective, result, frame, jpeg, steer
     return outcome, actions
 
 async def run_realtime_motor(client, session, settings, objective, result, *,
-                             on_usage=None, max_ticks=0) -> tuple[str, bool]:
+                             on_usage=None, max_ticks=0, show_overlay=True) -> tuple[str, bool]:
     """Plan and act every tick with no evaluation round-trip; held keys persist between ticks."""
     session.realtime_active = True
     ticks, last_seq, last, spent, bad = 0, -1, [], 0.0, 0
@@ -247,7 +248,8 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
                 text = outcome[1]
                 if outcome[0] == "ask":
                     return await pause_for_input(session, text)
-                return await finish_step(session, text, record=not same_reply(result.said, text, True))
+                return await finish_step(session, text, record=not same_reply(result.said, text, True),
+                                         show_overlay=show_overlay)
             if now - hud_at >= _HUD_EVERY_S:
                 hud_at = now
                 await session.hud("driving", objective)

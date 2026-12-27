@@ -10,7 +10,8 @@ from . import desktop_drive_stt as _stt, desktop_drive_subgoal as _goal, desktop
 from .desktop_drive_commands import (
     CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt)
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
-from .desktop_drive_guard import RepeatGuard, STEP_LIMIT_AGENT, handle_problem, log_turn, resolve_post_turn
+from .desktop_drive_guard import (
+    META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, check_mid_batch, handle_problem, log_turn, resolve_post_turn)
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (
     SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
@@ -27,9 +28,9 @@ _STAGNANT_ASK = "I tried that action a few times and the screen didn't change â€
 _MAX_IDLE_META_TURNS = 3
 
 
-async def _act(session, result, verb, args, frame=None):
+async def _act(session, result, verb, args, frame=None, cached_uia=None):
     if verb in _goal.SEMANTIC_VERBS:
-        return await _goal.run_semantic(session, result, verb, args, frame)
+        return await _goal.run_semantic(session, result, verb, args, frame, cached_uia)
     target = args if "x" in args else None
     if session.status != "driving" or target:
         await session.hud("driving", verb.capitalize(), target)
@@ -67,14 +68,14 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                 client, settings, instruction=instruction, actions=result.actions[-12:], remaining=[],
                 jpeg=jpeg, prev_jpeg=prev_jpeg, include_replan=False, on_usage=session.record_usage)
             if verdict.step_done:
-                return await _finish_step(session, verdict.summary)
+                return await _finish_step(session, verdict.summary, show_overlay=not goal.controls)
         if turn > 0:
             await session.hud("thinking", "Thinking")
         screen_changed = None if turn == 0 else frame.seq > prev_seq
         checked_seq, prev_seq, prev_jpeg = max(checked_seq, frame.seq), frame.seq, jpeg
         prompt = build_turn_prompt(
             session, frame, instruction, result.actions, notes, active_zoom, nudge, screen_changed,
-            extra=await _goal.turn_extra(session, goal, limit - turn, recent_errors))
+            extra=await _goal.turn_extra(session, goal, limit - turn, recent_errors, raw_uia := {}))
         done_summary = ask_prompt = last_overlay_text = last_said = nudge = problem = None
         meta_steps, overlay_used, overlay_cmd, used_tools = 0, False, False, False
         said_before, plain_lines, turn_verbs, turn_actions = len(result.said), [], [], []
@@ -97,6 +98,19 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                     if parsed is None:
                         continue
                     verb, args = parsed
+                    if verb not in META_VERBS and (len(turn_actions) >= MAX_ACTIONS or (
+                            problem := _goal.refusal(goal, verb, args))):
+                        break
+                    checked_seq, finished, replan = await check_mid_batch(
+                        evaluate_step, client, settings, session, goal, instruction=instruction,
+                        actions=result.actions, step=(verb, args), jpeg=jpeg, turn_actions=turn_actions,
+                        checked_seq=checked_seq)
+                    if finished is not None:
+                        return await _finish_step(
+                            session, finished, overlay_used=overlay_used, last_said=last_said,
+                            show_overlay=not goal.controls or last_overlay_text is not None)
+                    if replan:
+                        break
                     if verb in ("done", "ask", "overlay", "clear", "note", "zoom"):
                         turn_verbs.append(verb)
                     if verb == "done":
@@ -142,25 +156,9 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         await session.set_overlay(text=_clip_overlay(last_said))
                         await session.hud("driving", last_said)
                     else:
-                        if len(turn_actions) >= MAX_ACTIONS or (
-                                problem := _goal.refusal(goal, verb, args)):
-                            break
-                        if (evaluate and turn_actions and session.changed.is_set()
-                                and session.latest is not None):
-                            latest_frame, latest_jpeg = session.latest
-                            if latest_frame.seq > max(checked_seq, session.ack_seq):
-                                checked_seq = latest_frame.seq
-                                verdict = await evaluate_step(
-                                    client, settings, instruction=instruction, actions=result.actions[-12:],
-                                    remaining=[{"verb": verb, "args": args}], jpeg=latest_jpeg,
-                                    prev_jpeg=jpeg, include_replan=True, on_usage=session.record_usage)
-                                if verdict.step_done:
-                                    return await _finish_step(session, verdict.summary,
-                                                              overlay_used=overlay_used, last_said=last_said)
-                                if verdict.replan:
-                                    break
                         turn_verbs.append(verb)
-                        if problem := await _act(session, result, verb, args, frame):
+                        cached_uia = None if turn_actions else raw_uia
+                        if problem := await _act(session, result, verb, args, frame, cached_uia):
                             break
                         turn_actions.append((verb, args))
         except Exception as exc:
@@ -182,7 +180,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         failed = 0 if turn_actions else failed
         if handoff and done_summary is None and ask_prompt is None:
             summary, needs_input = await run_realtime_motor(
-                client, session, settings, handoff_objective, result, on_usage=on_usage)
+                client, session, settings, handoff_objective, result, on_usage=on_usage,
+                show_overlay=not goal.controls)
             if summary or needs_input:
                 return summary, needs_input
             guard.reset()
@@ -202,7 +201,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
             return await pause_for_input(session, ask_prompt, last_overlay_text if overlay_used else None)
         if done_summary is not None:
             return await _finish_step(session, done_summary, overlay_used=overlay_used, last_said=last_said,
-                                      record=not _same_reply(result.said, done_summary, say_nudged))
+                                      record=not _same_reply(result.said, done_summary, say_nudged),
+                                      show_overlay=not goal.controls or last_overlay_text is not None)
         guard.reset()
         wait_frame, idle_turns = False, idle_turns + 1
         if not say_nudged and not overlay_cmd and meta_steps:
@@ -223,7 +223,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         if plain_lines and (summary := "\n".join(plain_lines).strip()) and len(summary) <= 4096:
             dup = _same_reply(result.said, summary, True)
             result.said.append(summary)
-            return await _finish_step(session, summary, record=not dup)
+            return await _finish_step(session, summary, record=not dup, show_overlay=not goal.controls)
         if say_nudged and result.said:
             return await _idle_said(session, result)
         raise _SafeFailure(_UNPARSED)

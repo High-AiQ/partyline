@@ -89,6 +89,33 @@ async def resolve_post_turn(session, frame, turn: int, limit: int, controls: boo
     return "ask", stagnant_nudged, oscillation_warned, None, False, None
 
 
+META_VERBS = frozenset({"done", "ask", "realtime_mode", "overlay", "clear", "note", "zoom", "say"})
+
+
+async def check_mid_batch(evaluate_step, client, settings, session, goal, *, instruction, actions, step,
+                          jpeg, turn_actions, checked_seq):
+    """Judge the next queued step once per frame that arrived after this turn's last action.
+
+    Returns (checked_seq, done_summary, replan). Step evaluation judges desktop actions only. A goal that
+    skips it only ever replans, but for every queued step: a note or "done" written before the screen
+    diverged is as stale as a click, while a judged completion never cuts off the planner's own notes.
+    """
+    evaluate = not goal.skip_step_eval
+    applies = step[0] not in META_VERBS if evaluate else goal.mid_batch_replan
+    if not applies or not turn_actions or not session.changed.is_set() or session.latest is None:
+        return checked_seq, None, False
+    latest_frame, latest_jpeg = session.latest
+    if latest_frame.seq <= max(checked_seq, session.ack_seq):
+        return checked_seq, None, False
+    verb, args = step
+    verdict = await evaluate_step(
+        client, settings, instruction=instruction, actions=actions[-12:],
+        remaining=[{"verb": verb, "args": args}], jpeg=latest_jpeg, prev_jpeg=jpeg, include_replan=True,
+        on_usage=session.record_usage)
+    done = verdict.summary if evaluate and verdict.step_done else None
+    return latest_frame.seq, done, bool(verdict.replan)
+
+
 def log_turn(logger, turn: int, turn_verbs: list, action_count: int, category: str | None):
     if category:
         logger.info("desktop drive turn=%d tools=%s actions=%d problem=%s",

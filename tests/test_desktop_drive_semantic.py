@@ -198,6 +198,70 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
             hit = await execute_click_element(session, {"name": "Settings", "exact": True})
         self.assertEqual((hit["x"], hit["y"]), (1, 2))
 
+    def test_icon_glyphs_are_ignored_unless_they_are_the_whole_label(self):
+        titled = {"role": "Button", "name": "\ue70e Show  table \uf8ff", "cx": 1, "cy": 2}
+        icon = {"role": "Button", "name": "\ue70e", "cx": 3, "cy": 4}
+        for name in ("Show table", "\ue70e Show table", "\ue70eshow table", "Sh\ue70eow table"):
+            self.assertEqual(match_elements([titled, icon], name=name, exact=True), [titled], name)
+        self.assertEqual(match_elements([titled, icon], name="\ue70e", exact=True), [icon])
+        self.assertEqual(match_elements([icon], name="Save"), [])
+
+    async def test_pasted_compact_lines_resolve_to_the_inner_label(self):
+        session = unittest.mock.Mock(device={"capabilities": ["drive_uia"]})
+        session.hud, session.command = AsyncMock(), AsyncMock()
+
+        def control(role, name, cx):
+            return {"role": role, "name": name, "cx": cx, "cy": 5}
+
+        async def click(elements, **args):
+            with patch("partyline.desktop_drive_semantic.request_uia",
+                       new=AsyncMock(return_value={"elements": elements})):
+                return (await execute_click_element(session, args))["x"]
+
+        elements = [control("Text", "Show table", 1), control("Button", "\ue70e Show table", 2),
+                    control("DataItem", "Age", 3), control("MenuItem", "Audiences", 4),
+                    control("Button", "Edit settings", 5), control("Edit", "Name", 6),
+                    control("Button", 'Open "Advanced settings"', 7), control(None, "Loose", 8)]
+        for name, x in (('Button "Show table"', 2), ('DataItem "Age"', 3),
+                        ('MenuItem "Audiences" (412,88)', 4),
+                        ('Button "Edit settings" (10,20) [focused]', 5),
+                        ('button "Edit settings" (-10, 20)', 5),
+                        ('Edit "Name" (1,2) ="say "hi"" [focused,toggle=on]', 6),
+                        ('Button "Open "Advanced settings"" (1,2)', 7), ('Element "Loose" (1,2)', 8)):
+            self.assertEqual(await click(elements, name=name, exact=True), x, name)
+        # An explicit role wins over the pasted one, and a real name shaped like a line matches directly.
+        self.assertEqual(await click(elements, name='Button "Show table"', role="Text"), 1)
+        literal = [control("Button", "Save", 1), control("Link", 'Button "Save"', 2)]
+        self.assertEqual(await click(literal, name='Button "Save"'), 2)
+        for name in ('Button ""', 'Button " " (1,2)', 'Button "\u00a0"',
+                     'Link "Show table"', 'Button "Missing"', '"Age"'):
+            with self.assertRaises(SemanticActionError) as caught:
+                await click(elements, name=name)
+            self.assertEqual(caught.exception.code, "no_match", name)
+
+    async def test_cached_snapshot_settles_only_complete_uncropped_matches(self):
+        session = unittest.mock.Mock(device={"capabilities": ["drive_uia"]})
+        session.hud, session.command = AsyncMock(), AsyncMock()
+
+        def snapshot(*xs, **extra):
+            return {"elements": [{"role": "Button", "name": "Save", "cx": x, "cy": 5} for x in xs], **extra}
+
+        crop = {"x": 5, "y": 5, "width": 10, "height": 10}
+        for cached, args, reused in (
+                (snapshot(1), {}, True), (snapshot(1), {"name": 'Button "Save" (1,5)'}, True),
+                (None, {}, False), ({}, {}, False), (snapshot(), {}, False),
+                (snapshot(1, elements_truncated=True), {}, False),
+                (snapshot(1, elements_truncated=True), {"index": 0}, False),
+                (snapshot(1, elements_error="timed out"), {}, False),
+                (snapshot(1), {"crop": crop}, False),
+                (snapshot(1, 2), {}, False), (snapshot(1), {"index": 1}, False)):
+            request = AsyncMock(return_value=snapshot(*([9] if "index" not in args else [9, 9])))
+            with patch("partyline.desktop_drive_semantic.request_uia", new=request):
+                hit = await execute_click_element(session, {"name": "Save", **args}, cached_uia=cached)
+            self.assertEqual((hit["x"], request.await_count), (1, 0) if reused else (9, 1), (cached, args))
+            if not reused:
+                request.assert_awaited_with(session, max_elements=250, crop=args.get("crop"))
+
     async def test_truncated_snapshot_cannot_prove_uniqueness_or_absence(self):
         from types import SimpleNamespace
 
