@@ -121,6 +121,7 @@
     decision: boolean;
     motor: boolean;
     realtime: boolean;
+    realtimeStreaming: boolean;
   }
 
   function applyListingFields(next: DesktopDriveSettingsListing, mask: RefreshMask): void {
@@ -155,8 +156,8 @@
         REALTIME_STT_CUSTOM_VALUE,
       );
       realtimeBaseUrl = next.realtime_stt_base_url ?? "";
-      realtimeStreaming = next.realtime_stt_streaming;
     }
+    if (mask.realtimeStreaming) realtimeStreaming = next.realtime_stt_streaming;
     desktopDrive.settings = toDriveSettings(next);
     if (next.realtime_stt_states && Object.keys(next.realtime_stt_states).length > 0) {
       desktopDrive.realtimeSttStates = {
@@ -183,8 +184,8 @@
         motor: draft.motor_model === listing.motor_model && draft.motor_base_url === listing.motor_base_url,
         realtime:
           draft.realtime_stt_model === listing.realtime_stt_model &&
-          draft.realtime_stt_base_url === listing.realtime_stt_base_url &&
-          draft.realtime_stt_streaming === listing.realtime_stt_streaming,
+          draft.realtime_stt_base_url === listing.realtime_stt_base_url,
+        realtimeStreaming: draft.realtime_stt_streaming === listing.realtime_stt_streaming,
       };
       listing = { ...fresh };
       applyListingFields(fresh, mask);
@@ -210,7 +211,13 @@
     loadedVoiceRevision = startedRevision;
     listing = next;
     tried = false;
-    applyListingFields(next, { planner: true, decision: true, motor: true, realtime: true });
+    applyListingFields(next, {
+      planner: true,
+      decision: true,
+      motor: true,
+      realtime: true,
+      realtimeStreaming: true,
+    });
   }
 
   async function submit(event: SubmitEvent): Promise<void> {

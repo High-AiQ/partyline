@@ -49,9 +49,7 @@ def requires_model_identity(model: str, target: tuple[str, int],
         shared_targets is not None and target in shared_targets
     ):
         return True
-    return entries is not None and any(
-        other.model != model and (other.host, other.port) == target for other in entries.values()
-    )
+    return entries is not None and other_live_on_target(entries, model, target)
 
 
 async def port_ready(host: str, port: int, timeout: float = 0.2) -> bool:

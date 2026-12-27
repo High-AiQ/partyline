@@ -646,6 +646,73 @@ describe("DesktopDriveSettings", () => {
     }
   });
 
+  it("rebases external realtime model/URL changes independently of a Speech mode edit", async () => {
+    const initial: DesktopDriveSettingsListing = {
+      ...baseListing,
+      realtime_stt_model: "openai:gpt-realtime-2.1",
+      realtime_stt_base_url: null,
+      realtime_stt_streaming: true,
+    };
+    const externallyUpdated: DesktopDriveSettingsListing = {
+      ...initial,
+      realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
+      realtime_stt_base_url: "ws://127.0.0.1:8124",
+    };
+    vi.spyOn(desktopDriveApi, "getSettings")
+      .mockResolvedValueOnce(initial)
+      .mockResolvedValueOnce(externallyUpdated);
+    const save = vi.spyOn(desktopDriveApi, "saveSettings").mockResolvedValue({
+      ...externallyUpdated,
+      realtime_stt_streaming: false,
+    });
+
+    settingsNav.show("desktop-drive");
+    const component = mount(DesktopDriveSettings, { target: document.body });
+    try {
+      await settle();
+      const modes = document.querySelectorAll<HTMLInputElement>('[data-speech-mode] input[type="radio"]');
+      expect(modes).toHaveLength(2);
+      expect(modes[0]?.checked).toBe(true);
+
+      // Edit only Speech mode, switch to Voice while another tab changes realtime model/URL, then return.
+      modes[1]?.click();
+      flushSync();
+      settingsNav.show("voice");
+      await settle();
+      settingsNav.show("desktop-drive");
+      await settle();
+
+      expect(document.querySelector<HTMLSelectElement>("#desktopDriveRealtimeStt")?.value).toBe(
+        "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
+      );
+      expect(document.querySelector<HTMLInputElement>("#desktopDriveRealtimeSttBaseUrl")?.value).toBe(
+        "ws://127.0.0.1:8124",
+      );
+      const updatedModes = document.querySelectorAll<HTMLInputElement>(
+        '[data-speech-mode] input[type="radio"]',
+      );
+      expect(updatedModes[1]?.checked).toBe(true);
+
+      const form = document.querySelector<HTMLFormElement>("#desktopDriveSettingsForm");
+      if (!form) throw new Error("missing form");
+      form.requestSubmit();
+      await settle();
+      expect(save).toHaveBeenCalledWith({
+        planner_model: "openai:gpt-6-luna",
+        planner_base_url: null,
+        decision_model: "openai:gpt-6-luna",
+        decision_base_url: null,
+        realtime_stt_model: "openai-compatible:nvidia/nemotron-speech-streaming-en-0.6b",
+        realtime_stt_base_url: "ws://127.0.0.1:8124",
+        realtime_stt_streaming: false,
+        motor_model: "same",
+        motor_base_url: null,
+      });
+    } finally {
+      await unmount(component);
+    }
+  });
+
   it("keeps a newer live Voice socket update when an older in-flight GET resolves later", async () => {
     let resolveRefresh!: (value: DesktopDriveSettingsListing) => void;
     const staleRefresh = new Promise<DesktopDriveSettingsListing>((resolve) => {

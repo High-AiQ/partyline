@@ -246,10 +246,28 @@ class SharedPortIdentityTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sup._entries[TEST_ALT_VLM_MODEL].proc.pid, pid_4b)
                     await sup.release(local_lease)
                     # Incompatible 8B without a launcher refuses cleanly and keeps alt running.
-                    with patch("partyline.desktop_drive_local_realtime.resolve_launcher", return_value=None):
-                        with self.assertRaises(RealtimeSTTError):
-                            await sup.acquire(LOCAL_PLANNER_VLM_8B_MODEL, url)
-                    self.assertEqual(sup._entries[TEST_ALT_VLM_MODEL].proc.pid, pid_4b)
-                    self.assertEqual(sup.state_for(TEST_ALT_VLM_MODEL)["state"], "loaded")
+                with patch("partyline.desktop_drive_local_realtime.resolve_launcher", return_value=None):
+                    with self.assertRaises(RealtimeSTTError):
+                        await sup.acquire(LOCAL_PLANNER_VLM_8B_MODEL, url)
+                self.assertEqual(sup._entries[TEST_ALT_VLM_MODEL].proc.pid, pid_4b)
+                self.assertEqual(sup.state_for(TEST_ALT_VLM_MODEL)["state"], "loaded")
             finally:
                 await sup.close()
+
+    async def test_released_external_entry_does_not_force_models_probe_for_unshared_replacement(self):
+        url = _start_models_server(self, None, status=404)
+        sup = LocalRealtimeSupervisor(idle_stop_s=0.1, startup_timeout_s=2.0)
+        try:
+            first_states = await sup.refresh_states({TEST_ALT_VLM_MODEL: url})
+            self.assertEqual(first_states[TEST_ALT_VLM_MODEL]["state"], "loaded")
+            first_lease = await sup.acquire(TEST_ALT_VLM_MODEL, url)
+            self.assertEqual(first_lease, TEST_ALT_VLM_MODEL)
+            await sup.release(first_lease)
+
+            next_states = await sup.refresh_states({LOCAL_PLANNER_VLM_8B_MODEL: url})
+            self.assertEqual(next_states[LOCAL_PLANNER_VLM_8B_MODEL]["state"], "loaded")
+            next_lease = await sup.acquire(LOCAL_PLANNER_VLM_8B_MODEL, url)
+            self.assertEqual(next_lease, LOCAL_PLANNER_VLM_8B_MODEL)
+            await sup.release(next_lease)
+        finally:
+            await sup.close()
