@@ -45,7 +45,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
     checked_seq, prev_seq, prev_jpeg, pending_zoom = -1, -1, None, None
     notes = result.notes if goal.include_final_elements else []
     limit, failed, evaluate = goal.max_turns or MAX_TURNS, 0, not goal.skip_step_eval
-    planner = _goal.stream_options(settings, goal, _goal.uia_available(session))
+    planner = _goal.stream_options(settings, goal, goal.controls and _goal.uia_available(session))
+    decode = _goal.decode_plan_item if goal.controls else _tools.decode_plan_item
     idle_turns, say_nudged, stagnant_nudged, wait_frame, nudge = 0, False, False, False, None
     guard, on_usage = RepeatGuard(), _tools.usage_hook(session, settings)
     prev_had_actions, handoff = False, None
@@ -85,7 +86,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                     used_tools = used_tools or kind == "tool"
                     has_out = bool(turn_actions or overlay_used or last_said is not None)
                     try:
-                        parsed = _goal.decode_plan_item(
+                        parsed = decode(
                             kind, item, frame.width, frame.height, session.active_overlay,
                             used_tools=used_tools, has_output=has_out, plain_lines=plain_lines, logger=logger)
                     except ValueError as exc:
@@ -228,7 +229,8 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False,
     failure, planner_vendor = "Desktop command failed", None
     answering, prev_text = session.awaiting_input, session.text
     try:
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout) as budget:
+            result._deadline = budget.when()
             settings = DriveSettings.load(session.db, session.device["owner_id"])
             if audio is not None:
                 failure = "Voice transcription failed: check Settings → Voice."

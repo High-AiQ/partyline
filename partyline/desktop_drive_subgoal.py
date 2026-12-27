@@ -4,12 +4,13 @@ The planner loop imports this module, and the UIA and semantic modules import th
 imports that loop, so those two are imported inside the functions that need them.
 """
 
+import asyncio
 import json
 import re
 from contextlib import suppress
 from dataclasses import dataclass
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from . import desktop_drive_tools as _tools
 from .desktop_drive_motor import SafeFailure
@@ -70,12 +71,14 @@ class Result(BaseModel):
     notes: list[str] = Field(default_factory=list)
     window: dict | None = None
     elements: list[str] | None = None
+    _deadline: float | None = PrivateAttr(default=None)  # loop time at which timeout_s runs out
 
 
 @dataclass(frozen=True, slots=True)
 class SubGoal:
     """Bounds on one directive; the defaults are the voice assistant's behaviour."""
 
+    controls: bool = False  # plan with listed UI Automation controls and semantic steps
     max_turns: int | None = None
     read_only: bool = False
     skip_step_eval: bool = False
@@ -115,7 +118,7 @@ async def screen_context(session, notes=None) -> dict:
 
 
 async def turn_extra(session, goal, turns_left) -> dict:
-    extra = await screen_context(session)
+    extra = await screen_context(session) if goal.controls else {}
     if goal.max_turns:
         extra["turns_left"] = turns_left
     if goal.read_only:
@@ -126,15 +129,24 @@ async def turn_extra(session, goal, turns_left) -> dict:
 async def final_screen(session, result, task, goal):
     """Report where a finished directive's screen ended. Best effort: the outcome never changes.
 
-    It runs after the directive's task, so a click meanwhile does not take over a finished drive.
+    It runs after the directive's task, so a click meanwhile does not take over a finished drive. It
+    spends only what is left of the directive's time, and reports nothing if another one took over.
     """
-    if (goal is None or not goal.include_final_elements or session.task is not task
-            or session.stopped or result.paused_by_user or not uia_available(session)):
+    owner, deadline = session.owner, result._deadline
+
+    def current():
+        return session.task is task and session.owner is owner and not session.stopped
+
+    if (goal is None or not goal.include_final_elements or result.status == "timeout"
+            or result.paused_by_user or deadline is None or asyncio.get_running_loop().time() >= deadline
+            or not current() or not uia_available(session)):
         return
     with suppress(Exception):
-        await session.frame_for_turn(1)  # a brief settle after the last action
-        context = await screen_context(session, result.notes)
-        result.window, result.elements = context.get("window"), context.get("elements")
+        async with asyncio.timeout_at(deadline):
+            await session.frame_for_turn(1)  # a brief settle after the last action
+            context = await screen_context(session, result.notes)
+        if current():  # a later directive may have moved the desktop while the controls were read
+            result.window, result.elements = context.get("window"), context.get("elements")
 
 
 def stream_options(settings, goal, semantic) -> dict:

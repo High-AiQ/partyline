@@ -13,7 +13,14 @@ from partyline.desktop_drive_uia import resolve_uia
 from tests.test_desktop_drive_engine import EngineTestCase, frame
 
 ELEMENTS = [{"role": "Button", "name": "Save", "cx": 10, "cy": 20}]
-AGENT = SubGoal(skip_step_eval=True, include_final_elements=True)
+
+
+def bounded(**options):
+    """A `/desktop/drive` sub-goal: the planner path that lists controls."""
+    return SubGoal(controls=True, **options)
+
+
+AGENT = bounded(skip_step_eval=True, include_final_elements=True)
 
 
 def tool_names(tools):
@@ -108,21 +115,11 @@ class SubGoalTests(EngineTestCase):
         self.assertEqual(len(self.prompts), 4)
 
     async def test_input_after_completion_does_not_undo_the_drive(self):
-        socket, asked, requests = self.session.device["socket"], asyncio.Event(), []
-        send = socket.send_json
-
-        async def hold_final_request(message):
-            if message["type"] == "drive_uia_request":
-                requests.append(message["req_id"])
-                if len(requests) == 2:  # the first belongs to the only planner turn
-                    return asked.set()
-            await send(message)
-
-        socket.send_json = hold_final_request
+        asked, _, answer = self.hold_final_capture()
         run = asyncio.create_task(self.drive(['done "read it"\n']))
         await asyncio.wait_for(asked.wait(), 2)
         await self.session.user_input(UserInput(session_id=self.session.id, kind="key"))
-        resolve_uia(self.session, {"req_id": requests[1], "ok": True, "elements": ELEMENTS})
+        answer()
         result = await run
         self.assertEqual((result.ok, result.summary, result.paused_by_user), (True, "read it", False))
         self.assertEqual(result.elements, ['Button "Save" (10,20)'])
@@ -142,7 +139,7 @@ class SubGoalTests(EngineTestCase):
     async def test_turn_cap_still_reports_notes_and_landing_screen(self):
         result = await self.drive(
             [ToolCall("note", {"text": "row one"}), "scroll 1 1 0 -5\n"],
-            goal=SubGoal(max_turns=2, skip_step_eval=True, include_final_elements=True))
+            goal=bounded(max_turns=2, skip_step_eval=True, include_final_elements=True))
         self.assertEqual(len(self.prompts), 2)
         self.assertEqual([p["turns_left"] for p in self.prompts], [2, 1])
         self.assertIn("step limit", result.summary)
@@ -150,9 +147,66 @@ class SubGoalTests(EngineTestCase):
         self.assertEqual(result.window, {"title": "Ready"})
         self.assertEqual(result.elements, ['Button "Save" (10,20)'])
 
-    async def test_voice_defaults_report_no_landing_state(self):
+    async def test_voice_keeps_the_screenshot_only_planner(self):
         result = await self.drive([ToolCall("note", {"text": "private"}), 'done "ok"\n'], goal=SubGoal())
         self.assertEqual((result.notes, result.window, result.elements), ([], None, None))
+        self.assertFalse([m for m in self.sent if m["type"] == "drive_uia_request"])
+        self.assertFalse(set(self.options[0]) & {"tools_override", "system_prompt"})
+        self.assertFalse(set(self.prompts[0]) & {"window", "elements", "turns_left", "read_only"})
+        refused = await self.drive([ToolCall("click_element", {"name": "Save"})], goal=SubGoal())
+        self.assertEqual((refused.ok, self.commands()), (False, []))
+
+    def hold_final_capture(self):
+        """Leave the request after the only planner turn's unanswered."""
+        socket, asked, requests = self.session.device["socket"], asyncio.Event(), []
+        send = socket.send_json
+
+        async def send_json(message):
+            if message["type"] == "drive_uia_request":
+                requests.append(message["req_id"])
+                if len(requests) == 2:
+                    return asked.set()
+            await send(message)
+
+        socket.send_json = send_json
+
+        def answer():
+            resolve_uia(self.session, {"req_id": requests[1], "ok": True, "elements": ELEMENTS})
+
+        return asked, requests, answer
+
+    async def test_a_later_directive_never_lends_its_screen(self):
+        asked, _, answer = self.hold_final_capture()
+        first = asyncio.create_task(self.drive(['done "first"\n']))
+        await asyncio.wait_for(asked.wait(), 2)
+        second = await self.session.run(text="next tab")
+        answer()
+        result = await first
+        self.assertTrue(second.ok)
+        self.assertEqual((result.ok, result.summary), (True, "first"))
+        self.assertEqual((result.window, result.elements), (None, None))
+
+    async def test_landing_capture_spends_only_the_remaining_time(self):
+        self.hold_final_capture()
+        expired = asyncio.timeout
+        with patch("partyline.desktop_drive_subgoal.asyncio.timeout_at",
+                   side_effect=lambda _: expired(0)) as bound:
+            before = asyncio.get_running_loop().time()
+            result = await self.drive(['done "in time"\n'])
+        self.assertAlmostEqual(bound.call_args.args[0], before + 240, delta=5)
+        self.assertEqual((result.ok, result.status, result.summary), (True, "done", "in time"))
+        self.assertIsNone(result.elements)
+
+    async def test_timed_out_drive_is_not_captured_again(self):
+        _, requests, _ = self.hold_final_capture()
+
+        async def plan(*args):
+            raise TimeoutError
+            yield
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan):
+            result = await self.session.run(text="slow", goal=AGENT)
+        self.assertEqual((result.status, len(requests)), ("timeout", 1))
 
     async def test_step_evaluation_is_skipped_only_on_request(self):
         send = self.session.device["socket"].send_json
@@ -173,7 +227,7 @@ class SubGoalTests(EngineTestCase):
             self.prompts.clear()
             with patch("partyline.desktop_drive_loop.evaluate_step",
                        AsyncMock(return_value=verdict)) as evaluate:
-                result = await self.drive(*turns, goal=SubGoal(skip_step_eval=skip))
+                result = await self.drive(*turns, goal=bounded(skip_step_eval=skip))
             self.assertTrue(result.ok, result.summary)
             self.assertEqual(bool(evaluate.await_count), expected)
 
@@ -181,7 +235,7 @@ class SubGoalTests(EngineTestCase):
         result = await self.drive(
             ["click 1 1\nscroll 2 2 0 -5\npress pagedown\npress Ctrl+Shift+Tab\n"],
             ['type "secret"\nclick 9 9\n'], ['done "read it"\n'],
-            goal=SubGoal(read_only=True, skip_step_eval=True))
+            goal=bounded(read_only=True, skip_step_eval=True))
         self.assertTrue(result.ok, result.summary)
         self.assertEqual([verb for verb, _ in self.commands()], ["click", "scroll", "press", "press"])
         self.assertIn("READ-ONLY", self.prompts[0]["read_only"])
@@ -192,7 +246,7 @@ class SubGoalTests(EngineTestCase):
                                     "move_relative", "realtime_mode"})
 
     async def test_read_only_covers_the_instant_and_realtime_paths(self):
-        goal = SubGoal(read_only=True)
+        goal = bounded(read_only=True)
         result = await self.drive(['done "no"\n'], goal=goal, text="undo")
         self.assertIn("Refused", result.summary)
         self.assertEqual((self.commands(), self.prompts), ([], []))

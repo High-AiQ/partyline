@@ -116,7 +116,7 @@ def desktop_router(hub, store=None):
     @router.post(line + "/drive", response_model=Result)
     async def drive(request: Request, conv_id: str, body: Drive):
         session = hub.session(agent(request, conv_id))
-        goal = SubGoal(**body.model_dump(exclude={"instruction", "timeout_s"}))
+        goal = SubGoal(controls=True, **body.model_dump(exclude={"instruction", "timeout_s"}))
         return await session.run(text=body.instruction, timeout=body.timeout_s, goal=goal)
 
     @router.post(line + "/look")

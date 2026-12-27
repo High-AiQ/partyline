@@ -45,11 +45,13 @@ A process hands the planner one bounded goal: navigating, scrolling, reading a t
 form filling. It keeps `desktop_look` / `desktop_act` for precision pixel checks, ambiguous layouts and
 high-stakes actions.
 
-On a helper with UI Automation, every planner turn (voice too) gets the foreground `window` and compact
+On a helper with UI Automation, every `desktop_drive` planner turn gets the foreground `window` and compact
 `elements` beside the screenshot, and may use `click_element` and `wait_for`. A semantic step that fails
 stops the rest of that turn's batch and tells the planner why; three failed turns in a row end the directive.
 
-`POST .../desktop/drive` takes these options. Voice `/utterance` has none of them.
+`POST .../desktop/drive` takes these options. Voice `/utterance` has none of them and plans from the
+screenshot alone. The landing `window` and `elements` are read within `timeout_s`; they are left out after a
+timeout or takeover, or when another directive has started.
 
 | Field | HTTP default | MCP default | Effect |
 | --- | --- | --- | --- |
