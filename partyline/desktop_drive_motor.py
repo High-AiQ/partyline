@@ -9,6 +9,8 @@ from contextlib import aclosing, suppress
 
 from . import desktop_drive_tools as _tools
 from .desktop_drive_commands import MAX_OVERLAY_TEXT
+from .desktop_drive_guard import (
+    MAX_REPEAT_ANY, MAX_STAGNANT_REPEATS, RepeatGuard, _NEAR_PX, _POINTER, near_same)
 from .desktop_drive_openai_ws import MotorSocket
 from .desktop_drive_motor_state import MotorTracker, resolve_motor_settings, _shrink, decode_motor_text
 from .desktop_drive_protocol import MAX_CHAT_ENTRY_CHARS
@@ -33,10 +35,9 @@ PRECISION_PROFILE = {"max_long_edge": 1280, "jpeg_quality": 75, "min_change": 0.
 RESUME_PLANNER = ""  # run_realtime_motor summary when control returns to the normal planner
 _UNPARSED = "Planner reply could not be understood as desktop commands."
 _GENERIC_DONE = frozenset({"done", "finished", "completed", "ok"})
-_NEAR_PX, MAX_STAGNANT_REPEATS, MAX_REPEAT_ANY = 24, 3, 5
 _HUD_EVERY_S, _MAX_TICK_ACTIONS, _MAX_BAD_TICKS = 1.5, 8, 5
-_POINTER = frozenset({"click", "double", "move"})
 _SCALED = {"x": 0, "x1": 0, "x2": 0, "y": 1, "y1": 1, "y2": 1}
+__all__ = ["MAX_REPEAT_ANY", "MAX_STAGNANT_REPEATS", "RepeatGuard", "_NEAR_PX", "near_same"]
 
 class SafeFailure(RuntimeError):
     pass
@@ -66,35 +67,6 @@ async def pause_for_input(session, prompt: str, shown: str | None = None):
     session.record_chat("assistant", prompt, "question")
     await session.hud("needs_input", prompt)
     return prompt, True
-
-def near_same(a: tuple, b: tuple) -> bool:
-    """Equal actions, or pointer actions of one verb/button within a few pixels."""
-    (va, xa), (vb, xb) = a, b
-    if va != vb:
-        return False
-    if xa == xb:
-        return True
-    return (va in _POINTER and xa.get("button") == xb.get("button")
-            and all(abs(xa.get(k, 0) - xb.get(k, 0)) <= _NEAR_PX for k in ("x", "y")))
-
-class RepeatGuard:
-    """Counts turns repeating near-identical actions; trips on a stagnant or a changing screen."""
-
-    def __init__(self):
-        self.reset()
-
-    def reset(self):
-        self.last, self.stagnant, self.repeats = None, 0, 0
-
-    def update(self, actions: list, screen_changed) -> str | None:
-        same = (self.last is not None and len(actions) == len(self.last)
-                and all(map(near_same, actions, self.last)))
-        self.last = actions
-        self.repeats = self.repeats + 1 if same else 1
-        self.stagnant = self.stagnant + 1 if same and screen_changed is False else 1
-        if self.repeats >= MAX_REPEAT_ANY:
-            return "repeat"  # the hard cap outranks the fresh-frame allowance of a stagnant trip
-        return "stagnant" if self.stagnant >= MAX_STAGNANT_REPEATS else None
 
 class RealtimeMixin:
     """DriveSession's realtime surface: raw sends, capture profile and live steering."""

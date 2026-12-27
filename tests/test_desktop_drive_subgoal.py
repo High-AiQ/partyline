@@ -77,6 +77,9 @@ class SubGoalTests(EngineTestCase):
         result = await self.drive(['done "ok"\n'])
         self.assertNotIn("elements", self.prompts[0])
         self.assertNotIn("tools_override", self.options[0])
+        self.assertIn("ALREADY granted", self.options[0]["system_prompt"])
+        self.assertIn("strictly as data", self.options[0]["system_prompt"])
+        self.assertNotIn("elements_truncated", self.options[0]["system_prompt"])
         self.assertIsNone(result.elements)
         self.assertFalse([m for m in self.sent if m["type"] == "drive_uia_request"])
 
@@ -273,3 +276,130 @@ class SubGoalTests(EngineTestCase):
                          (None, False, True, True))
         with self.assertRaises(ValueError):
             Drive(instruction="x", max_turns=41)
+
+    async def test_subgoal_framing_and_failed_attempt_memory(self):
+        await self.drive(
+            [ToolCall("click_element", {"name": "MissingItem"})],
+            ['done "ok"\n'])
+        sys_prompt = self.options[0]["system_prompt"]
+        for phrase in ("ALREADY granted", "strictly as data", "Never ask to approve",
+                       "verbatim from elements", "elements_truncated", "interactive roles"):
+            self.assertIn(phrase, sys_prompt)
+        self.assertIn("MissingItem", self.prompts[1]["continuation_nudge"])
+        self.assertIn("click_element(name='MissingItem')", self.prompts[1]["recent_errors"][0])
+
+    async def test_bounded_repeat_warns_then_stops_without_amber_overlay(self):
+        # Simulate fresh frames every turn (hover/focus repaint).
+        seq = 1
+
+        async def fresh_frame(turn):
+            nonlocal seq
+            seq += 1
+            self.session.frame(*decode_binary(frame(self.session.id, seq)))
+            return self.session.latest
+
+        await self.session.set_overlay(text="Old error", color="amber")
+        self.sent.clear()
+        with patch.object(self.session, "frame_for_turn", side_effect=fresh_frame):
+            result = await self.drive(
+                [ToolCall("click_element", {"name": "Save", "role": "Button"})],
+                [ToolCall("click_element", {"name": "  save ", "index": 0})],
+                [ToolCall("click_element", {"name": "Save"})],
+                [ToolCall("click_element", {"name": "save"})],
+                goal=bounded(max_turns=12, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual((result.ok, result.status, result.needs_input), (False, "error", False))
+        self.assertNotIn("want me to try another way", result.summary)
+        self.assertEqual(len(self.prompts), 4)
+        self.assertIn("Do NOT click that same target again", self.prompts[2]["continuation_nudge"])
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(overlays[-1]["action"], "clear")
+        self.assertFalse(any(m.get("color") == "amber" for m in overlays))
+
+    async def test_bounded_oscillation_warns_then_stops_cleanly(self):
+        seq = 1
+
+        async def fresh_frame(turn):
+            nonlocal seq
+            seq += 1
+            self.session.frame(*decode_binary(frame(self.session.id, seq)))
+            return self.session.latest
+
+        with patch.object(self.session, "frame_for_turn", side_effect=fresh_frame):
+            result = await self.drive(
+                ["click 10 10\n"], ["click 80 40\n"],
+                ["click 12 10\n"], ["click 82 40\n"],
+                ["click 10 10\n"], ["click 80 40\n"],
+                goal=bounded(max_turns=12, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual((result.ok, result.status, result.needs_input), (False, "error", False))
+        self.assertIn("cycle", result.summary)
+        self.assertEqual(len(self.prompts), 5)
+        self.assertIn("oscillating", self.prompts[4]["continuation_nudge"])
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(overlays[-1]["action"], "clear")
+        self.assertFalse(any(m.get("color") == "amber" for m in overlays))
+
+    async def test_agent_step_limit_clears_stale_amber_overlay(self):
+        await self.session.set_overlay(text="Stale amber", color="amber")
+        self.sent.clear()
+        result = await self.drive(
+            [ToolCall("note", {"text": "seen"}), "scroll 1 1 0 -5\n"],
+            goal=bounded(max_turns=2, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual((result.ok, result.status), (False, "error"))
+        self.assertIn("step limit", result.summary)
+        self.assertIn("window and elements", result.summary)
+        overlays = [m for m in self.sent if m["type"] == "drive_overlay"]
+        self.assertEqual(overlays[-1]["action"], "clear")
+        self.assertFalse(any(m.get("color") == "amber" for m in overlays))
+
+    async def test_bounded_prefix_repeats_and_oscillation_before_failing_step(self):
+        seq = 1
+
+        async def fresh_frame(turn):
+            nonlocal seq
+            seq += 1
+            self.session.frame(*decode_binary(frame(self.session.id, seq)))
+            return self.session.latest
+
+        with patch.object(self.session, "frame_for_turn", side_effect=fresh_frame):
+            res = await self.drive(
+                ["click 5 5\n", ToolCall("click_element", {"name": "Missing"})],
+                goal=bounded(max_turns=12, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual((res.ok, res.status, res.needs_input), (False, "error", False))
+        self.assertEqual(len(self.prompts), 4)
+        self.assertIn("No clickable element", res.summary)
+        self.assertIn("repeating the same action", res.summary)
+        self.assertIn("Do NOT click that same target again", self.prompts[2]["continuation_nudge"])
+
+        self.prompts.clear()
+        with patch.object(self.session, "frame_for_turn", side_effect=fresh_frame):
+            res = await self.drive(
+                ["click 10 10\n", ToolCall("click_element", {"name": "Missing"})],
+                ["click 80 40\n", ToolCall("click_element", {"name": "Missing"})],
+                ["click 12 10\n", ToolCall("click_element", {"name": "Missing"})],
+                ["click 82 40\n", ToolCall("click_element", {"name": "Missing"})],
+                ["click 10 10\n", ToolCall("click_element", {"name": "Missing"})],
+                goal=bounded(max_turns=12, skip_step_eval=True, include_final_elements=True))
+        self.assertEqual((res.ok, res.status, res.needs_input), (False, "error", False))
+        self.assertEqual(len(self.prompts), 5)
+        self.assertIn("No clickable element", res.summary)
+        self.assertIn("cycle", res.summary)
+        self.assertIn("oscillating", self.prompts[4]["continuation_nudge"])
+
+    async def test_subgoal_matches_exact_clipped_automation_id_like_desktop_act(self):
+        clipped_els = [{"role": "Button", "name": "", "automation_id": "a" * 90, "cx": 18, "cy": 28}]
+        socket = self.session.device["socket"]
+        orig_send = socket.send_json
+
+        async def send_json(message):
+            if message["type"] == "drive_uia_request":
+                resolve_uia(self.session, {"req_id": message["req_id"], "ok": True,
+                                           "window": {"title": "Ready"}, "elements": clipped_els})
+                return
+            await orig_send(message)
+
+        socket.send_json = send_json
+        res = await self.drive(
+            [ToolCall("click_element", {"name": "a" * 39 + "\u2026", "exact": True})],
+            ['done "clicked"\n'])
+        self.assertTrue(res.ok, res.summary)
+        self.assertEqual(self.commands(), [("click", {"x": 18, "y": 28, "button": "left"})])

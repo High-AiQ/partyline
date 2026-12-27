@@ -8,11 +8,12 @@ import httpx
 
 from . import desktop_drive_stt as _stt, desktop_drive_subgoal as _goal, desktop_drive_tools as _tools
 from .desktop_drive_commands import (
-    CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, STAGNANT_NUDGE, build_turn_prompt)
+    CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt)
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
+from .desktop_drive_guard import RepeatGuard, STEP_LIMIT_AGENT, handle_problem, log_turn, resolve_post_turn
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (
-    RepeatGuard, SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
+    SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
     pause_for_input, run_realtime_motor, same_reply as _same_reply)
 from .desktop_drive_providers import MissingProviderKeyError, stream_plan
 from .desktop_drive_settings import DriveSettings
@@ -48,9 +49,11 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
     planner = _goal.stream_options(settings, goal, goal.controls and _goal.uia_available(session))
     decode = _goal.decode_plan_item if goal.controls else _tools.decode_plan_item
     idle_turns, say_nudged, stagnant_nudged, wait_frame, nudge = 0, False, False, False, None
-    guard, on_usage = RepeatGuard(), _tools.usage_hook(session, settings)
-    prev_had_actions, handoff = False, None
+    guard, on_usage = RepeatGuard(detect_oscillation=goal.controls), _tools.usage_hook(session, settings)
+    prev_had_actions, handoff, oscillation_warned, recent_errors = False, None, False, []
+    step_limit = STEP_LIMIT_AGENT if goal.controls else _STEP_LIMIT
     for turn in range(limit):
+        result._turns = turn + 1
         if turn == 0:
             await session.hud("thinking", "Thinking")
         try:
@@ -71,7 +74,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         checked_seq, prev_seq, prev_jpeg = max(checked_seq, frame.seq), frame.seq, jpeg
         prompt = build_turn_prompt(
             session, frame, instruction, result.actions, notes, active_zoom, nudge, screen_changed,
-            extra=await _goal.turn_extra(session, goal, limit - turn))
+            extra=await _goal.turn_extra(session, goal, limit - turn, recent_errors))
         done_summary = ask_prompt = last_overlay_text = last_said = nudge = problem = None
         meta_steps, overlay_used, overlay_cmd, used_tools = 0, False, False, False
         said_before, plain_lines, turn_verbs, turn_actions = len(result.said), [], [], []
@@ -160,12 +163,20 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         if problem := await _act(session, result, verb, args, frame):
                             break
                         turn_actions.append((verb, args))
+        except Exception as exc:
+            problem = _goal.exc_problem(exc) if problem is None else problem
+            raise
         finally:
-            logger.info("desktop drive turn=%d tools=%s actions=%d", turn, turn_verbs, len(turn_actions))
+            log_turn(logger, turn, turn_verbs, len(turn_actions), _goal.problem_code(problem))
         prev_had_actions = bool(turn_actions)
         if problem:
-            stuck = not turn_actions or guard.update(turn_actions, screen_changed) is not None
-            failed, nudge = _goal.recover(failed, problem, not stuck)
+            if goal.controls:
+                recent_errors = [*recent_errors[-3:], str(problem)[:200]]
+            failed, nudge, oscillation_warned, stop = handle_problem(
+                goal.controls, guard, turn_actions, screen_changed, failed, problem,
+                oscillation_warned, _goal.recover)
+            if stop:
+                raise _SafeFailure(stop)
             idle_turns, say_nudged, wait_frame = 0, False, prev_had_actions
             continue
         failed = 0 if turn_actions else failed
@@ -178,20 +189,14 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
             idle_turns, say_nudged, wait_frame, handoff, prev_had_actions = 0, False, False, None, False
             continue
         if ask_prompt is None and done_summary is None and turn_actions:
-            trip = guard.update(turn_actions, screen_changed)
-            if trip is None:
-                idle_turns, say_nudged, wait_frame = 0, False, True
+            outcome, stagnant_nudged, oscillation_warned, nudge, wait_frame, stop = await resolve_post_turn(
+                session, frame, turn, limit, goal.controls, guard, turn_actions, screen_changed,
+                stagnant_nudged, oscillation_warned)
+            if stop:
+                raise _SafeFailure(stop)
+            if outcome == "continue":
+                idle_turns, say_nudged = 0, False
                 continue
-            if trip == "stagnant" or not stagnant_nudged:
-                fresh = (await session.frame_for_turn(turn + 1))[0].seq > frame.seq
-                if trip == "stagnant" and fresh:
-                    idle_turns, say_nudged, wait_frame = 0, False, False
-                    continue
-                if not fresh and not stagnant_nudged and turn + 1 < limit:
-                    stagnant_nudged, nudge = True, STAGNANT_NUDGE
-                    guard.reset()
-                    idle_turns, say_nudged, wait_frame = 0, False, False
-                    continue
             ask_prompt, overlay_used = _STAGNANT_ASK, False
         if ask_prompt is not None:
             return await pause_for_input(session, ask_prompt, last_overlay_text if overlay_used else None)
@@ -205,7 +210,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                 continue
             if len(result.said) > said_before:
                 return await _idle_said(session, result)
-            raise _SafeFailure(_STEP_LIMIT)
+            raise _SafeFailure(step_limit)
         if len(result.said) > said_before and not overlay_cmd:
             if not say_nudged and idle_turns < _MAX_IDLE_META_TURNS and turn + 1 < limit:
                 say_nudged, nudge = True, CONTINUATION_NUDGE
@@ -222,7 +227,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         if say_nudged and result.said:
             return await _idle_said(session, result)
         raise _SafeFailure(_UNPARSED)
-    raise _SafeFailure(_STEP_LIMIT)
+    raise _SafeFailure(step_limit)
 
 
 async def execute(session, text, audio, timeout, result, mime, hands_free=False, goal=VOICE):
@@ -290,8 +295,6 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False,
     finally:
         result.user_clicks = session.breadcrumbs()
         await session.release_keys()
-    if not result.ok and not session.stopped and not result.paused_by_user:
-        session.record_chat("assistant", result.summary, "error")
-        if clipped := _clip_overlay(result.summary):
-            await session.set_overlay(text=clipped, color="amber")
-        await session.hud("idle", result.summary)
+        logger.info("desktop drive finished status=%s turns=%d actions=%d",
+                    result.status, result._turns, len(result.actions))
+    await _goal.settle_failure(session, result, goal)
