@@ -175,6 +175,29 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
                 await execute_click_element(session, {"name": "Save"})
         self.assertEqual(caught.exception.code, "ambiguous")
 
+        # Literal ellipsis never weakens exact clicks against an unclipped name.
+        reset_only = [{"role": "Button", "name": "Reset all settings", "cx": 12, "cy": 22}]
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value={"elements": reset_only})):
+            with self.assertRaises(SemanticActionError) as caught:
+                await execute_click_element(session, {"name": "Reset\u2026", "exact": True})
+        self.assertEqual(caught.exception.code, "no_match")
+
+        # Exact clipped display names (80 chars) match literally; exact explicit outranks fallback ID.
+        long_named = [{"role": "Button", "name": "b" * 95, "cx": 14, "cy": 24}]
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value={"elements": long_named})):
+            hit = await execute_click_element(session, {"name": "b" * 79 + "\u2026", "exact": True})
+        self.assertEqual((hit["x"], hit["y"]), (14, 24))
+        explicit_vs_auto = [
+            {"role": "Button", "name": "Settings", "cx": 1, "cy": 2},
+            {"role": "Button", "name": "", "automation_id": "Settings", "cx": 9, "cy": 8},
+        ]
+        with patch("partyline.desktop_drive_semantic.request_uia",
+                   new=AsyncMock(return_value={"elements": explicit_vs_auto})):
+            hit = await execute_click_element(session, {"name": "Settings", "exact": True})
+        self.assertEqual((hit["x"], hit["y"]), (1, 2))
+
     async def test_truncated_snapshot_cannot_prove_uniqueness_or_absence(self):
         from types import SimpleNamespace
 

@@ -384,3 +384,22 @@ class SubGoalTests(EngineTestCase):
         self.assertIn("No clickable element", res.summary)
         self.assertIn("cycle", res.summary)
         self.assertIn("oscillating", self.prompts[4]["continuation_nudge"])
+
+    async def test_subgoal_matches_exact_clipped_automation_id_like_desktop_act(self):
+        clipped_els = [{"role": "Button", "name": "", "automation_id": "a" * 90, "cx": 18, "cy": 28}]
+        socket = self.session.device["socket"]
+        orig_send = socket.send_json
+
+        async def send_json(message):
+            if message["type"] == "drive_uia_request":
+                resolve_uia(self.session, {"req_id": message["req_id"], "ok": True,
+                                           "window": {"title": "Ready"}, "elements": clipped_els})
+                return
+            await orig_send(message)
+
+        socket.send_json = send_json
+        res = await self.drive(
+            [ToolCall("click_element", {"name": "a" * 39 + "\u2026", "exact": True})],
+            ['done "clicked"\n'])
+        self.assertTrue(res.ok, res.summary)
+        self.assertEqual(self.commands(), [("click", {"x": 18, "y": 28, "button": "left"})])

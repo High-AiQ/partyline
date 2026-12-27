@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from .desktop_drive_agent_ops import CropBox
 from .desktop_drive_takeover import in_flight
-from .desktop_drive_uia import compact_elements, request_uia, uia_supported
+from .desktop_drive_uia import _text as _clip_text, compact_elements, request_uia, uia_supported
 
 
 class FindIn(BaseModel):
@@ -45,14 +45,14 @@ def _norm_label(value) -> str:
     return " ".join(value.split()).casefold() if isinstance(value, str) else ""
 
 
-def _fallback_label(element) -> str:
+def _fallback_labels(element) -> tuple[str, str]:
     name = element.get("name")
     if isinstance(name, str) and name.strip():
-        return ""
+        return "", ""
     auto_id = element.get("automation_id")
     if isinstance(auto_id, str) and auto_id.strip() and not auto_id.startswith("view_"):
-        return _norm_label(auto_id)
-    return ""
+        return _norm_label(auto_id), _norm_label(_clip_text(auto_id, 40))
+    return "", ""
 
 
 def _role_tier(element) -> int:
@@ -62,15 +62,15 @@ def _role_tier(element) -> int:
     return 2 if role in PASSIVE_ROLES else 1
 
 
-def _rank_match(needle, label, fallback, others, exact):
-    if label == needle:
+def _rank_match(needle, label, compact_label, fallback, compact_fallback, others, exact):
+    if label == needle or (compact_label and compact_label == needle):
         return 0
     if not exact and label.startswith(needle):
         return 1
     if not exact and needle in label:
         return 2
     if fallback:
-        if fallback == needle:
+        if fallback == needle or (compact_fallback and compact_fallback == needle):
             return 3
         if not exact and fallback.startswith(needle):
             return 4
@@ -81,20 +81,8 @@ def _rank_match(needle, label, fallback, others, exact):
     return None
 
 
-def _unclip_name(name: str):
-    clipped = name.endswith("\u2026")
-    stripped = name.rstrip("\u2026") if clipped else name
-    if clipped and not stripped:
-        return name, False
-    return stripped, clipped
-
-
 def _match_ranked(elements, *, query=None, name=None, role=None, exact=False, clickable_only=False):
-    raw_needle = name if name is not None else query
-    stripped, clipped = _unclip_name(raw_needle) if name is not None and isinstance(raw_needle, str) else (
-        raw_needle, False)
-    needle = _norm_label(stripped)
-    match_exact = exact and not clipped
+    needle = _norm_label(name if name is not None else query)
     ranked = []
     for element in elements:
         if role is not None and _text(element.get("role")) != _text(role):
@@ -102,10 +90,13 @@ def _match_ranked(elements, *, query=None, name=None, role=None, exact=False, cl
         if clickable_only and (element.get("enabled") is False or any(
                 type(element.get(k)) is not int for k in ("cx", "cy"))):
             continue
-        label = _norm_label(element.get("name"))
-        fallback = _fallback_label(element) if name is not None and clickable_only else ""
+        raw_name = element.get("name")
+        label = _norm_label(raw_name)
+        compact_label = _norm_label(_clip_text(raw_name, 80)) if label else ""
+        fallback, compact_fallback = _fallback_labels(element) if name is not None and clickable_only else (
+            "", "")
         others = [_text(element.get(k)) for k in ("value", "automation_id")] if query is not None else []
-        rank = _rank_match(needle, label, fallback, others, match_exact)
+        rank = _rank_match(needle, label, compact_label, fallback, compact_fallback, others, exact)
         if rank is not None:
             ranked.append((rank, element))
     return sorted(ranked, key=lambda item: (item[0], _role_tier(item[1])))
@@ -177,12 +168,10 @@ async def execute_click_element(session, args):
         raise SemanticActionError(f"No clickable element matching {args['name']!r}", code="no_match")
     index = args.get("index")
     if index is None and len(matches) > 1:
-        stripped, clipped = _unclip_name(args["name"])
-        needle = _norm_label(stripped)
-        exact = [e for e in matches if _norm_label(e.get("name")) == needle]
+        exact = [e for r, e in ranked if r == 0]
         top_rank = ranked[0][0]
         top = [e for r, e in ranked if r == top_rank]
-        if not args.get("exact", False) and not clipped and len(exact) == 1:
+        if len(exact) == 1:
             matches = exact
         elif args.get("role") is None and len(top) > 1:
             interactive = [e for e in top if _text(e.get("role")) in INTERACTIVE_ROLES]

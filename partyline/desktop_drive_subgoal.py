@@ -247,8 +247,6 @@ async def run_semantic(session, result, verb, args, frame) -> str | None:
         if not isinstance(args, dict):
             raise ValueError("arguments must be an object")
         args = {key: value for key, value in args.items() if value is not None}
-        if isinstance(args.get("name"), str):
-            args["name"] = args["name"].rstrip("\u2026")  # listed names are clipped with an ellipsis
         validate_semantic_step(verb, args, frame.width, frame.height)
     except (ValueError, TypeError) as exc:
         return StepProblem(f"{_target_label(verb, args)} failed: {exc}.", code="invalid")
