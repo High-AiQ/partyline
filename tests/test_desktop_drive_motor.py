@@ -420,6 +420,7 @@ class RepeatGuardTests(unittest.TestCase):
         click = lambda x, y, b="left": ("click", {"x": x, "y": y, "button": b})  # noqa: E731
         el = lambda name, **kw: ("click_element", {"name": name, **kw})  # noqa: E731
         self.assertTrue(motor.near_same(el("Save", _x=100, _y=200), click(110, 210)))
+        self.assertTrue(motor.near_same(el("Save", button=None, _x=100, _y=200), click(110, 210)))
         self.assertTrue(motor.near_same(click(110, 210), el("Save", x=100, y=200)))
         self.assertFalse(motor.near_same(el("Save", _x=100, _y=200), click(130, 200)))
         self.assertFalse(motor.near_same(el("Save", _x=100, _y=200, button="right"), click(100, 200)))
@@ -460,6 +461,16 @@ class RepeatGuardTests(unittest.TestCase):
             _, nudge, stop = bounded_loop_step(guard, trip, False)
         self.assertIsNone(nudge)
         self.assertIsNotNone(stop)
+
+        # A failed turn with no executed actions resets scroll_streak.
+        from partyline.desktop_drive_guard import handle_problem
+
+        guard.reset()
+        guard.update([scroll(-3)], True)
+        guard.update([scroll(-4)], True)
+        self.assertEqual(guard.scroll_streak, 2)
+        handle_problem(True, guard, [], True, 0, "no match", False, lambda f, p, _ok: (f + 1, p))
+        self.assertEqual(guard.scroll_streak, 0)
 
 
 class MotorFeedbackTests(unittest.TestCase):

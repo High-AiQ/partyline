@@ -55,7 +55,11 @@ def handle_problem(goal_controls: bool, guard: "RepeatGuard", turn_actions: list
 
     Returns (failed, nudge, oscillation_warned, stop_reason).
     """
-    trip = guard.update(turn_actions, screen_changed) if turn_actions else None
+    if turn_actions:
+        trip = guard.update(turn_actions, screen_changed)
+    else:
+        trip = None
+        guard.scroll_streak = 0
     stuck = not turn_actions or trip is not None
     if not goal_controls:
         failed, nudge = recover(failed, problem, not stuck)
@@ -143,12 +147,19 @@ def _resolved_xy(args: dict):
     return None
 
 
+def guard_action(verb: str, args: dict, recorded: list) -> tuple[str, dict]:
+    """Return a guard-comparable action tuple with resolved click_element coordinates."""
+    if verb == "click_element" and recorded and "x" in (last := recorded[-1]):
+        return verb, {**last["args"], "_x": last["x"], "_y": last["y"]}
+    return verb, args
+
+
 def near_same(a: tuple, b: tuple) -> bool:
     """Equal actions, equivalent click_element targets, or nearby pointer actions."""
     (va, xa), (vb, xb) = a, b
     if {va, vb} == {"click", "click_element"}:
         el, px = (xa, xb) if va == "click_element" else (xb, xa)
-        if el.get("button", "left") != px.get("button", "left"):
+        if (el.get("button") or "left") != (px.get("button") or "left"):
             return False
         exy, pxy = _resolved_xy(el), _resolved_xy(px)
         return (exy is not None and pxy is not None
@@ -159,7 +170,7 @@ def near_same(a: tuple, b: tuple) -> bool:
         return True
     if va == "click_element":
         na, nb = _norm_target(xa.get("name")), _norm_target(xb.get("name"))
-        return bool(na) and na == nb and xa.get("button", "left") == xb.get("button", "left")
+        return bool(na) and na == nb and (xa.get("button") or "left") == (xb.get("button") or "left")
     return (va in _POINTER and xa.get("button") == xb.get("button")
             and all(abs(xa.get(k, 0) - xb.get(k, 0)) <= _NEAR_PX for k in ("x", "y")))
 

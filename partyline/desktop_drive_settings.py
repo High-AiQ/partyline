@@ -142,10 +142,10 @@ def realtime_stt_streaming_enabled(settings: "DriveSettings") -> bool:
     return settings.realtime_stt_streaming and realtime_stt_configured(settings)
 
 
-def _resolve_compatible_url(model: str, base_url: str | None, presets: tuple[str, ...],
+def _resolve_compatible_url(model: str, base_url: str | None, autofill: bool,
                             msg: str) -> str | None:
     if model.split(":", 1)[0] == "openai-compatible" and not base_url:
-        if model in presets and (default_url := LOCAL_REALTIME_DEFAULTS.get(model)):
+        if autofill and (default_url := LOCAL_REALTIME_DEFAULTS.get(model)):
             return default_url
         raise ValueError(msg)
     return base_url
@@ -189,13 +189,13 @@ class DriveSettings(BaseModel):
 
     @model_validator(mode="after")
     def validate_provider(self):
-        for field, url_field, presets, off_vals, allowed, allow_ws, label in (
-            ("planner_model", "planner_base_url", PLANNERS, (), (*KEYS, "fake"), False, "planner"),
-            ("decision_model", "decision_base_url", (), ("local", "fake"), (*KEYS, "fake"), False,
+        for field, url_field, autofill, off_vals, allowed, allow_ws, label in (
+            ("planner_model", "planner_base_url", True, (), (*KEYS, "fake"), False, "planner"),
+            ("decision_model", "decision_base_url", False, ("local", "fake"), (*KEYS, "fake"), False,
              "decision model"),
-            ("realtime_stt_model", "realtime_stt_base_url", REALTIME_STTS, ("off", "fake"),
+            ("realtime_stt_model", "realtime_stt_base_url", True, ("off", "fake"),
              (*REALTIME_STT_PROVIDERS, "fake"), True, "realtime transcription model"),
-            ("motor_model", "motor_base_url", MOTOR_MODELS, ("same", "fake"), (*KEYS, "fake"), False,
+            ("motor_model", "motor_base_url", True, ("same", "fake"), (*KEYS, "fake"), False,
              "motor model"),
         ):
             model = getattr(self, field)
@@ -203,7 +203,7 @@ class DriveSettings(BaseModel):
                 if model.split(":", 1)[0] not in allowed:
                     raise ValueError(f"unsupported {label}")
                 setattr(self, url_field, _resolve_compatible_url(
-                    model, getattr(self, url_field), presets,
+                    model, getattr(self, url_field), autofill,
                     f"compatible {label}s require a base URL"))
             _validate_base_url(getattr(self, url_field), allow_ws=allow_ws)
         return self
@@ -224,8 +224,6 @@ class DriveSettings(BaseModel):
     def _recover(cls, raw: str):
         """Rows saved before ports were validated must still load: repair only the affected pairs."""
         data = json.loads(raw)
-        presets = {"planner_model": PLANNERS, "realtime_stt_model": REALTIME_STTS,
-                   "motor_model": MOTOR_MODELS}
         for model_key, url_key in (("planner_model", "planner_base_url"),
                                    ("decision_model", "decision_base_url"),
                                    ("realtime_stt_model", "realtime_stt_base_url"),
@@ -233,7 +231,7 @@ class DriveSettings(BaseModel):
             if isinstance(data.get(url_key), str) and _bad_port(urlsplit(data[url_key])):
                 data[url_key] = None
                 model = str(data.get(model_key, ""))
-                autofills = model in presets.get(model_key, ()) and model in LOCAL_REALTIME_DEFAULTS
+                autofills = model_key != "decision_model" and model in LOCAL_REALTIME_DEFAULTS
                 if model.startswith("openai-compatible:") and not autofills:
                     data.pop(model_key, None)  # Without a URL (or default to fill) the field default applies.
         try:

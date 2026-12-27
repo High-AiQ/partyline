@@ -648,15 +648,15 @@ class SpeechModeRouteTests(DesktopFixture):
         self.assertFalse(saved["realtime_stt_streaming"])
 
     def test_preset_named_planner_and_decision_models_recover_without_resetting_speech(self):
-        for key in ("planner", "decision"):
+        for key, bad_model in (("planner", "openai-compatible:local"), ("decision", LOCAL_NEMOTRON_MODEL)):
             self.db.set_setting("desktop_drive:1", json.dumps({
                 "planner_model": "openai:gpt-6-luna", "decision_model": "local",
-                f"{key}_model": LOCAL_NEMOTRON_MODEL, f"{key}_base_url": "http://127.0.0.1:0",
+                f"{key}_model": bad_model, f"{key}_base_url": "http://127.0.0.1:0",
                 "realtime_stt_model": LOCAL_NEMOTRON_MODEL, "realtime_stt_streaming": False}))
             loaded = DriveSettings.load(self.db, 1)
             self.assertEqual((loaded.realtime_stt_model, loaded.realtime_stt_streaming),
                              (LOCAL_NEMOTRON_MODEL, False))
-            self.assertNotEqual(getattr(loaded, f"{key}_model"), LOCAL_NEMOTRON_MODEL)
+            self.assertNotEqual(getattr(loaded, f"{key}_model"), bad_model)
 
     def test_out_of_range_motor_port_is_a_422_and_never_persisted(self):
         bad = {"motor_model": "openai-compatible:local", "motor_base_url": "http://127.0.0.1:99999"}
@@ -705,6 +705,14 @@ class SpeechModeRouteTests(DesktopFixture):
         self.assertEqual(targets["openai-compatible:custom-vlm"], "http://127.0.0.1:9125")
         self.assertIn("openai-compatible:custom-vlm",
                       self.client.get("/api/desktop/status").json()["realtime_stt_states"])
+
+        # Motor Nemotron default and non-PLANNERS LOCAL_REALTIME_DEFAULTS entries still auto-fill.
+        nem_motor = DriveSettings(decision_model="local", motor_model=LOCAL_NEMOTRON_MODEL)
+        self.assertEqual(nem_motor.motor_base_url, DEFAULT_LOCAL_NEMOTRON_URL)
+        with patch.dict("partyline.desktop_drive_settings.LOCAL_REALTIME_DEFAULTS",
+                        {"openai-compatible:extra-vlm": "http://127.0.0.1:8126"}):
+            extra = DriveSettings(decision_model="local", planner_model="openai-compatible:extra-vlm")
+            self.assertEqual(extra.planner_base_url, "http://127.0.0.1:8126")
 
 
 class SpeechModeAndMotorSettingsTests(unittest.TestCase):

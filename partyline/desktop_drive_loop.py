@@ -10,7 +10,8 @@ from . import desktop_drive_stt as _stt, desktop_drive_subgoal as _goal, desktop
 from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
 from .desktop_drive_guard import (
-    META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, check_mid_batch, handle_problem, log_turn, resolve_post_turn)
+    META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, check_mid_batch, guard_action, handle_problem, log_turn,
+    resolve_post_turn)
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (
     SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
@@ -160,9 +161,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         cached_uia = None if turn_actions else raw_uia
                         if problem := await _act(session, result, verb, args, frame, cached_uia):
                             break
-                        if verb == "click_element" and result.actions and "x" in result.actions[-1]:
-                            args = {**args, "_x": result.actions[-1]["x"], "_y": result.actions[-1]["y"]}
-                        turn_actions.append((verb, args))
+                        turn_actions.append(guard_action(verb, args, result.actions))
         except Exception as exc:
             problem = _goal.exc_problem(exc) if problem is None else problem
             raise

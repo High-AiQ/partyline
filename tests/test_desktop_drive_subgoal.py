@@ -618,6 +618,18 @@ class SubGoalTests(EngineTestCase):
         self.assertEqual(released, [LOCAL_PLANNER_VLM_MODEL])
 
     async def test_bounded_scroll_streak_injects_scroll_nudge(self):
+        # Two scrolls, a failed turn with no actions, then one scroll does not trigger SCROLL_NUDGE.
+        res_reset = await self.drive(
+            ["scroll 100 100 0 -3\n"],
+            ["scroll 100 100 0 -4\n"],
+            [ToolCall("click_element", {"name": "Missing"})],
+            ["scroll 100 100 0 -5\n"],
+            ['done "ok"\n'],
+            goal=bounded(max_turns=6, skip_step_eval=True))
+        self.assertTrue(res_reset.ok, res_reset.summary)
+        self.assertNotIn("continuation_nudge", self.prompts[4])
+
+        self.prompts.clear()
         result = await self.drive(
             ["scroll 100 100 0 -3\n"],
             ["scroll 100 100 0 -4\n"],
@@ -654,7 +666,7 @@ class SubGoalTests(EngineTestCase):
         socket.send_json = send_two
         with patch.object(self.session, "frame_for_turn", side_effect=fresh_frame):
             result = await self.drive(
-                [ToolCall("click_element", {"name": "Save"})],
+                [ToolCall("click_element", {"name": "Save", "button": None})],
                 [ToolCall("click_element", {"name": "Cancel"})],
                 ["click 12 22\n"],
                 [ToolCall("click_element", {"name": "Cancel"})],

@@ -113,7 +113,8 @@ def _check_keys(args: dict, required: set[str], optional: set[str] = frozenset()
 
 
 def _is_finite_num(raw) -> bool:
-    return not isinstance(raw, bool) and isinstance(raw, (int, float)) and math.isfinite(raw)
+    return (not isinstance(raw, bool) and isinstance(raw, (int, float))
+            and (not isinstance(raw, float) or math.isfinite(raw)))
 
 
 def _finite_number(raw) -> float:
@@ -142,8 +143,7 @@ def validate_tool_call(name: str, args: dict | None, width: int, height: int, *,
     """Map a tool name and argument dict to a validated (verb, args) pair."""
     if not isinstance(name, str) or name not in TOOL_TO_VERB:
         raise ValueError("unknown tool")
-    if args is None and name == "clear_overlay":
-        args = {}
+    args = {} if args is None and name == "clear_overlay" else args
     if not isinstance(args, dict):
         raise ValueError("invalid tool arguments")
     verb = TOOL_TO_VERB[name]

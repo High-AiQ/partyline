@@ -212,6 +212,7 @@ class ToolSchemaAndValidationTests(unittest.TestCase):
         for args in (
             {"x": 10, "y": 10, "dx": 0, "dy": 10001},
             {"x": 10, "y": 10, "dx": -10001, "dy": 0},
+            {"x": 10, "y": 10, "dy": 10**400},
             {"x": 10, "y": 10, "dy": float("nan")},
             {"x": 10, "y": 10, "dy": float("inf")},
             {"x": 10, "y": 10, "dy": True},
