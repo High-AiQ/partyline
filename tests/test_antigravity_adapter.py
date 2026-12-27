@@ -1786,6 +1786,15 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
             "fence in a list": f"- The CLI writes:\n  ```\n  {block}\n  ```\n",
             "longer fence": f"````\n```\n{block}\n```\n````\n",
             "bare tag in a fence": "```\nuser\n<USER_REQUEST>\n```\n",
+            "turn split across fences": (
+                "It opens with:\n```xml\nuser\n<USER_REQUEST>\n[partyline-paste: x]\n```\nand ends with:\n"
+                "```xml\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n"
+                "</ADDITIONAL_METADATA>\n```\nDone."
+            ),
+            "turn split across bare fences": (
+                "```\nuser\n<USER_REQUEST>\n[partyline-paste: x]\n```\nthen\n"
+                "```\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>\n```\nDone."
+            ),
             "another fence left open": f"```\n{block}\n```\nThen run:\n```sh\nmake\n",
             "closing tag named later": (
                 "```\n<USER_REQUEST>\n[partyline-paste: x]\n```\nIt ends at `</USER_REQUEST>`."

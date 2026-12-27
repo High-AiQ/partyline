@@ -40,13 +40,17 @@ def _closes(line: str, fence: str) -> bool:
     return bool(match and match[1].startswith(fence) and not match[2].strip())
 
 
-def _open_fence(text: str, *, paired: bool = False) -> str:
+def _closed(text: str, fence: str) -> bool:
+    return any(_closes(line, fence) for line in text.splitlines())
+
+
+def _open_fence(text: str, fence: str = "", *, paired: bool = False) -> str:
     """The code fence still open at the end of `text`, or an empty string.
 
+    `fence` is one already open where `text` begins.
     With `paired`, a fence that seems to open inside another of its kind counts
     as never closed: the fences before it were paired from the wrong one.
     """
-    fence = ""
     for line in text.splitlines():
         if fence and _closes(line, fence):
             fence = ""
@@ -59,18 +63,23 @@ def _open_fence(text: str, *, paired: bool = False) -> str:
     return fence
 
 
-def _turn_end(text: str, start: int, later: list[re.Match]) -> re.Match | None:
+def _turn_end(text: str, start: int, later: list[re.Match], fence: str) -> re.Match | None:
     """The end of the turn whose request text begins at `start`.
 
     The request may itself quote the tags in a fence. An opening tag outside
-    such a fence belongs to another turn, so this one was never closed.
+    such a fence belongs to another turn, so this one was never closed. Nor was
+    it when `fence` ended first and the closing tag sits in an example of its own.
     """
     first = None
     for block in _BLOCK_END.finditer(text, start):
+        body = text[start:block.start()]
+        other = _open_fence(body, fence) if _closed(body, fence) else ""
+        if other and _closed(text[block.end():], other):
+            break
         inner = [tag.start() for tag in later if tag.start() < block.start()]
         if any(not _open_fence(text[start:tag]) for tag in inner):
             break
-        if not _open_fence(text[start:block.start()], paired=True):
+        if not _open_fence(body, paired=True):
             return block
         if not inner:
             first = first or block
@@ -81,13 +90,13 @@ def _leaked_in_fence(text: str, match: re.Match, later: list[re.Match], fence: s
     """Whether a tag inside `fence` is a leak rather than a quoted example."""
     rest = match.end()
     marked = _MARKER.match(text, rest)
-    if (marked or match[1]) and (block := _turn_end(text, rest, later)):
+    if (marked or match[1]) and (block := _turn_end(text, rest, later, fence)):
         if marked and match[1] and block[1]:
             return True  # a whole turn: `user`, marker, request and metadata
         rest = block.end()  # fences in the invented message are not the reply's
     elif not marked and not _CLOSER.search(text, rest, later[0].start() if later else len(text)):
         return False
-    return not any(_closes(line, fence) for line in text[rest:].splitlines())
+    return not _closed(text[rest:], fence)
 
 
 def _leak_start(text: str) -> int | None:
