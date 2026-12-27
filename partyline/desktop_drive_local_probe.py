@@ -193,10 +193,11 @@ def shared_targets_map(targets: dict[str, str | None]) -> set[tuple[str, int]]:
 async def probe_external_state(model: str, base_url: str, target: tuple[str, int],
                                shared: set[tuple[str, int]], probed: dict) -> bool:
     """Return True if an external listener at target is verified ready for model."""
+    if not requires_model_identity(model, target, shared):
+        return True
     if target not in probed:
         probed[target] = await probe_served_models(base_url, timeout=0.3)
-    matched = served_model_matches(model, probed[target])
-    return matched is not False and (not requires_model_identity(model, target, shared) or matched is True)
+    return served_model_matches(model, probed[target]) is True
 
 
 def ensure_identity_ok(matched: bool | None, need_id: bool, conflict_exc) -> None:

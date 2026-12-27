@@ -178,8 +178,9 @@ class LocalRealtimeSupervisor:
                                 self._entries, model, target, stop_entry=self._stop_entry,
                                 conflict_exc=RealtimeSTTError, evict=True)
                         elif await port_ready(*target):
-                            matched = served_model_matches(model, await probe_served_models(base_url, 0.5))
-                            ensure_identity_ok(matched, need_id, RealtimeSTTError)
+                            if need_id:
+                                matched = served_model_matches(model, await probe_served_models(base_url))
+                                ensure_identity_ok(matched, True, RealtimeSTTError)
                             entry.host, entry.port, entry.external = target[0], target[1], True
                             entry.leases += 1
                             self._set_state(entry, "loaded", None)
@@ -217,7 +218,8 @@ class LocalRealtimeSupervisor:
                                   error_type="ProcessExited")
                         raise RealtimeSTTError("Local speech model exited before becoming ready.")
                     if await port_ready(*target):
-                        matched = served_model_matches(entry.model, await probe_served_models(base_url, 0.5))
+                        served = await probe_served_models(base_url, 0.5) if need_id else None
+                        matched = served_model_matches(entry.model, served)
                         if matched is False:
                             await self._terminate_proc(proc)
                             entry.proc = None
