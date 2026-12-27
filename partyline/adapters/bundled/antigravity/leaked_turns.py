@@ -10,48 +10,69 @@ from __future__ import annotations
 
 import logging
 import re
+from itertools import zip_longest
 
 logger = logging.getLogger(__name__)
 
+_MARKER = re.compile(r"\s*\[partyline-(?:paste|claim):")
 _REQUEST = re.compile(
-    r"^[ \t]*(?:user\s*\n[ \t]*)?<USER_REQUEST>"
-    r"(?=[ \t]*(?:\r?$|\[partyline-(?:paste|claim):))",
+    r"^[ \t]*(user\s*\n[ \t]*)?<USER_REQUEST>"
+    r"(?=[ \t]*(?:\r?$|\[partyline-(?:paste|claim):|</USER_REQUEST>|<ADDITIONAL_METADATA>))",
     re.MULTILINE,
 )
-# What a real submission carries and a passing mention of the tag does not.
-_SIGNATURE = re.compile(r"\s*\[partyline-(?:paste|claim):|[\s\S]*?(?:</USER_REQUEST>|<ADDITIONAL_METADATA>)")
-_BLOCK_END = re.compile(r"</USER_REQUEST>(?:\s*<ADDITIONAL_METADATA>[\s\S]*?</ADDITIONAL_METADATA>)?")
+_CLOSER = re.compile(r"</USER_REQUEST>|<ADDITIONAL_METADATA>")
+_BLOCK_END = re.compile(
+    r"^[ \t]*</USER_REQUEST>[ \t]*(?:\r?$|(?=<ADDITIONAL_METADATA>))"
+    r"(\s*<ADDITIONAL_METADATA>(?:[\s\S]*?</ADDITIONAL_METADATA>)?)?",
+    re.MULTILINE,
+)
 _TRAILING_METADATA = re.compile(
     r"<ADDITIONAL_METADATA>(?:(?!<ADDITIONAL_METADATA>)[\s\S])*?</ADDITIONAL_METADATA>\s*\Z"
 )
 _FENCE = re.compile(r"^ {0,3}(?:[-*+>] |\d+[.)] )*[ \t]*(`{3,}|~{3,})(.*)$")
 
 
-def _fence_after(text: str, fence: str = "") -> str:
+def _closes(line: str, fence: str) -> bool:
+    match = _FENCE.match(line)
+    return bool(match and match[1].startswith(fence) and not match[2].strip())
+
+
+def _open_fence(text: str) -> str:
     """The code fence still open at the end of `text`, or an empty string."""
+    fence = ""
     for line in text.splitlines():
-        if not (match := _FENCE.match(line)):
-            continue
-        mark, info = match.groups()
-        if not fence:
-            fence = "" if mark[0] == "`" and "`" in info else mark
-        elif mark.startswith(fence) and not info.strip():
-            fence = ""
+        if fence:
+            fence = "" if _closes(line, fence) else fence
+        elif (match := _FENCE.match(line)) and not (match[1][0] == "`" and "`" in match[2]):
+            fence = match[1]
     return fence
 
 
+def _leaked_in_fence(text: str, match: re.Match, limit: int, fence: str) -> bool:
+    """Whether a tag inside `fence` is a leak rather than a quoted example.
+
+    Only text before `limit`, the next opening tag, can vouch for this one.
+    """
+    rest = match.end()
+    if _MARKER.match(text, rest, limit):
+        if block := _BLOCK_END.search(text, rest, limit):
+            if match[1] and block[1]:
+                return True  # a whole turn: `user`, marker, request and metadata
+            rest = block.end()  # fences in the invented message are not the reply's
+    elif not _CLOSER.search(text, rest, limit):
+        return False
+    return not any(_closes(line, fence) for line in text[rest:].splitlines())
+
+
 def _leak_start(text: str) -> int | None:
-    for match in _REQUEST.finditer(text):
-        fence = _fence_after(text[: match.start()])
-        if not fence:
+    matches = list(_REQUEST.finditer(text))
+    for match, following in zip_longest(matches, matches[1:]):
+        limit = following.start() if following else len(text)
+        fence = _open_fence(text[: match.start()])
+        if not fence or _leaked_in_fence(text, match, limit, fence):
             return match.start()
-        # A quoted example is closed after its block; a leak that followed an
-        # unclosed fence runs to the end of the reply.
-        block = _BLOCK_END.search(text, match.end())
-        rest = text[block.end() if block else match.end():]
-        if _SIGNATURE.match(text, match.end()) and _fence_after(rest, fence):
-            return match.start()
-    if match := _TRAILING_METADATA.search(text):
+    match = _TRAILING_METADATA.search(text)
+    if match and not _open_fence(text[: match.start()]):
         return match.start()
     return None
 

@@ -1727,6 +1727,7 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         metadata = "<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>\n"
         leak = f"<USER_REQUEST>\n[partyline-paste: abc]\n\n[sam]: @other hi\n</USER_REQUEST>\n{metadata}"
         example = "Example:\n```\n<USER_REQUEST>\n[partyline-paste: x]\n</USER_REQUEST>\n```\nDone."
+        opening = "It opens with:\n```\n<USER_REQUEST>\n```\nDone."
         cases = {
             "after a reply": (f"Shipped. @sam\nuser\n{leak}", ["Shipped. @sam"]),
             "blank line after user": (f"Shipped.\nuser\n\n{leak}", ["Shipped."]),
@@ -1735,6 +1736,13 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
             "metadata alone": (f"Shipped.\n{metadata}", ["Shipped."]),
             "after an unclosed fence": (f"```\nmake\nuser\n{leak}", ["```\nmake"]),
             "after a quoted example": (f"{example}\nuser\n{leak}", [example]),
+            "empty request on one line": ("Shipped.\nuser\n<USER_REQUEST></USER_REQUEST>", ["Shipped."]),
+            "after a quoted opening tag": (f"{opening}\nuser\n{leak}", [opening]),
+            "whole turn before a closing fence": (f"```\nmake\nuser\n{leak}```\n", ["```\nmake"]),
+            "fence inside the leak": (
+                "```\nmake\n<USER_REQUEST>\n[partyline-paste: abc]\n```\nls\n```\n</USER_REQUEST>\n",
+                ["```\nmake"],
+            ),
             "nothing but the leak": (f"user\n{leak}", []),
         }
         for label, (content, posted) in cases.items():
@@ -1756,6 +1764,13 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
             "fence in a list": f"- The CLI writes:\n  ```\n  {block}\n  ```\n",
             "longer fence": f"````\n```\n{block}\n```\n````\n",
             "bare tag in a fence": "```\nuser\n<USER_REQUEST>\n```\n",
+            "another fence left open": f"```\n{block}\n```\nThen run:\n```sh\nmake\n",
+            "closing tag named later": (
+                "```\n<USER_REQUEST>\n[partyline-paste: x]\n```\nIt ends at `</USER_REQUEST>`."
+            ),
+            "metadata in an open fence": (
+                "```\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>\n"
+            ),
             "inline code": "`<USER_REQUEST>` opens it and\n`<ADDITIONAL_METADATA>` follows.",
             "prose": "The wrapper is\n<USER_REQUEST> followed by the text.",
         }
