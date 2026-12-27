@@ -225,6 +225,21 @@ class AntigravityMergeTests(unittest.TestCase):
         self.assertEqual(json.loads(cmd[1].removeprefix("--settings=")), want)
         self.assertNotIn("--settings", cmd)
 
+    def test_only_the_last_settings_survives_with_unique_trust(self):
+        last = {"model": "y", "trustedWorkspaces": ["/user", "/user", self.cwd]}
+        want = {"model": "y", "trustedWorkspaces": ["/user", *self.trusted]}
+        for first in (["--settings", '{"model": "x"}'], ['--settings={"model": "x"}']):
+            for final in (["--settings", json.dumps(last)], ["--settings=" + json.dumps(last)]):
+                with self.subTest(first=first, final=final):
+                    cmd = antigravity_command(["agy", *first, "--model", "m", *final, "-i", "hi"], self.att)
+                    self.assertEqual(sum(arg.startswith("--settings") for arg in cmd), 1)
+                    self.assertEqual(cmd[:3], ["agy", "--model", "m"])
+                    self.assertEqual(json.loads(cmd[2 + len(final)].removeprefix("--settings=")), want)
+                    self.assertEqual(cmd[3 + len(final):], ["-i", "hi", "--add-dir", self.mcp])
+        repeated = json.dumps({"trustedWorkspaces": [*self.trusted, self.mcp]})
+        cmd = antigravity_command(["agy", "--settings", repeated], self.att)
+        self.assertEqual(self.settings(cmd), {"trustedWorkspaces": self.trusted})
+
     def test_settings_file_is_read_inline_and_never_written(self):
         source = self.root / "real" / "user.json"
         source.write_text('{"model": "x"}')

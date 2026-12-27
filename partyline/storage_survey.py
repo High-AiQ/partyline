@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import attachment_tmp
 from .line_worktree import _git, repo_root, rev
+from .storage_removal import is_link
 
 SESSIONS_ROOT = os.environ.get("PARTYLINE_SESSIONS_ROOT", os.path.expanduser("~/.partyline/sessions"))
 SESSION_HOME_KINDS = ("codex", "pi")  # id-keyed homes; fence mirrors and logs are not ours to clear
@@ -49,7 +50,7 @@ class Budget:
         return Budget(share)
 
     def size(self, path, skip: frozenset = frozenset()) -> int:
-        """Bytes under ``path`` (a file counts itself); symlinks are never followed.
+        """Bytes under ``path`` (a file counts itself); links are never followed.
 
         Directories named in ``skip`` are left out: they were measured separately.
         """
@@ -60,7 +61,7 @@ class Budget:
                 break
             current = stack.pop()
             try:
-                if os.path.islink(current):
+                if is_link(current):
                     continue
                 if not os.path.isdir(current):
                     total += os.lstat(current).st_size

@@ -2,13 +2,18 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import threading
 import subprocess
+from types import SimpleNamespace
+import unittest
 from unittest.mock import AsyncMock, patch
 
-from partyline import git_fence, storage_cleanup as gc
+from partyline import git_fence, storage_cleanup as gc, storage_survey as survey
+from partyline.mcp_attach import remove_config
 from partyline.storage_details import details
+from partyline.storage_removal import is_link
 from partyline.storage_worktrees import remove_worktree
 from tests.orchestrator_fixture import git
 from tests.storage_cleanup_fixture import CleanupFixture
@@ -55,6 +60,56 @@ class CleanupTest(CleanupFixture):
         self.assertEqual({path.name for path in folder.glob('*.agy-mcp')},
                          {'running.agy-mcp', 'linked.agy-mcp'})
         self.assertTrue((folder / 'running.agy-mcp' / '.agents' / 'mcp_config.json').exists())
+        self.assertEqual((outside / 'keep').read_text(), 'keep')
+
+    def test_a_junction_named_like_an_mcp_directory_is_never_entered(self):
+        """A junction is a directory to ``is_symlink`` and ``is_dir``; only its reparse data tells."""
+        folder = Path(self.db.path + '.agent-connections')
+        for name in ('top.agy-mcp', 'nested.agy-mcp/.agents'):
+            (folder / name).mkdir(parents=True)
+            (folder / name / 'target').write_text('keep')
+        links = {str(folder / 'top.agy-mcp'), str(folder / 'nested.agy-mcp' / '.agents')}
+        real, scandir, entered = os.lstat, os.scandir, []
+
+        def lstat(path, **kwargs):
+            info = real(path, **kwargs)
+            if str(path) not in links:
+                return info
+            return SimpleNamespace(st_mode=info.st_mode, st_size=0, st_file_attributes=0x410,
+                                   st_reparse_tag=0xA0000003)
+
+        def scan(path='.'):
+            entered.append(str(path))
+            return scandir(path)
+
+        with patch('os.lstat', lstat), patch('os.scandir', scan):
+            self.assertTrue(is_link(folder / 'top.agy-mcp'))
+            self.assertEqual(survey.Budget().size(folder / 'nested.agy-mcp'), 0)
+            with self.assertRaises(ValueError):
+                gc.remove_path(folder / 'top.agy-mcp')
+            gc.clean_connection(self.db, gc.result(), folder / 'top.agy-mcp', None)
+        self.assertFalse(links & set(entered))
+        self.assertEqual((folder / 'top.agy-mcp' / 'target').read_text(), 'keep')
+
+    def test_cloud_placeholders_are_not_links(self):
+        info = SimpleNamespace(st_mode=0o40700, st_file_attributes=0x410, st_reparse_tag=0x9000001A)
+        with patch('os.lstat', return_value=info):
+            self.assertFalse(is_link('placeholder'))
+
+    @unittest.skipUnless(os.name == 'nt', 'junctions are a Windows feature')
+    def test_real_junctions_keep_their_targets(self):
+        folder = Path(self.db.path + '.agent-connections')
+        outside = Path(self.directory.name) / 'outside'
+        outside.mkdir()
+        (outside / 'keep').write_text('keep')
+        (folder / 'nested.agy-mcp').mkdir(parents=True)
+        for link in (folder / 'top.agy-mcp', folder / 'nested.agy-mcp' / '.agents'):
+            subprocess.run(['cmd.exe', '/d', '/c', 'mklink', '/J', str(link), str(outside)],
+                           check=True, capture_output=True)
+        gc.cleanup(self.db)
+        self.assertEqual((outside / 'keep').read_text(), 'keep')
+        remove_config(self.db.path, 'top')
+        self.assertFalse(os.path.lexists(folder / 'top.agy-mcp'))
         self.assertEqual((outside / 'keep').read_text(), 'keep')
 
     def test_a_stopped_pi_process_keeps_the_session_pinned_to_its_attachment(self):

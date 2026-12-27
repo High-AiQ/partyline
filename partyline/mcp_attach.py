@@ -18,7 +18,8 @@ import tempfile
 import tomllib
 from pathlib import Path
 
-from .antigravity_settings import last_option, trusting_settings
+from .antigravity_settings import settings_option, trusting_settings
+from .storage_removal import is_link
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +78,8 @@ def _publish(target: Path, payload: dict) -> None:
 
 
 def _private_directory(path: Path) -> None:
-    """Ensure a real 0700 directory; a symlink in its place is dropped, not followed."""
-    if path.is_symlink():
+    """Ensure a real 0700 directory; a link in its place is dropped, not followed."""
+    if is_link(path):
         path.unlink()
     path.mkdir(mode=0o700, exist_ok=True)
     if os.name == "nt":
@@ -111,7 +112,7 @@ def remove_config(db_path: str, att_id: str) -> None:
     config_path(db_path, att_id).unlink(missing_ok=True)
     mcp_dir = antigravity_dir(db_path, att_id)
     try:
-        if mcp_dir.is_symlink():
+        if is_link(mcp_dir):
             mcp_dir.unlink()
         else:
             shutil.rmtree(mcp_dir)
@@ -157,11 +158,11 @@ def antigravity_command(cmd: list[str], att: dict) -> list[str]:
         path for root in (cwd, mcp_dir) if root for path in (root, os.path.realpath(root))))
     if not paths:
         return merged
-    if (current := last_option(merged, "--settings")) is None:
+    merged, index = settings_option(merged)
+    if index is None:
         return [*merged, "--settings", json.dumps({"trustedWorkspaces": paths})]
-    index, value = current
-    if settings := trusting_settings(value, paths, cwd):
-        prefix = "--settings=" if merged[index].startswith("--settings=") else ""
+    prefix = "--settings=" if merged[index].startswith("--settings=") else ""
+    if settings := trusting_settings(merged[index].removeprefix(prefix), paths, cwd):
         merged[index] = prefix + settings
     return merged
 

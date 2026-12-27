@@ -3,6 +3,20 @@
 import errno
 import os
 import shutil
+import stat
+
+NAME_SURROGATE = 0x20000000  # reparse tags that stand for another path, unlike cloud placeholders
+
+
+def is_link(path):
+    """A symlink or Windows junction. ``is_symlink`` misses junctions, and 3.11 has no ``is_junction``."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, 'st_file_attributes', 0) & 0x400
+        and getattr(info, 'st_reparse_tag', NAME_SURROGATE) & NAME_SURROGATE)
 
 
 class RetainedEntries(OSError):

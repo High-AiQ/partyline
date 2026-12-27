@@ -6,15 +6,25 @@ import json
 from pathlib import Path
 
 
-def last_option(cmd: list[str], name: str) -> tuple[int, str] | None:
-    """Index and value of the last ``name VALUE`` / ``name=VALUE``, the one agy applies."""
-    found = None
-    for index, arg in enumerate(cmd):
-        if arg == name and index + 1 < len(cmd):
-            found = index + 1, cmd[index + 1]
-        elif arg.startswith(name + "="):
-            found = index, arg.split("=", 1)[1]
-    return found
+def settings_option(cmd: list[str]) -> tuple[list[str], int | None]:
+    """The command with only its last ``--settings``, and the index holding that value.
+
+    agy applies the last one and ignores the rest, so dropping the rest changes nothing.
+    """
+    spans, index = [], 0
+    while index < len(cmd):
+        size = 2 if cmd[index] == "--settings" and index + 1 < len(cmd) else 1
+        if size == 2 or cmd[index].startswith("--settings="):
+            spans.append((index, size))
+        index += size
+    kept = list(cmd)
+    for start, size in reversed(spans[:-1]):
+        del kept[start:start + size]
+    if not spans:
+        return kept, None
+    dropped = sum(size for _, size in spans[:-1])
+    start, size = spans[-1]
+    return kept, start - dropped + size - 1
 
 
 def trusting_settings(value: str, paths: list[str], cwd: str) -> str | None:
@@ -30,5 +40,8 @@ def trusting_settings(value: str, paths: list[str], cwd: str) -> str | None:
     trusted = settings.get("trustedWorkspaces") or [] if isinstance(settings, dict) else None
     if not isinstance(trusted, list):
         return None
-    missing = [path for path in paths if path not in trusted]
-    return json.dumps({**settings, "trustedWorkspaces": trusted + missing}) if missing else value
+    unique = []
+    for path in [*trusted, *paths]:
+        if path not in unique:
+            unique.append(path)
+    return value if unique == trusted else json.dumps({**settings, "trustedWorkspaces": unique})
