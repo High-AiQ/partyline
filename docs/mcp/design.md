@@ -56,6 +56,7 @@ configuration. The generated Partyline MCP config lives in the per-attachment co
 | --- | --- | --- | --- |
 | Claude Code 2.1.302 | `--mcp-config <att>.mcp.json` added to the command, after any user `--mcp-config` values | Non-strict: the user's own MCP servers still load | `mcp_attach.claude_command` |
 | Codex CLI 0.163.0 | The user's `~/.codex/config.toml` is copied into each attachment's `CODEX_HOME`; it is never symlinked. A private regular copy is kept on later starts; an old symlink is replaced when the attachment resumes. Partyline adds `-c mcp_servers.partyline.{command,args,env}=<TOML>` only for keys the user did not set in the copied config or inline argv. | A configured `enabled = false` or `url` suppresses the generated stdio entry. User-provided partial `command`, `args`, or `env` values are retained; only missing keys are generated. Inline settings are preserved. A user's own command/URL can therefore replace the Partyline server behavior. | `mcp_attach.codex_overrides`, `adapters/bundled/codex/adapter.py` `mcp_argv`, `adapters/session_seed.py` `seed_private_file` |
+| Antigravity 1.6.4 | `--add-dir <att>.agy-mcp`, whose `.agents/mcp_config.json` holds the entry; that directory and the working directory are added to `trustedWorkspaces` in the session-only `--settings` | Other `--settings` keys are kept; a settings file is read and passed inline, never written. Unusable settings pass through for `agy` to report. `~/.gemini` is not touched | `mcp_attach.antigravity_command`, `antigravity_settings.py` |
 | OpenCode V2 2.0.32 | `OPENCODE_CONFIG_CONTENT` with `mcp.partyline` merged in; every other key passes through | If the existing content is unparseable or not a JSON object, nothing is added and no error is raised | `mcp_attach.opencode_config_content`, `adapters/bundled/opencode/v2.py` `mcp_env` |
 | OpenCode V1 and any adapter without an override | None. The `McpHooks` defaults return the command and environment unchanged | — | `adapters/mcp_hooks.py` |
 
@@ -205,13 +206,15 @@ or `before_id` rather than rely on a cut result.
 
 ## 7. Credentials and lifecycle
 
-Two private files per attachment live in `<db>.agent-connections/`. Both are written through a temp
-file and an atomic rename.
+Two private files per attachment live in `<db>.agent-connections/`, plus one directory for
+Antigravity. Every file is written through a temp file and an atomic rename.
 
 - `<att>.json`: the connection file. It holds the API base, the attachment's machine token, the
   line, the attachment ID, and the handle. The directory is mode 0700 and the file is 0600.
 - `<att>.mcp.json`: the MCP config. It holds the server command and the path to the connection file,
   never the token. It is mode 0600.
+- `<att>.agy-mcp/.agents/mcp_config.json` (Antigravity only): the same config in the layout `agy` reads.
+  Both directories are mode 0700 and the file is 0600.
 
 Each process activation has its own machine token, and the `attachments.api_token` column holds only
 the current one:

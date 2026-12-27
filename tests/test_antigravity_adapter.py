@@ -144,7 +144,8 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         explicit_settings = self.make(command=["agy", "--settings", '{"model":"x"}', "-i", "custom"])
         self.assertEqual(
             explicit_settings.build_command(),
-            ["agy", "--settings", '{"model":"x"}', "-i", "custom",
+            ["agy", "--settings", json.dumps({"model": "x", "trustedWorkspaces": ["/project"]}),
+             "-i", "custom",
              "--log-file", os.path.join(self.log_root, "agent-id.log")],
         )
 
@@ -172,6 +173,26 @@ class AntigravityAdapterTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("--conversation", no_session_cmd)
         self.assertEqual(no_session_cmd[-2:], ["--prompt-interactive", no_session.briefing()])
         self.assertFalse(no_session._silent_until_wake)
+
+    async def test_build_command_wires_the_mcp_workspace_on_start_and_resume(self):
+        mcp_dir = os.path.join(os.path.realpath(self.tmp.name), "agent-id.agy-mcp")
+        trusted = {"trustedWorkspaces": ["/project", mcp_dir]}
+        for extra, tail in (({}, "--prompt-interactive"),
+                            ({"resume": True, "cli_session": CONV_ID}, "--conversation")):
+            for command, settings in ((["agy"], trusted),
+                                      (["agy", "--settings", '{"model": "x"}'], {"model": "x", **trusted}),
+                                      (["agy", '--settings={"model": "x"}'], {"model": "x", **trusted})):
+                with self.subTest(tail=tail, command=command):
+                    adapter = self.make(command=list(command), antigravity_mcp_dir=mcp_dir, **extra)
+                    cmd = adapter.build_command()
+                    self.assertEqual(cmd.count("--add-dir"), 1)
+                    self.assertEqual(cmd[cmd.index("--add-dir") + 1], mcp_dir)
+                    values = [cmd[i + 1] if arg == "--settings" else arg.split("=", 1)[1]
+                              for i, arg in enumerate(cmd) if arg.split("=", 1)[0] == "--settings"]
+                    self.assertEqual([json.loads(value) for value in values], [settings])
+                    self.assertEqual(cmd[-2], tail)
+                    self.assertEqual(adapter.att["command"], command)
+                    self.assertEqual(adapter.build_command(), cmd)
 
     async def test_stage_startup_delivery_only_for_resume_with_messages(self):
         fresh = self.make()

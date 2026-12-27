@@ -10,14 +10,22 @@ never holds the credential itself.
 from __future__ import annotations
 
 import json
+import logging
 import os
+import shutil
 import sys
 import tempfile
 import tomllib
 from pathlib import Path
 
+from .antigravity_settings import trust, value_options
+from .storage_removal import is_link
+
+logger = logging.getLogger(__name__)
+
 SERVER_NAME = "partyline"
 CONFIG_SUFFIX = ".mcp.json"
+ANTIGRAVITY_DIR_SUFFIX = ".agy-mcp"
 CONNECTION_ENV = "PARTYLINE_MCP_CONNECTION"
 # Codex keys we own under mcp_servers.partyline; a user-set key wins.
 CODEX_KEYS = ("command", "args", "env")
@@ -36,6 +44,11 @@ def config_path(db_path: str, att_id: str) -> Path:
     return connection_directory(db_path) / (_ident(att_id) + CONFIG_SUFFIX)
 
 
+def antigravity_dir(db_path: str, att_id: str) -> Path:
+    """The private workspace whose ``.agents/mcp_config.json`` agy reads via ``--add-dir``."""
+    return config_path(db_path, att_id).with_name(_ident(att_id) + ANTIGRAVITY_DIR_SUFFIX)
+
+
 def server_entry(connection_file: str) -> dict:
     """The stdio server, imported from the service checkout despite cwd shadows."""
     root = str(Path(__file__).resolve().parent.parent)
@@ -52,14 +65,8 @@ def server_for(att: dict) -> dict | None:
     return server_entry(connection) if connection else None
 
 
-def write_config(db_path: str, att: dict) -> Path:
-    """Publish the attachment's MCP config atomically, mode 0600.
-
-    Called from provisioning, which runs on both start and resume, so the
-    file is regenerated whenever the attachment is spawned again.
-    """
-    target = config_path(db_path, att["id"])
-    payload = {"mcpServers": {SERVER_NAME: server_entry(att["_agent_connection_file"])}}
+def _publish(target: Path, payload: dict) -> None:
+    """Write JSON atomically, mode 0600."""
     fd, scratch = tempfile.mkstemp(dir=target.parent, prefix=".mcp-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as stream:
@@ -68,12 +75,54 @@ def write_config(db_path: str, att: dict) -> Path:
     finally:
         if os.path.exists(scratch):
             os.unlink(scratch)
+
+
+def _private_directory(path: Path) -> None:
+    """Ensure a real 0700 directory; a link in its place is dropped, not followed."""
+    if is_link(path):
+        path.unlink()
+    path.mkdir(mode=0o700, exist_ok=True)
+    if os.name == "nt":
+        from .windows_private import secure_directory
+        secure_directory(path)
+    else:
+        path.chmod(0o700)
+
+
+def write_config(db_path: str, att: dict) -> Path:
+    """Publish the attachment's MCP config atomically, mode 0600.
+
+    Called from provisioning, which runs on both start and resume, so the
+    file is regenerated whenever the attachment is spawned again.
+    """
+    target = config_path(db_path, att["id"])
+    payload = {"mcpServers": {SERVER_NAME: server_entry(att["_agent_connection_file"])}}
+    _publish(target, payload)
     att["mcp_config"] = str(target)
+    if att.get("adapter") == "antigravity":
+        mcp_dir = antigravity_dir(db_path, att["id"])
+        for folder in (mcp_dir, mcp_dir / ".agents"):
+            _private_directory(folder)
+        _publish(mcp_dir / ".agents" / "mcp_config.json", payload)
+        att["antigravity_mcp_dir"] = str(mcp_dir)
     return target
 
 
 def remove_config(db_path: str, att_id: str) -> None:
-    config_path(db_path, att_id).unlink(missing_ok=True)
+    config, mcp_dir = config_path(db_path, att_id), antigravity_dir(db_path, att_id)
+    if is_link(config.parent):  # provisioning refuses a linked root, so nothing behind it is ours
+        logger.warning("kept %s: the connection directory is a link", config)
+        return
+    config.unlink(missing_ok=True)
+    try:
+        if is_link(mcp_dir):
+            mcp_dir.unlink()
+        else:
+            shutil.rmtree(mcp_dir)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:  # detach goes on; storage cleanup reclaims the orphan later
+        logger.warning("could not remove %s: %s", mcp_dir, exc)
 
 
 def claude_command(cmd: list[str], att: dict) -> list[str]:
@@ -95,6 +144,22 @@ def claude_command(cmd: list[str], att: dict) -> list[str]:
             merged.insert(end, config)
             return merged
     return [*merged, "--mcp-config", config]
+
+
+def antigravity_command(cmd: list[str], att: dict) -> list[str]:
+    """Add the private MCP workspace to an agy command and trust it with the cwd.
+
+    agy loads ``.agents/mcp_config.json`` only from trusted workspaces. Its
+    ``--settings`` flag is session-only, so no user file is ever written.
+    """
+    merged = list(cmd)
+    cwd, mcp_dir = str(att.get("cwd") or ""), att.get("antigravity_mcp_dir")
+    added = [option.value for option in value_options(merged) if option.name == "add-dir"]
+    if mcp_dir and mcp_dir not in added:
+        merged += ["--add-dir", mcp_dir]
+    paths = list(dict.fromkeys(
+        path for root in (cwd, mcp_dir) if root for path in (root, os.path.realpath(root))))
+    return trust(merged, paths, cwd) if paths else merged
 
 
 def _codex_user_keys(cmd: list[str], config_file: str | None = None) -> set[str]:
