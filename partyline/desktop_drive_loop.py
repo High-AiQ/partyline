@@ -70,7 +70,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         if turn > 0:
             await session.hud("thinking", "Thinking")
         screen_changed = None if turn == 0 else frame.seq > prev_seq
-        checked_seq, prev_seq, prev_jpeg = max(checked_seq, frame.seq), frame.seq, jpeg
+        checked_seq, checked_jpeg, prev_seq, prev_jpeg = max(checked_seq, frame.seq), jpeg, frame.seq, jpeg
         extra = await _goal.turn_extra(session, goal, limit - turn, result, frame, recent_errors,
                                        raw_uia := {}, norm, timeline)
         shown_actions = _timeline.prompt_actions(goal, norm, timeline, result.actions)
@@ -105,10 +105,10 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                     if verb not in META_VERBS and (len(turn_actions) >= MAX_ACTIONS
                                                    or (problem := _goal.refusal(goal, verb, args))):
                         break
-                    checked_seq, finished, replan = await check_mid_batch(
+                    checked_seq, checked_jpeg, finished, replan = await check_mid_batch(
                         evaluate_step, client, settings, session, goal, instruction=instruction,
                         actions=result.actions, step=(verb, args), jpeg=jpeg, turn_actions=turn_actions,
-                        checked_seq=checked_seq)
+                        checked_seq=checked_seq, checked_jpeg=checked_jpeg)
                     if finished is not None:
                         return await _finish_step(
                             session, finished, overlay_used=overlay_used, last_said=last_said,
