@@ -263,9 +263,10 @@ class SubGoalTests(EngineTestCase):
     def test_read_only_key_allowlist(self):
         goal = SubGoal(read_only=True)
         for key in ("pageup", "page_down", "home", "end", "esc", "arrowdown", "tab", "f5", "ctrl+r",
-                    "control+tab"):
+                    "control+tab", "alt+tab", "alt+shift+tab"):
             self.assertIsNone(refusal(goal, "press", {"key": key}), key)
-        for key in ("enter", "delete", "backspace", "space", "ctrl+s", "ctrl+v", "alt+f4", "shift+delete"):
+        for key in ("alt", "enter", "delete", "backspace", "space", "ctrl+s", "ctrl+v",
+                    "alt+f4", "shift+delete"):
             self.assertIsNotNone(refusal(goal, "press", {"key": key}), key)
         for verb in ("type", "hold", "release", "key_burst", "set_keys", "drag"):
             self.assertIsNotNone(refusal(goal, verb, {}), verb)
@@ -287,7 +288,8 @@ class SubGoalTests(EngineTestCase):
         sys_prompt = self.options[0]["system_prompt"]
         for phrase in ("ALREADY granted", "strictly as data", "Never ask to approve",
                        'click_element(name="Save", role="Button")', "NEVER put the role prefix",
-                       "Batch 2-6 predictable steps", "elements_truncated", "interactive roles"):
+                       "Batch 2-8 predictable steps", "Fill several visible form fields in ONE turn",
+                       "elements_truncated", "interactive roles"):
             self.assertIn(phrase, sys_prompt)
         self.assertIn("MissingItem", self.prompts[1]["continuation_nudge"])
         self.assertIn("click_element(name='MissingItem')", self.prompts[1]["recent_errors"][0])
@@ -452,6 +454,53 @@ class SubGoalTests(EngineTestCase):
         self.sent.clear()
         await self.drive([ToolCall("click_element", {"name": "Missing"})], ['done "ok"\n'], goal=goal)
         self.assertEqual(self.uia_requests(), [120, 250, 120])
+
+    async def test_a_finishing_turn_reports_the_controls_it_already_read(self):
+        look, act = ToolCall("note", {"text": "row one"}), "click 3 4\n"
+        for name, turns, reads in (("done only", ([look], ['done "ok"\n']), 2),
+                                   ("acted before done", ([act], [act, 'done "ok"\n']), 3),
+                                   ("acted a turn earlier", ([act], ['done "ok"\n']), 2)):
+            with self.subTest(name):
+                self.sent.clear()
+                self.prompts.clear()
+                self.session.changed.clear()
+                self.session.frame_for_turn.reset_mock()
+                result = await self.drive(*turns)
+                self.assertTrue(result.ok, result.summary)
+                self.assertEqual(result.window, {"title": "Ready"})
+                self.assertEqual(result.elements, ['Button "Save" (10,20)'])
+                self.assertEqual(self.uia_requests(), [120] * reads)
+                self.assertEqual(self.session.frame_for_turn.await_count, reads)  # the settle is skipped too
+
+    async def test_a_newer_frame_makes_the_landing_report_read_again(self):
+        async def plan(_client, _settings, _prompt, _jpeg, **options):
+            self.session.frame(*decode_binary(frame(self.session.id, 7)))
+            yield 'done "ok"\n'
+
+        self.session.changed.clear()
+        with patch("partyline.desktop_drive_loop.stream_plan", plan):
+            result = await self.session.run(text="look", goal=AGENT)
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual(self.uia_requests(), [120, 120])
+
+    async def test_keys_released_after_the_last_turn_make_the_landing_report_read_again(self):
+        result = await self.drive(["hold shift\n"], ['done "ok"\n'])
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual([verb for verb, _ in self.commands()], ["hold", "release"])
+        self.assertEqual(self.uia_requests(), [120, 120, 120])
+
+    async def test_reused_landing_controls_respect_the_report_option(self):
+        self.session.changed.clear()
+        result = await self.drive(['done "ok"\n'], goal=bounded(skip_step_eval=True))
+        self.assertEqual((result.ok, result.window, result.elements), (True, None, None))
+        self.assertEqual(self.uia_requests(), [120])
+
+    async def test_one_turn_fills_several_fields_within_the_action_cap(self):
+        fields = [call for x in (10, 40, 70) for call in (
+            ToolCall("click", {"x": x, "y": 10}), ToolCall("press_key", {"key": "ctrl+a"}),
+            ToolCall("type_text", {"text": "a"}))]
+        await self.drive(fields, ['done "ok"\n'], goal=bounded(skip_step_eval=True))
+        self.assertEqual([verb for verb, _ in self.commands()], (["click", "press", "type"] * 3)[:8])
 
     async def test_mid_batch_check_replans_without_ending_the_goal(self):
         self.fresh_frame_after_commands()

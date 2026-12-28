@@ -154,6 +154,10 @@ class UsageTests(DesktopFixture):
             ("gemini", "gemini-4-hydrogen"): 8.2875,
             ("gemini", "gemini-helium"): 8.2875,
             ("gemini", "gemini-4-neon"): 16.575,
+            ("openrouter", "qwen/qwen4-35b-a3b"): .161,
+            ("openrouter", "deepseek/deepseek-v4.1-flash-1214"): .111,
+            ("openrouter", "google/gemini-4-hydrogen"): 8.2875,
+            ("openrouter", "google/gemini-helium"): 8.2875,
         }
         for (vendor, model), cost in expected.items():
             sid = f"{vendor}:{model}"
@@ -162,6 +166,13 @@ class UsageTests(DesktopFixture):
             totals = session_usage(self.db, 1, sid)
             self.assertEqual((totals["priced_calls"], totals["unpriced_calls"]), (1, 0))
             self.assertAlmostEqual(totals["cost_usd"], cost)
+        # Live OpenRouter usage.cost takes precedence over built-in default rate estimates.
+        record_usage(self.db, 1, "or-live", role="planner", vendor="openrouter",
+                     model="qwen/qwen4-35b-a3b", input_tokens=1_000_000, cached_tokens=500_000,
+                     output_tokens=1_000_000, provider_cost_usd=.042)
+        live = session_usage(self.db, 1, "or-live")
+        self.assertEqual((live["priced_calls"], live["unpriced_calls"]), (1, 0))
+        self.assertAlmostEqual(live["cost_usd"], .042)
         record_usage(self.db, 1, "unknown", role="planner", vendor="openai", model="custom-unpriced-model",
                      input_tokens=1_000_000, cached_tokens=500_000, output_tokens=1_000_000)
         unknown = session_usage(self.db, 1, "unknown")

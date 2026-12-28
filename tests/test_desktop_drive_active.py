@@ -10,7 +10,7 @@ import httpx
 from PIL import Image
 from pydantic import ValidationError
 
-from partyline.desktop_drive_commands import GRAMMAR, MAX_TURNS
+from partyline.desktop_drive_commands import GRAMMAR, MAX_ACTIONS, MAX_TURNS
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_protocol import Ack, Frame, decode_binary
 from partyline.desktop_drive_routes import Drive
@@ -282,14 +282,14 @@ class ActiveLoopTests(unittest.IsolatedAsyncioTestCase):
             "input_tokens": 400, "cached_tokens": 100, "output_tokens": 20, "provider_cost_usd": None,
         }])
 
-        # 7-action turn hitting the 6-action cap still records usage on turn 1 AND turn 2;
+        # A turn one action over the cap still records usage on turn 1 AND turn 2;
         # native ask followed by a text move line never moves the pointer.
         recorded.clear()
         turn = 0
-        seven_sse = "".join(
+        over_cap_sse = "".join(
             f'event: response.output_item.done\ndata: {{"type":"response.output_item.done","item":'
             f'{{"id":"m{i}","type":"function_call","name":"move","arguments":"{{\\"x\\":{i},\\"y\\":1}}"}}}}\n\n'
-            for i in range(7)
+            for i in range(MAX_ACTIONS + 1)
         ) + (
             'event: response.completed\ndata: '
             + json.dumps({"type": "response.completed",
@@ -311,12 +311,12 @@ class ActiveLoopTests(unittest.IsolatedAsyncioTestCase):
         def multi(_req):
             nonlocal turn
             turn += 1
-            return httpx.Response(200, text=seven_sse if turn == 1 else ask_with_prefix_and_suffix_sse)
+            return httpx.Response(200, text=over_cap_sse if turn == 1 else ask_with_prefix_and_suffix_sse)
 
         with patch.dict(os.environ, {"OPENAI_API_KEY": "test-key"}):
             client = httpx.AsyncClient(transport=httpx.MockTransport(multi))
             with patch("partyline.desktop_drive_loop.httpx.AsyncClient", return_value=client):
                 res = await self.session.run(text="move then ask")
         self.assertTrue(res.ok and res.needs_input)
-        self.assertEqual(len(res.actions), 6)
+        self.assertEqual(len(res.actions), MAX_ACTIONS)
         self.assertEqual([r["input_tokens"] for r in recorded], [111, 222])

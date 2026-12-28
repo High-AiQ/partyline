@@ -38,7 +38,8 @@ class ProtocolTests(unittest.TestCase):
         for bad in (b"", bytes(7), b"\1\0\0\0\x08{}", packet(1, b"x"), frame("one")[:-4]):
             with self.assertRaises(ValueError):
                 decode_binary(bad)
-        self.assertEqual(Start(session_id="one").min_change, 0.0002)
+        start = Start(session_id="one")
+        self.assertEqual((start.min_change, start.max_fps), (0.0002, 12))
 
     def test_instant(self):
         for phrase, key in (("previous tab", "ctrl+shift+tab"), ("Next tab.", "ctrl+tab"),

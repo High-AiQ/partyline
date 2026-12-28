@@ -132,7 +132,7 @@ class DriveSession(SessionMeter, RealtimeMixin):
         elif turn:
             # A stationary desktop may produce no new frame.
             with suppress(TimeoutError):
-                await asyncio.wait_for(self.changed.wait(), 0.30)
+                await asyncio.wait_for(self.changed.wait(), 0.20)
         self.changed.clear()
         return self.latest
 

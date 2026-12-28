@@ -189,7 +189,7 @@ class Actions:
         # commands before inserting a prefix that cannot be acknowledged in time.
         if len(text) > 250:
             raise ValueError("Expected at most 250 characters per typing command")
-        interval = .010
+        interval = .002
         start = self.clock()
         async with asyncio.timeout(7):
             for index, char in enumerate(text, 1):

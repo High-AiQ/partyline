@@ -15,12 +15,7 @@ from partyline.desktop_drive_coords import scale_semantic_args, uses_normalized_
 from partyline.desktop_drive_local_realtime import resolve_launcher
 from partyline.desktop_drive_providers import _zoom_caption
 from partyline.desktop_drive_settings import (
-    DEFAULT_LOCAL_PLANNER_URL,
-    LEGACY_MOTOR_VLM_MODEL,
-    LOCAL_PLANNER_VLM_8B_MODEL,
-    PLANNERS,
-    DriveSettings,
-)
+    DEFAULT_LOCAL_PLANNER_URL, LEGACY_MOTOR_VLM_MODEL, LOCAL_PLANNER_VLM_8B_MODEL, PLANNERS, DriveSettings)
 from partyline.desktop_drive_subgoal import SubGoal, stream_options
 from partyline.desktop_drive_tools import ToolCall, decode_plan_item, shrink_planner_jpeg
 from partyline.desktop_drive_uia import resolve_uia
@@ -126,6 +121,26 @@ class NormalizedCoordsAndGuidanceTests(unittest.TestCase):
                                                                     "height": 5}},
                                           800, 600)["crop"]["width"], True)
 
+    def test_normalized_coordinate_coercion_and_strict_rejections(self):
+        def dec(args, *, norm=True):
+            return decode_plan_item("tool", ToolCall("click", args), 1920, 1080, None, used_tools=True,
+                                    has_output=False, plain_lines=[], logger=logging.getLogger("test.q"),
+                                    normalized_coords=norm)
+        ok = ("click", {"x": 960, "y": 270, "button": "left"})
+        for args in ({"x": "500", "y": "250"}, {"x": "500px", "y": " 250 PX "},
+                     {"coordinate": ["500", "250"]}, {"coordinate": "500, 250"},
+                     {"point": "(500, 250)"}, {"coordinate": "[500, 250]"},
+                     {"x": [500], "y": ["250"]}, {"x": "500", "y": "250", "button": None, "label": "Tab"}):
+            self.assertEqual(dec(args), ok)
+        crop = scale_semantic_args("click_element", {"name": "Save", "crop": {
+            "x": "500", "y": "250", "width": "100px", "height": [200]}}, 1920, 1080)["crop"]
+        self.assertEqual(crop, {"x": 960, "y": 270, "width": 192, "height": 216})
+        for bad in ("50%", "center", None, True, float("nan")):
+            with self.assertRaises(ValueError):
+                dec({"x": bad, "y": 250})
+        with self.assertRaises(ValueError):
+            dec({"x": "500", "y": "250"}, norm=False)
+
     def test_guidance_and_zoom_caption_align_with_normalized_coords(self):
         qwen = SimpleNamespace(planner_model=LOCAL_PLANNER_VLM_8B_MODEL)
         other = SimpleNamespace(planner_model="openai:gpt-6-luna")
@@ -200,8 +215,8 @@ class EndToEndQwen3VLLoopTests(EngineTestCase):
                 self.assertEqual([p["elements"] for p in prompts], [shown, shown])
                 self.assertEqual([m["args"] for m in self.sent if m["type"] == "drive_cmd"],
                                  [{"x": 1824, "y": 30, "button": "left"}])
-                # Two turns and the landing report: the click itself used the turn's cached controls.
-                self.assertEqual(requests, [120, 120, 120])
+                # One read per turn: the click used the first turn's controls, the landing report the last's.
+                self.assertEqual(requests, [120, 120])
                 self.assertEqual(res.elements, native)
 
     async def test_loop_scales_qwen3_vl_and_keeps_native_models_unscaled(self):

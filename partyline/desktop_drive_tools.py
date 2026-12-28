@@ -14,7 +14,7 @@ from .desktop_drive_commands import (
     _is_fence, clamp_coord, clamp_zoom_dim, diagnostic_verb, is_plain_text_line, parse_command, validate_key,
     validate_overlay_payload)
 from .desktop_drive_coords import is_finite_num as _is_finite_num, scale_command_line, scale_tool_call
-from .desktop_drive_problems import tool_error_reason
+from .desktop_drive_problems import ToolCallError, tool_error_reason
 from .desktop_drive_realtime_grammar import (
     REALTIME_MOTOR_TOOL_SPECS, REALTIME_TOOL_NAMES, REALTIME_TOOL_SPECS, REALTIME_TOOL_TO_VERB,
     format_tools_for_vendor, realtime_dispatch_ready, validate_realtime_tool)
@@ -259,8 +259,8 @@ def decode_plan_item(kind, item, width, height, active_overlay, *,
         except ValueError as exc:
             safe = item.name if isinstance(item.name, str) and item.name in TOOL_TO_VERB else "<unknown>"
             logger.warning("desktop drive invalid tool call name=%s reason=%s", safe,
-                           tool_error_reason(exc, args))
-            raise
+                           reason := tool_error_reason(exc, args))
+            raise ToolCallError(str(exc), reason=reason) from exc
     if used_tools:
         return None
     try:

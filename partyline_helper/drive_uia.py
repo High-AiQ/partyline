@@ -11,6 +11,8 @@ from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass
 
+from .drive_uia_jobs import job_queue
+
 NOT_WINDOWS = "UI Automation is only available on Windows"
 READ_FAILED = "Could not read UI elements"
 TYPES = {50000: "Button", 50002: "CheckBox", 50003: "ComboBox", 50004: "Edit", 50005: "Hyperlink",
@@ -130,26 +132,22 @@ def collect(root, geometry, crop, deadline):
         seen += 1
         if seen > MAX_NODES or (deadline is not None and time.monotonic() > deadline):
             return found, document, True
-        truncated = truncated or node.cut
         role = TYPES.get(node.control_type)
         window = role == "Window" and node is not root
         inner, rect = clip, node.rect
         # A wrapper with an empty rect must not hide children that do have real rects.
         if (role in CLIP_CONTAINERS or window) and rect[2] > rect[0] and rect[3] > rect[1]:
             inner = intersect(clip, rect)
-        document = document or role == "Document"
+        document, truncated = document or role == "Document", truncated or node.cut
         dialog, page = dialog or window, page or role == "Document"
         queue.extend((child, inner, dialog, page) for child in node.children)
-        item = role and element(node, role, geometry, crop, clip)
-        if item:
+        if role and (item := element(node, role, geometry, crop, clip)):
             found.append((item, dialog, page))
     return found, document, truncated
 
 
 def bare(url):
-    url = str(url or "").strip().lower()
-    for prefix in ("https://", "http://"):
-        url = url.removeprefix(prefix)
+    url = str(url or "").strip().lower().removeprefix("https://").removeprefix("http://")
     return url.removeprefix("www.").rstrip("/")
 
 
@@ -176,9 +174,8 @@ def prioritise(found, limit):
     soft = {bar} if bar is not None and bar not in must and allowed > len(must) else set()
     keep = must | soft
     for n in range(len(chrome)):
-        if len(keep) >= allowed:
-            break
-        keep.add(n)
+        if len(keep) < allowed:
+            keep.add(n)
     front = sorted(must) + sorted(soft)  # focus first; the bar only takes space left after both
     ordered = [chrome[n] for n in front] + [c for n, c in enumerate(chrome) if n in keep - set(front)]
     protected = {id(i) for i in dialog + page + ordered if i["focused"]}
@@ -247,29 +244,33 @@ def fit(fields):
 
 
 class Worker:
-    """One daemon thread per read, at most one outstanding: a hung COM call never queues behind or
-    starves the shared executor that encodes frames, and cannot block interpreter exit."""
+    """One persistent daemon thread, at most one outstanding read: a hung COM call never starves the shared
+    executor that encodes frames, and cannot block interpreter exit."""
     def __init__(self):
-        self.job = None
+        self.job = self.jobs = None
 
     def submit(self, work):
         if self.job and not self.job.done():
             return None
-        job = self.job = Future()
-        job.set_running_or_notify_cancel()  # running from the start, so a timeout cannot cancel it
+        self.job = None  # stays free if the thread cannot start
+        if self.jobs is None:
+            jobs = job_queue()
+            threading.Thread(target=self.run, args=(jobs,), daemon=True, name="uia-read").start()
+            self.jobs = jobs
+        self.job = Future()
+        self.job.set_running_or_notify_cancel()  # running from the start, so a timeout cannot cancel it
+        self.jobs.put((self.job, work))
+        return self.job
 
-        def run():
+    @staticmethod
+    def run(jobs):
+        while True:
+            job, work = jobs.get()
             try:
                 job.set_result(work())
             except BaseException as error:
                 job.set_exception(error)
-
-        try:
-            threading.Thread(target=run, daemon=True, name="uia-read").start()
-        except BaseException:
-            self.job = None  # nothing is running: free the gate for the next request
-            raise
-        return job
+            del job, work  # an idle thread keeps no reply alive
 
 
 WORKER = Worker()

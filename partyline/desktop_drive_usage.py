@@ -60,6 +60,10 @@ DEFAULT_RATES = {
     "gemini:gemini-4-hydrogen": _rate(1.50, .075, 7.50),
     "gemini:gemini-helium": _rate(1.50, .075, 7.50),
     "gemini:gemini-4-neon": _rate(3.00, .15, 15.00),
+    "openrouter:qwen/qwen4-35b-a3b": _rate(.02, .002, .15),
+    "openrouter:deepseek/deepseek-v4.1-flash-1214": _rate(.02, .002, .10),
+    "openrouter:google/gemini-4-hydrogen": _rate(1.50, .075, 7.50),
+    "openrouter:google/gemini-helium": _rate(1.50, .075, 7.50),
 }
 
 

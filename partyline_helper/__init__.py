@@ -1,3 +1,3 @@
-"""Standalone desktop sender with realtime input, viewport-clipped UIA snapshots and screen capture."""
+"""Standalone desktop sender with persistent UIA worker, fast input, and screen capture."""
 
-__version__ = "1.18.0"
+__version__ = "1.19.0"

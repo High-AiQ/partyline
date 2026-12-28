@@ -151,6 +151,8 @@ class Settings(DesktopFixture):
             "anthropic:claude-haiku-5-5", "anthropic:claude-sonnet-5-5",
             "anthropic:claude-opus-5-5", "anthropic:claude-fable-5-2",
             "gemini:gemini-4-hydrogen", "gemini:gemini-helium", "gemini:gemini-4-neon",
+            "openrouter:qwen/qwen4-35b-a3b", "openrouter:deepseek/deepseek-v4.1-flash-1214",
+            "openrouter:google/gemini-4-hydrogen",
             "openrouter:anthropic/claude-haiku-5.5", "openrouter:openai/gpt-6-luna",
             "openrouter:google/gemini-helium", LOCAL_PLANNER_VLM_8B_MODEL, "openai-compatible:local",
         ):

@@ -21,6 +21,7 @@ import {
   statusDotClass,
   validateDriveSettings,
 } from "./desktop-drive-helpers";
+import { DESKTOP_DRIVE_PROVIDERS } from "./desktop-drive-presets";
 import { WireEventSchema } from "./events";
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -584,5 +585,16 @@ describe("desktop-drive helpers", () => {
       "c1",
     );
     expect(sorted.map((item) => item.req_id)).toEqual(["r2", "r1"]);
+
+    const openrouter = DESKTOP_DRIVE_PROVIDERS.find((p) => p.id === "openrouter");
+    expect(openrouter?.suggestedModel).toBe("openrouter:qwen/qwen4-35b-a3b");
+    expect(openrouter?.models).toEqual([
+      "openrouter:qwen/qwen4-35b-a3b",
+      "openrouter:deepseek/deepseek-v4.1-flash-1214",
+      "openrouter:google/gemini-4-hydrogen",
+      "openrouter:anthropic/claude-haiku-5.5",
+      "openrouter:openai/gpt-6-luna",
+      "openrouter:google/gemini-helium",
+    ]);
   });
 });

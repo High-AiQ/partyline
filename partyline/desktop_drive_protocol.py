@@ -69,7 +69,7 @@ class Start(SessionMessage):
     max_long_edge: int = 1280
     jpeg_quality: int = 75
     min_change: float = 0.0002
-    max_fps: int = 8
+    max_fps: int = 12
     audio_cancel: bool = True
     live_audio: bool = False
 
@@ -79,7 +79,7 @@ class CaptureConfig(SessionMessage):
     max_long_edge: int = 1280
     jpeg_quality: int = 75
     min_change: float = 0.0002
-    max_fps: int = 8
+    max_fps: int = 12
 
 
 class Overlay(SessionMessage):
