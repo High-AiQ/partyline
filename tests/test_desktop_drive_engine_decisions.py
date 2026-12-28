@@ -1,7 +1,7 @@
 import asyncio
 import io
 import json
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from PIL import Image
@@ -64,7 +64,7 @@ class EngineDecisionTests(EngineTestCase):
         self.assertEqual((result.status, result.summary, plan_calls), ("done", "Planned turn 2", 2))
         ask.assert_not_called()
 
-    async def test_pre_ack_frame_never_triggers_decision_completion(self):
+    async def test_frame_between_dispatch_and_ack_triggers_decision_completion(self):
         self.hub.runtime.db.get_setting.return_value = json.dumps({
             "planner_model": "openai:gpt-6-luna",
             "decision_model": "openai:gpt-6-luna",
@@ -75,12 +75,9 @@ class EngineDecisionTests(EngineTestCase):
         async def plan(client, settings, prompt, jpeg):
             nonlocal plan_calls
             plan_calls += 1
-            if plan_calls == 1:
-                yield "click 10 20\n"
-            else:
-                yield 'done "Planned turn 2"\n'
+            yield "click 10 20\n"
 
-        ask = Mock(side_effect=AssertionError("pre-ACK frame must not trigger decision"))
+        ask = AsyncMock(return_value={"step_done": DecisionAnswer(True, 0.95)})
         with patch("partyline.desktop_drive_loop.stream_plan", plan), \
                 patch("partyline.desktop_drive_decisions.ask_decisions", ask):
             run = asyncio.create_task(self.session.run(text="click button"))
@@ -89,9 +86,32 @@ class EngineDecisionTests(EngineTestCase):
             self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"pre-ack")
             self.session.ack(Ack(**self.sent[-1], ok=True))
             result = await asyncio.wait_for(run, 2)
-        self.assertTrue(result.ok)
-        self.assertEqual(result.summary, "Planned turn 2")
-        self.assertEqual(plan_calls, 2)
+        self.assertEqual((result.ok, result.status, plan_calls), (True, "done", 1))
+        ask.assert_awaited_once()
+        self.assertEqual(ask.await_args.args[3], b"pre-ack")
+
+    async def test_pre_dispatch_frame_never_triggers_decision_completion(self):
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna",
+            "decision_model": "openai:gpt-6-luna",
+        })
+        plan_calls = 0
+
+        async def plan(client, settings, prompt, jpeg):
+            nonlocal plan_calls
+            plan_calls += 1
+            if plan_calls == 1:
+                # Frame seq=2 arrives while planning, before the click is sent, with no later frame.
+                self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"pre-dispatch")
+                yield "click 10 20\n"
+            else:
+                yield 'done "Planned turn 2"\n'
+
+        ask = Mock(side_effect=AssertionError("pre-dispatch frame must not trigger decision"))
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_decisions.ask_decisions", ask):
+            result = await self.session.run(text="click button")
+        self.assertEqual((result.ok, result.summary, plan_calls), (True, "Planned turn 2", 2))
         ask.assert_not_called()
 
     async def test_decision_replan_drops_stale_queued_actions(self):
