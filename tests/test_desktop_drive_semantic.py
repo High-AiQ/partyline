@@ -316,9 +316,28 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
                 await execute_click_element(session, {"name": "Row"})
             self.assertEqual(caught.exception.code, "truncated")
             msg = str(caught.exception)
-            self.assertIn("(7 matches for 'Row')", msg)
+            self.assertIn("(7 matches for 'Row'; native pixel coords)", msg)
             self.assertIn('Button "Row 4" (4,2)', msg)
             self.assertNotIn('Button "Row 5" (5,2)', msg)
+            self.assertIn("coordinate space", msg)
+            # Decorative unfocused empty-name Pane matched via automation_id is still listed with center.
+            pane = {"role": "Pane", "name": "", "automation_id": "SettingsPane",
+                    "cx": 800, "cy": 450, "focused": False}
+            request.return_value = {"elements_truncated": True, "elements": [pane]}
+            with self.assertRaises(SemanticActionError) as caught:
+                await execute_click_element(session, {"name": "Settings"})
+            self.assertEqual(caught.exception.code, "truncated")
+            pane_msg = str(caught.exception)
+            self.assertIn('Pane "SettingsPane" (800,450)', pane_msg)
+            self.assertIn("native pixel coords", pane_msg)
+            self.assertIn("coordinate space", pane_msg)
+            self.assertNotIn("): .", pane_msg)
+            from partyline.desktop_drive_problems import truncated_match_error
+            from partyline.desktop_drive_uia import compact_elements
+            fallback_msg, fallback_code = truncated_match_error(
+                "Panel", [{"role": "Group", "name": "", "cx": 10, "cy": 20}], compact_elements)
+            self.assertEqual(fallback_code, "truncated")
+            self.assertIn("Group (10,20)", fallback_msg)
             request.return_value = truncated
             session.command.assert_not_awaited()
             # A unique exact name resolves, from the turn's own snapshot without another request.

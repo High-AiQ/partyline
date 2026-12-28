@@ -124,6 +124,25 @@ def invalid_tool_problem(
                        f"Retry with valid arguments{other}.", code="invalid")
 
 
+def _format_candidate(element: dict, compact_fn) -> str:
+    """Format one ranked match, preserving role and center even when compact_elements drops it."""
+    if compacted := compact_fn([element]):
+        return compacted[0]
+    role = element.get("role") if isinstance(element.get("role"), str) else ""
+    role = role or "Element"
+    auto_id = element.get("automation_id")
+    label = (
+        " ".join(auto_id.split())
+        if isinstance(auto_id, str) and not auto_id.startswith("view_")
+        else ""
+    )
+    if len(label) > 40:
+        label = label[:39] + "\u2026"
+    line = f'{role} "{label}"' if label else role
+    cx, cy = element.get("cx"), element.get("cy")
+    return f"{line} ({cx},{cy})" if cx is not None and cy is not None else line
+
+
 def truncated_match_error(name: str, matches: list, compact_fn) -> tuple[str, str]:
     """Return (message, code) for an unresolved click_element on a truncated UIA snapshot."""
     if not matches:
@@ -132,10 +151,11 @@ def truncated_match_error(name: str, matches: list, compact_fn) -> tuple[str, st
             "use click(x, y) or a narrow crop.",
             "truncated_no_match",
         )
-    candidates = "; ".join(compact_fn(matches[:5]))
+    candidates = "; ".join(_format_candidate(e, compact_fn) for e in matches[:5])
     return (
-        f"UI elements truncated ({len(matches)} matches for {name!r}): {candidates}. "
-        "Pass index, role, a narrow crop, or click(x, y).",
+        f"UI elements truncated ({len(matches)} matches for {name!r}; native pixel coords): "
+        f"{candidates}. Pass index, role, a narrow crop, or click(x, y) in the click tool's "
+        "coordinate space.",
         "truncated",
     )
 
@@ -156,7 +176,8 @@ def recovery_nudge(problem: str) -> str:
                   "call click(x, y), or pass a narrow crop around the target (or scroll/zoom if off-screen).")
     elif code == "truncated":
         advice = ("Pass index=0 (e.g. click_element(name=..., index=0)), role, a narrow crop, or call "
-                  "click(x, y) using a candidate's (cx, cy) coordinates listed above.")
+                  "click(x, y) in the click tool's coordinate space (candidate (cx, cy) above are native "
+                  "pixels; do not copy them into normalized 0..1000 clicks).")
     else:
         advice = ("Do not retry the exact same failed call unchanged — check elements/window and adapt: "
                   "another control, role/index/crop, pixel coordinates, or done/ask.")

@@ -128,7 +128,8 @@ class RecoveryNudgeTests(unittest.TestCase):
             "0-based", "matching that exact name", "without index (or with index=0)")))
         truncated = nudge("truncated")
         self.assertTrue(all(p in truncated for p in (
-            "click_element(name=..., index=0)", "narrow crop", "call click(x, y)", "(cx, cy)")))
+            "click_element(name=..., index=0)", "narrow crop", "call click(x, y)", "(cx, cy)",
+            "coordinate space", "native pixels", "0..1000")))
         truncated_missing = nudge("truncated_no_match")
         self.assertTrue(all(p in truncated_missing for p in (
             "Do NOT retry click_element with index=0", "call click(x, y)", "narrow crop",
