@@ -64,6 +64,39 @@ def is_finite_num(raw) -> bool:
             and (not isinstance(raw, float) or math.isfinite(raw)))
 
 
+def _coerce_num(raw):
+    """Coerce numeric strings (with optional 'px') or 1-element lists to floats; leave invalid values."""
+    if is_finite_num(raw):
+        return raw
+    if isinstance(raw, str):
+        s = raw.strip()
+        if s.lower().endswith("px"):
+            s = s[:-2].strip()
+        if NUM.fullmatch(s) and math.isfinite(val := float(s)):
+            return val
+        return raw
+    if isinstance(raw, (list, tuple)) and len(raw) == 1:
+        inner = _coerce_num(raw[0])
+        if is_finite_num(inner):
+            return inner
+    return raw
+
+
+def _unpack_pair(pair) -> tuple | None:
+    if isinstance(pair, str):
+        s = pair.strip()
+        if len(s) >= 2 and ((s[0] == "(" and s[-1] == ")") or (s[0] == "[" and s[-1] == "]")):
+            s = s[1:-1].strip()
+        if "," not in s:
+            return None
+        pair = [p.strip() for p in s.split(",")]
+    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+        x, y = _coerce_num(pair[0]), _coerce_num(pair[1])
+        if is_finite_num(x) and is_finite_num(y):
+            return x, y
+    return None
+
+
 def _scale_axis(raw, bound: int):
     if not is_finite_num(raw) or bound <= 0:
         return raw
@@ -111,11 +144,13 @@ def _plain_pointer_args(name: str, args: dict) -> dict:
     out = dict(args)
     if name in _POINTER_TOOLS and out.get("x") is None and out.get("y") is None:
         for key in _POINT_KEYS:
-            pair = out.get(key)
-            if isinstance(pair, (list, tuple)) and len(pair) == 2 and all(map(is_finite_num, pair)):
+            if (unpacked := _unpack_pair(out.get(key))) is not None:
                 del out[key]
-                out["x"], out["y"] = pair
+                out["x"], out["y"] = unpacked
                 break
+    for key, _ in _TOOL_AXES.get(name, ()):
+        if key in out and out[key] is not None:
+            out[key] = _coerce_num(out[key])
     if (name in _POINTER_TOOLS or name == "zoom") and all(is_finite_num(out.get(k)) for k in ("x", "y")):
         out = {k: v for k, v in out.items()
                if v is not None and not (k in _LABEL_KEYS and isinstance(v, str))}
@@ -161,7 +196,7 @@ def scale_semantic_args(name: str, args: dict, width: int, height: int) -> dict:
     crop = dict(args["crop"])
     for key, kind in (("x", "x"), ("y", "y"), ("width", "cw"), ("height", "ch")):
         if key in crop:
-            crop[key] = _scale_value(crop[key], kind, width, height)
+            crop[key] = _scale_value(_coerce_num(crop[key]), kind, width, height)
     return {**args, "crop": crop}
 
 

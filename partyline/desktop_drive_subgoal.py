@@ -66,7 +66,7 @@ _READ_ONLY_VERBS = frozenset({"click", "double", "move", "scroll", "wait"}) | SE
 _NAVIGATION_CHORDS = frozenset(frozenset(c.split("+")) for c in (
     "pageup", "pagedown", "home", "end", "escape", "up", "down", "left", "right", "tab", "f5", "shift+tab",
     "ctrl+tab", "ctrl+shift+tab", "ctrl+home", "ctrl+end", "ctrl+pageup", "ctrl+pagedown", "alt+left",
-    "alt+right", "ctrl+r"))
+    "alt+right", "alt+tab", "alt+shift+tab", "ctrl+r"))
 _KEY_ALIASES = {"esc": "escape", "control": "ctrl"}
 
 
@@ -243,10 +243,11 @@ def decode_plan_item(kind, item, width, height, active_overlay, **options):
         return match[1], json.loads(match[2])
     try:
         return _tools.decode_plan_item(kind, item, width, height, active_overlay, **options)
-    except ValueError:
+    except ValueError as exc:
         if kind != "tool":
             raise
-        return invalid_tool_problem(item.name, _tools.TOOL_SPECS)
+        return invalid_tool_problem(item.name, _tools.TOOL_SPECS, getattr(exc, "reason", None),
+                                    normalized=options.get("normalized_coords", False))
 
 
 async def run_semantic(session, result, verb, args, frame, cached_uia=None, *, normalized_coords=False):

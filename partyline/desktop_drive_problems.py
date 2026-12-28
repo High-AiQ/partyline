@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import httpx
 
 _REASONS = {
@@ -31,6 +33,14 @@ class PlannerStreamError(ValueError):
         super().__init__(message)
 
 
+class ToolCallError(ValueError):
+    """Tool validation error carrying a fixed privacy-safe reason code."""
+
+    def __init__(self, message: str, *, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 class StepProblem(str):
     """Actionable failure message carrying a fixed privacy-safe category code."""
 
@@ -49,6 +59,31 @@ def exc_problem(exc: Exception) -> StepProblem:
     return StepProblem("error", code="timeout" if isinstance(exc, TimeoutError) else "error")
 
 
+def _bad_coord_reason(args) -> str:
+    if not isinstance(args, dict):
+        return "bad_coord"
+    for key in ("x", "y", "x1", "y1", "x2", "y2"):
+        if key not in args:
+            continue
+        val = args[key]
+        if val is None:
+            return "bad_coord_null"
+        if isinstance(val, bool):
+            return "bad_coord_bool"
+        if isinstance(val, int):
+            continue
+        if isinstance(val, float):
+            if not math.isfinite(val):
+                return "bad_coord_nan"
+            continue
+        if isinstance(val, str):
+            return "bad_coord_str"
+        if isinstance(val, (list, tuple)):
+            return "bad_coord_list"
+        return "bad_coord"
+    return "bad_coord"
+
+
 def tool_error_reason(exc: ValueError, args) -> str:
     """Classify a tool validation error as a fixed token; the error's own text is never returned."""
     if isinstance(exc, UnicodeError):  # its message quotes the text that failed to encode
@@ -56,18 +91,31 @@ def tool_error_reason(exc: ValueError, args) -> str:
     message = str(exc)
     if message == "invalid tool arguments":
         return "bad_keys" if isinstance(args, dict) else "bad_args"
+    if message == "invalid coordinate":
+        return _bad_coord_reason(args)
     if message.startswith("invalid overlay"):
         return "bad_overlay"
     return _REASONS.get(message, "bad_args")
 
 
-def invalid_tool_problem(name: str, specs) -> StepProblem:
+def invalid_tool_problem(
+    name: str, specs, reason: str | None = None, *, normalized: bool = False,
+) -> StepProblem:
     """Tell the planner how to call a tool, from its (name, description, properties, required) spec."""
     spec = next((spec for spec in specs if spec[0] == name), None)
     if spec is None:  # never echo a name the model made up
         return StepProblem("Unknown tool. Call only the provided tools.", code="invalid")
-    fields = f"{{{', '.join(key if key in spec[3] else f'{key}?' for key in spec[2])}}}"
     other = " or use click_element(name=...) when elements lists the control" if "click" in name else ""
+    if isinstance(reason, str) and reason.startswith("bad_coord"):
+        if normalized:
+            msg = (f"Invalid {name} coordinates: x and y must be plain integers in 0..1000 "
+                   f"(not strings, null, or lists), e.g. {name}(x=500, y=300). "
+                   f"Retry with integer coordinates{other}.")
+        else:
+            msg = (f"Invalid {name} coordinates: x and y must be plain integer pixels "
+                   f"(not strings, null, or lists). Retry with integer coordinates{other}.")
+        return StepProblem(msg, code="invalid")
+    fields = f"{{{', '.join(key if key in spec[3] else f'{key}?' for key in spec[2])}}}"
     return StepProblem(f"Invalid {name} tool arguments: {name} requires {fields}. "
                        f"Retry with valid arguments{other}.", code="invalid")
 

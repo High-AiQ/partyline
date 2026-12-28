@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from partyline.desktop_drive_problems import PlannerStreamError, StepProblem
-from partyline.desktop_drive_subgoal import SubGoal, recover
-from partyline.desktop_drive_tools import ToolCall, decode_plan_item
+from partyline.desktop_drive_problems import PlannerStreamError, StepProblem, invalid_tool_problem
+from partyline.desktop_drive_subgoal import SubGoal, decode_plan_item as subgoal_decode, recover
+from partyline.desktop_drive_tools import TOOL_SPECS, ToolCall, decode_plan_item
 from tests.test_desktop_drive_engine import EngineTestCase
 
 AGENT = SubGoal(controls=True, skip_step_eval=True, include_final_elements=True)
@@ -28,6 +28,7 @@ class ToolCallDecodingTests(unittest.TestCase):
         xy = {"x": 950, "y": 28}
         cases = (
             ("click", {"coordinate": [950, 28]}, click),
+            ("click", {"coordinate": [950, "28"]}, click),
             ("click", {"point": (950.0, 28)}, click),
             ("click", {"x": None, "y": None, "coordinate": [950, 28], "button": None}, click),
             ("click", {**xy, "double": False}, click),
@@ -53,7 +54,7 @@ class ToolCallDecodingTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         dec(name, args, norm=False)
         for name, args in (
-            ("click", {"coordinate": [950]}), ("click", {"coordinate": [950, "28"]}),
+            ("click", {"coordinate": [950]}), ("click", {"coordinate": [950, "center"]}),
             ("click", {"coordinate": [True, 28]}), ("click", {"point": [float("nan"), 28]}),
             ("click", {**xy, "coordinate": [1, 2]}), ("click", {**xy, "extra": 1}),
             ("click", {**xy, "name": 5}), ("click", {**xy, "double": "yes"}),
@@ -68,7 +69,13 @@ class ToolCallDecodingTests(unittest.TestCase):
         xy = {"x": 1, "y": 1}
         for name, args, reason in (
             (secret, {}, "unknown_tool"), ("click", [secret], "bad_args"), ("click", {secret: 1}, "bad_keys"),
-            ("click", {"x": secret, "y": 1}, "bad_coord"), ("click", {**xy, "button": secret}, "bad_button"),
+            ("click", {"x": secret, "y": 1}, "bad_coord_str"),
+            ("click", {"x": None, "y": 1}, "bad_coord_null"),
+            ("click", {"x": True, "y": 1}, "bad_coord_bool"),
+            ("click", {"x": [1, 2], "y": 1}, "bad_coord_list"),
+            ("click", {"x": 1, "y": float("nan")}, "bad_coord_nan"),
+            ("click", {"x": {"k": secret}, "y": 1}, "bad_coord"),
+            ("click", {**xy, "button": secret}, "bad_button"),
             ("press_key", {"key": f";{secret}"}, "bad_key"), ("wait", {"ms": secret}, "bad_wait"),
             ("wait", {"ms": 9000}, "bad_wait"), ("scroll", {**xy, "dy": secret}, "bad_scroll"),
             ("zoom", {**xy, "width": secret}, "bad_zoom"), ("say", {"text": [secret]}, "bad_text"),
@@ -84,6 +91,24 @@ class ToolCallDecodingTests(unittest.TestCase):
                 shown = "<unknown>" if name == secret else name
                 self.assertEqual([r.getMessage() for r in logs.records],
                                  [f"desktop drive invalid tool call name={shown} reason={reason}"])
+                self.assertNotIn(secret, "\n".join(logs.output))
+
+    def test_bad_coord_nudge_explains_plain_integer_format(self):
+        log = logging.getLogger("partyline.desktop_drive_loop")
+        norm_msg = invalid_tool_problem("click", TOOL_SPECS, "bad_coord_null", normalized=True)
+        self.assertIn("plain integers in 0..1000", norm_msg)
+        self.assertIn("e.g. click(x=500, y=300)", norm_msg)
+        self.assertIn("click_element(name=...)", norm_msg)
+        raw_msg = invalid_tool_problem("drag", TOOL_SPECS, "bad_coord_str", normalized=False)
+        self.assertIn("plain integer pixels", raw_msg)
+        self.assertNotIn("0..1000", raw_msg)
+        with self.assertLogs(log, "WARNING") as logs:
+            problem = subgoal_decode(
+                "tool", ToolCall("click", {"x": "500", "y": None}), 1920, 1080, None,
+                used_tools=True, has_output=False, plain_lines=[], logger=log, normalized_coords=True)
+        self.assertIsInstance(problem, StepProblem)
+        self.assertIn("plain integers in 0..1000", problem)
+        self.assertIn("reason=bad_coord_null", "\n".join(logs.output))
 
 
 class RecoveryNudgeTests(unittest.TestCase):

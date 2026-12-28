@@ -126,6 +126,37 @@ class NormalizedCoordsAndGuidanceTests(unittest.TestCase):
                                                                     "height": 5}},
                                           800, 600)["crop"]["width"], True)
 
+    def test_normalized_coordinate_coercion_and_strict_rejections(self):
+        log = logging.getLogger("test.qwen3_vl")
+
+        def dec(name, args, *, norm=True):
+            return decode_plan_item("tool", ToolCall(name, args), 1920, 1080, None, used_tools=True,
+                                    has_output=False, plain_lines=[], logger=log, normalized_coords=norm)
+
+        expected = ("click", {"x": 960, "y": 270, "button": "left"})
+        for args in (
+            {"x": "500", "y": "250"},
+            {"x": "500px", "y": " 250 PX "},
+            {"coordinate": ["500", "250"]},
+            {"coordinate": "500, 250"},
+            {"point": "(500, 250)"},
+            {"coordinate": "[500, 250]"},
+            {"x": [500], "y": ["250"]},
+            {"x": "500", "y": "250", "button": None, "label": "Tab"},
+        ):
+            with self.subTest(accepted=args):
+                self.assertEqual(dec("click", args, norm=True), expected)
+        self.assertEqual(
+            scale_semantic_args("click_element", {"name": "Save", "crop": {
+                "x": "500", "y": "250", "width": "100px", "height": [200]}}, 1920, 1080)["crop"],
+            {"x": 960, "y": 270, "width": 192, "height": 216},
+        )
+        for bad_x in ("50%", "center", None, True, float("nan")):
+            with self.subTest(rejected_x=bad_x), self.assertRaises(ValueError):
+                dec("click", {"x": bad_x, "y": 250}, norm=True)
+        with self.assertRaises(ValueError):
+            dec("click", {"x": "500", "y": "250"}, norm=False)
+
     def test_guidance_and_zoom_caption_align_with_normalized_coords(self):
         qwen = SimpleNamespace(planner_model=LOCAL_PLANNER_VLM_8B_MODEL)
         other = SimpleNamespace(planner_model="openai:gpt-6-luna")
