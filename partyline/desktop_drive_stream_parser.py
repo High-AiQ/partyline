@@ -81,6 +81,7 @@ class StreamParser:
         self.blocks: dict[int, dict] = {}
         self.chat_tools: dict[int, dict] = {}
         self.chat_emitted: set[int] = set()
+        self.chat_next_idx = 0
         self.emitted: set[str] = set()
         self.ready: list[ToolCall] = []
         self.usage: dict = {}
@@ -119,8 +120,12 @@ class StreamParser:
         }
 
     def flush_chat_tools(self) -> list[ToolCall]:
+        indices = sorted(self.chat_tools)
         out = [ToolCall(self.chat_tools[i]["name"], _parse_args("".join(self.chat_tools[i]["chunks"])))
-               for i in sorted(self.chat_tools)]
+               for i in indices]
+        self.chat_emitted.update(indices)
+        if indices:
+            self.chat_next_idx = max(self.chat_next_idx, indices[-1] + 1)
         self.chat_tools.clear()
         return out
 
@@ -221,12 +226,15 @@ class StreamParser:
         return items, False
 
     def _emit_ready_chat_tools(self, before_idx: int, items: list[str | ToolCall]) -> None:
-        for prev_idx in sorted(i for i in self.chat_tools if i < before_idx):
-            args = _try_parse_ready_args(self.chat_tools[prev_idx])
+        if any(i < self.chat_next_idx for i in self.chat_tools):
+            return
+        while self.chat_next_idx < before_idx and self.chat_next_idx in self.chat_tools:
+            args = _try_parse_ready_args(self.chat_tools[self.chat_next_idx])
             if args is None:
                 break
-            entry = self.chat_tools.pop(prev_idx)
-            self.chat_emitted.add(prev_idx)
+            entry = self.chat_tools.pop(self.chat_next_idx)
+            self.chat_emitted.add(self.chat_next_idx)
+            self.chat_next_idx += 1
             items.append(ToolCall(entry["name"], args))
 
     def _chat(self, event: dict):

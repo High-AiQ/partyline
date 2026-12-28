@@ -272,6 +272,83 @@ class StreamParserReasonTests(unittest.IsolatedAsyncioTestCase):
                     p_bad.feed({"choices": [{"delta": {}, "finish_reason": reason}]})
                 self.assertEqual(cm.exception.reason, expected)
 
+    def test_chat_out_of_order_waits_for_contiguous_prefix_and_guards_flushed_indices(self):
+        # Out-of-order 1, 2, 0 must not emit index 1 before index 0 arrives.
+        p_ooo = StreamParser("openrouter")
+        emitted = []
+        for idx, text in ((1, "one"), (2, "two"), (0, "zero")):
+            items, _ = p_ooo.feed({"choices": [{"delta": {"tool_calls": [
+                {"index": idx, "function": {"name": "say", "arguments": f'{{"text": "{text}"}}'}},
+            ]}}]})
+            emitted.extend(items)
+        self.assertEqual(emitted, [])
+        items, _ = p_ooo.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        self.assertEqual(items, [
+            ToolCall("say", {"text": "zero"}),
+            ToolCall("say", {"text": "one"}),
+            ToolCall("say", {"text": "two"}),
+        ])
+
+        # Once index 3 arrives after 1, 2, 0, the contiguous prefix 0, 1, 2 emits in order.
+        p_ooo2 = StreamParser("openrouter")
+        for idx, text in ((1, "one"), (2, "two"), (0, "zero")):
+            items, _ = p_ooo2.feed({"choices": [{"delta": {"tool_calls": [
+                {"index": idx, "function": {"name": "say", "arguments": f'{{"text": "{text}"}}'}},
+            ]}}]})
+            self.assertEqual(items, [])
+        items, _ = p_ooo2.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 3, "function": {"name": "say", "arguments": '{"text": "three"}'}},
+        ]}}]})
+        self.assertEqual(items, [
+            ToolCall("say", {"text": "zero"}),
+            ToolCall("say", {"text": "one"}),
+            ToolCall("say", {"text": "two"}),
+        ])
+        items, _ = p_ooo2.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        self.assertEqual(items, [ToolCall("say", {"text": "three"})])
+
+        # Sparse negative index still waits until finish and preserves ascending order.
+        p_neg = StreamParser("openrouter")
+        for idx, text in ((-1, "neg"), (0, "zero"), (1, "one")):
+            items, _ = p_neg.feed({"choices": [{"delta": {"tool_calls": [
+                {"index": idx, "function": {"name": "say", "arguments": f'{{"text": "{text}"}}'}},
+            ]}}]})
+            self.assertEqual(items, [])
+        items, _ = p_neg.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        self.assertEqual(items, [
+            ToolCall("say", {"text": "neg"}),
+            ToolCall("say", {"text": "zero"}),
+            ToolCall("say", {"text": "one"}),
+        ])
+
+        # A chunk targeting index 0 after finish flushed index 0 must raise bad_tool_args_type.
+        p_post = StreamParser("openrouter")
+        p_post.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "say", "arguments": '{"text": "first"}'}},
+        ]}}]})
+        items, _ = p_post.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        self.assertEqual(items, [ToolCall("say", {"text": "first"})])
+        with self.assertRaises(PlannerStreamError) as cm:
+            p_post.feed({"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "function": {"name": "say", "arguments": '{"text": "dup"}'}},
+            ]}}]})
+        self.assertEqual(cm.exception.reason, "bad_tool_args_type")
+
+        # Duplicate index 1 after finish flushed index 1 also raises bad_tool_args_type.
+        p_post_multi = StreamParser("openrouter")
+        items, _ = p_post_multi.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "say", "arguments": '{"text": "zero"}'}},
+            {"index": 1, "function": {"name": "say", "arguments": '{"text": "one"}'}},
+        ]}}]})
+        self.assertEqual(items, [ToolCall("say", {"text": "zero"})])
+        items, _ = p_post_multi.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        self.assertEqual(items, [ToolCall("say", {"text": "one"})])
+        with self.assertRaises(PlannerStreamError) as cm:
+            p_post_multi.feed({"choices": [{"delta": {"tool_calls": [
+                {"index": 1, "function": {"arguments": '{"text": "dup"}'}},
+            ]}}]})
+        self.assertEqual(cm.exception.reason, "bad_tool_args_type")
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
