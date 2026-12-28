@@ -211,3 +211,24 @@ def compact_snapshot(value):
     for key, default in _NOISE_DEFAULTS:
         if key in value and value[key] == default and type(value[key]) is type(default):
             value.pop(key)
+
+
+def compact_context(context, notes=None):
+    """Compact a controls reply in place to its size budget, which any notes share."""
+    if notes:
+        context["notes"] = notes
+    compact_snapshot(context)
+    budget_snapshot(context)
+    return context
+
+
+def landed_context(session, result):
+    """The last planner turn's own reading, compacted for the caller; None once it may be out of date.
+
+    It is built from the helper's raw reply, so coordinates stay in native pixels for every planner.
+    """
+    seq, acted, raw = result._landing or (None, 0, None)
+    if (not result.ok or not raw or raw.get("elements_error") or len(result.actions) != acted
+            or session.changed.is_set() or session.latest is None or session.latest[0].seq != seq):
+        return None
+    return compact_context(dict(raw), result.notes)

@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import httpx
 
-from partyline.desktop_drive_commands import MAX_TURNS, STAGNANT_NUDGE
+from partyline.desktop_drive_commands import MAX_ACTIONS, MAX_TURNS, STAGNANT_NUDGE
 from partyline.desktop_drive_loop import _STAGNANT_ASK
 from partyline.desktop_drive_protocol import Ack, decode_binary
 from tests.test_desktop_drive_engine import EngineTestCase, frame
@@ -136,9 +136,9 @@ class EngineStreamTests(EngineTestCase):
                 patch.object(self.session, "frame_for_turn", return_value=self.session.latest):
             result = await self.session.run(text="keep moving")
         self.assertFalse(result.ok)
-        self.assertEqual(len(result.actions), 6 * MAX_TURNS)
+        self.assertEqual(len(result.actions), MAX_ACTIONS * MAX_TURNS)
 
-    async def test_frame_for_turn_waits_0_30s_timeout_and_wakes_immediately(self):
+    async def test_frame_for_turn_waits_0_20s_timeout_and_wakes_immediately(self):
         self.session.changed.clear()
         timeouts = []
 
@@ -150,7 +150,7 @@ class EngineStreamTests(EngineTestCase):
         with patch("partyline.desktop_drive_session.asyncio.wait_for", fake_wait_for):
             stale = await self.session.frame_for_turn(1)
         self.assertEqual(stale[0].seq, 1)
-        self.assertEqual(timeouts, [0.3])
+        self.assertEqual(timeouts, [0.2])
 
         # Immediate wake when a fresh frame arrives before timeout.
         loop = asyncio.get_running_loop()
@@ -288,7 +288,7 @@ class EngineStreamTests(EngineTestCase):
         prompts = []
 
         async def fast_wait_for(coro, timeout):
-            if timeout != 0.3 or self.session.changed.is_set():
+            if timeout != 0.2 or self.session.changed.is_set():
                 return await real_wait_for(coro, timeout)
             coro.close()
             raise TimeoutError
@@ -313,14 +313,14 @@ class EngineStreamTests(EngineTestCase):
         self.assertEqual(len(res.actions), 3)
         self.assertIs(prompts[3]["screen_changed"], True)
 
-        # 2. Fresh frame still in flight during the 3rd turn's 0.30s post-action wait must wake and continue.
+        # 2. Fresh frame still in flight during the 3rd turn's 0.20s post-action wait must wake and continue.
         self.session.latest = None
         self.session.frame(*decode_binary(frame(self.session.id, 1)))
         wait_timeouts = []
         turns = 0
 
         async def wait_delivering_on_third(coro, timeout):
-            if timeout != 0.3:
+            if timeout != 0.2:
                 return await real_wait_for(coro, timeout)
             wait_timeouts.append(timeout)
             if len(wait_timeouts) == 3:
@@ -348,7 +348,7 @@ class EngineStreamTests(EngineTestCase):
         self.assertEqual(res2.summary, "Caught in-flight frame")
         self.assertEqual(len(res2.actions), 3)
         # Exactly 3 post-action waits (turns 1, 2, and threshold turn 2->3); turn 3 skips redundant wait.
-        self.assertEqual(wait_timeouts, [0.3, 0.3, 0.3])
+        self.assertEqual(wait_timeouts, [0.2, 0.2, 0.2])
 
     async def test_near_identical_pointer_repeat_trips_after_five_turns_even_with_changing_frames(self):
         prompts = []

@@ -47,6 +47,16 @@ class MediaTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             encoder.encode(Image.new("RGB", (1, 1)), 5)
 
+    def test_default_gate_keeps_a_small_control_change_and_paces_at_twelve_frames(self):
+        encoder = Encoder(dict(x=0, y=0, width=1280, height=720), dict(session_id="test"))
+        self.assertAlmostEqual(encoder.interval, 1/12)
+        screen = Image.new("RGB", (1280, 720), "white")
+        self.assertIsNotNone(encoder.encode(screen, 1))
+        screen.paste("black", (100, 100, 130, 120))  # a short word typed into a field
+        self.assertIsNotNone(encoder.encode(screen, 2))
+        screen.putpixel((5, 5), (0, 0, 0))
+        self.assertIsNone(encoder.encode(screen, 3))
+
     def test_older_windows_uses_capture_backend_default_border(self):
         factory = Mock()
         with patch.dict(sys.modules, windows_capture=SimpleNamespace(WindowsCapture=factory)):

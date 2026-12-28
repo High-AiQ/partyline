@@ -71,8 +71,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
             await session.hud("thinking", "Thinking")
         screen_changed = None if turn == 0 else frame.seq > prev_seq
         checked_seq, prev_seq, prev_jpeg = max(checked_seq, frame.seq), frame.seq, jpeg
-        extra = await _goal.turn_extra(session, goal, limit - turn, recent_errors, raw_uia := {},
-                                       frame if norm else None, timeline)
+        extra = await _goal.turn_extra(session, goal, limit - turn, result, frame, recent_errors,
+                                       raw_uia := {}, norm, timeline)
         shown_actions = _timeline.prompt_actions(goal, norm, timeline, result.actions)
         prompt = build_turn_prompt(session, frame, instruction, shown_actions, notes, active_zoom, nudge,
                                    screen_changed, extra=extra)

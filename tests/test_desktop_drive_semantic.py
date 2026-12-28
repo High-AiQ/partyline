@@ -239,7 +239,7 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
                 await click(elements, name=name)
             self.assertEqual(caught.exception.code, "no_match", name)
 
-    async def test_cached_snapshot_settles_only_complete_uncropped_matches(self):
+    async def test_cached_snapshot_settles_complete_or_indexed_uncropped_matches(self):
         session = unittest.mock.Mock(device={"capabilities": ["drive_uia"]})
         session.hud, session.command = AsyncMock(), AsyncMock()
 
@@ -251,7 +251,11 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
                 (snapshot(1), {}, True), (snapshot(1), {"name": 'Button "Save" (1,5)'}, True),
                 (None, {}, False), ({}, {}, False), (snapshot(), {}, False),
                 (snapshot(1, elements_truncated=True), {}, False),
-                (snapshot(1, elements_truncated=True), {"index": 0}, False),
+                (snapshot(1, elements_truncated=True), {"index": 0}, True),
+                (snapshot(1, 2, elements_truncated=True), {"index": 0}, True),
+                (snapshot(1, elements_truncated=True), {"index": 1}, False),
+                (snapshot(1, elements_truncated=True), {"index": 0, "crop": crop}, False),
+                (snapshot(1, elements_truncated=True, elements_error="timed out"), {"index": 0}, False),
                 (snapshot(1, elements_error="timed out"), {}, False),
                 (snapshot(1), {"crop": crop}, False),
                 (snapshot(1, 2), {}, False), (snapshot(1), {"index": 1}, False)):

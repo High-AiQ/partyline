@@ -66,8 +66,8 @@ class Encoder:
     def _reconfigure(self, options):
         self.edge = int(bounded(options.get("max_long_edge"), 1280, 1, 16384))
         self.quality = int(bounded(options.get("jpeg_quality"), 75, 1, 100))
-        self.threshold = bounded(options.get("min_change"), .003, 0, 1)
-        self.interval = 1 / bounded(options.get("max_fps"), 8, .1, 120)
+        self.threshold = bounded(options.get("min_change"), .0005, 0, 1)
+        self.interval = 1 / bounded(options.get("max_fps"), 12, .1, 120)
         geometry = self.bounds(self.monitor["width"], self.monitor["height"])
         if geometry != self.geometry:
             self.last = None

@@ -215,8 +215,8 @@ class EndToEndQwen3VLLoopTests(EngineTestCase):
                 self.assertEqual([p["elements"] for p in prompts], [shown, shown])
                 self.assertEqual([m["args"] for m in self.sent if m["type"] == "drive_cmd"],
                                  [{"x": 1824, "y": 30, "button": "left"}])
-                # Two turns and the landing report: the click itself used the turn's cached controls.
-                self.assertEqual(requests, [120, 120, 120])
+                # One read per turn: the click used the first turn's controls, the landing report the last's.
+                self.assertEqual(requests, [120, 120])
                 self.assertEqual(res.elements, native)
 
     async def test_loop_scales_qwen3_vl_and_keeps_native_models_unscaled(self):

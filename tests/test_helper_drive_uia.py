@@ -518,6 +518,44 @@ class AutomationTests(unittest.TestCase):
         self.assertEqual(made, [uia.CUIAutomation8])
 
 
+class ClientReuseTests(unittest.TestCase):
+    def setUp(self):
+        self.log, self.made, self.local = [], [], threading.local()
+
+    def connect(self):
+        def create(cls, interface):
+            self.made.append(FakeAutomation(self.log))
+            return self.made[-1]
+        return create, Mock()
+
+    def read(self, deadline=11.5):
+        with patch.object(drive_uia_com.time, "monotonic", return_value=10.0):
+            return drive_uia_com.read_window(self.local, self.connect, 77, deadline)
+
+    def test_reads_share_one_client_and_refresh_its_timeouts(self):
+        with patch.object(FakeAutomation, "CreateCacheRequest", side_effect=Mock) as requests:
+            self.assertEqual(self.read()[0], "Title")
+            self.read(deadline=12.0)
+        self.assertEqual((len(self.made), requests.call_count), (1, 1))
+        self.assertEqual([entry[1] for entry in self.log if entry[0] != "fetch"], [1500, 1500, 2000, 2000])
+        self.assertEqual([entry[0] for entry in self.log].count("fetch"), 2)
+
+    def test_a_failed_read_drops_the_client_and_the_next_one_recovers(self):
+        self.read()
+        for step in ("ElementFromHandleBuildCache", "__setattr__"):
+            with patch.object(FakeAutomation, step, side_effect=OSError("disconnected")):
+                with self.assertRaises(OSError):
+                    self.read()
+            made = len(self.made)
+            self.assertEqual(self.read()[0], "Title")
+            self.assertEqual(len(self.made), made + 1)
+
+    def test_a_failed_connection_is_retried_by_the_next_read(self):
+        with self.assertRaises(PermissionError):
+            drive_uia_com.read_window(self.local, Mock(side_effect=PermissionError), 77, 11.5)
+        self.assertEqual(self.read()[0], "Title")
+
+
 class ConvertTests(unittest.TestCase):
     def leaf(self, **props):
         return Element(ControlType=BUTTON, Name="b", IsPassword=False, **props)
@@ -551,6 +589,44 @@ class ConvertTests(unittest.TestCase):
         box_ = drive_uia_com.convert(self.leaf(patterns={30086: 1, 30079: True, 30070: 2, 30045: "v"}),
                                  deadline=float("inf"))
         self.assertEqual((box_.toggle, box_.selected, box_.expand, box_.value), (1, True, 2, "v"))
+
+
+    def test_patterns_are_read_only_from_roles_that_show_them(self):
+        def asked(kind, **props):
+            el = Element(ControlType=kind, Name="x", IsPassword=False, **props)
+            with patch.object(Element, "GetCachedPropertyValueEx", return_value=None) as read:
+                drive_uia_com.convert(el, deadline=float("inf"))
+            return {call.args[0] for call in read.call_args_list}
+
+        value, toggle, selected, expand = 30045, 30086, 30079, 30070
+        for kind in (LIST, WINDOW, PANE, GROUP, 50025, 50006):  # 50006 is an image: not a listed role
+            self.assertEqual(asked(kind), set(), kind)
+        self.assertEqual(asked(PANE, HasKeyboardFocus=True), {value})
+        self.assertEqual(asked(GROUP, IsKeyboardFocusable=True), {value, expand})
+        self.assertEqual(asked(50025, IsKeyboardFocusable=True), {value, toggle, selected, expand})
+        for kind, idents in ((EDIT, {value}), (TEXT, {value}), (DOC, {value}), (50013, {selected}),
+                             (CHECK, {toggle, expand}), (50003, {value, expand}), (50019, {selected, expand}),
+                             (50007, {value, toggle, selected, expand})):
+            self.assertEqual(asked(kind), idents, kind)
+
+
+class WorkerTests(unittest.TestCase):
+    def test_every_read_runs_on_one_daemon_thread_even_after_a_failure(self):
+        worker = drive_uia.Worker()
+        self.assertIsNone(worker.jobs)  # nothing starts before the first read
+        first = worker.submit(threading.current_thread).result(5)
+        with self.assertRaises(SystemExit):
+            worker.submit(Mock(side_effect=SystemExit)).result(5)
+        self.assertIs(worker.submit(threading.current_thread).result(5), first)
+        self.assertTrue(first.daemon)
+
+    def test_a_thread_that_cannot_start_frees_the_gate(self):
+        worker = drive_uia.Worker()
+        with patch.object(drive_uia.threading.Thread, "start", side_effect=RuntimeError("no threads")):
+            with self.assertRaises(RuntimeError):
+                worker.submit(Mock())
+        self.assertIsNone(worker.job)
+        self.assertEqual(worker.submit(lambda: 7).result(5), 7)
 
 
 def make_session():

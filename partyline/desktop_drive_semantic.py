@@ -209,9 +209,12 @@ def _pick_target(elements, args):
 def _cached_target(uia, args):
     """The control resolved from the turn's own snapshot, or None to ask the helper again.
 
-    Only a complete snapshot settles a click; every failure is judged on a fresh, larger one.
+    A truncated snapshot cannot prove a match unique, so it settles only a click whose caller chose an
+    index; every failure is judged on a fresh, larger one.
     """
-    if not uia or uia.get("elements_error") or uia.get("elements_truncated") or args.get("crop") is not None:
+    if not uia or uia.get("elements_error") or args.get("crop") is not None:
+        return None
+    if uia.get("elements_truncated") and "index" not in args:
         return None
     try:
         return _pick_target(uia.get("elements", []), args)

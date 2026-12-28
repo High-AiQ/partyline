@@ -182,7 +182,7 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
             chunk = text[offset:offset+250]
             await actions.execute("type", {"text": chunk})
             self.assertLess(elapsed-start, 8)
-            self.assertAlmostEqual(elapsed-start, .010*len(chunk), delta=.017)
+            self.assertAlmostEqual(elapsed-start, .002*len(chunk), delta=.017)
         self.assertLess(elapsed, 60)
         self.assertEqual(len(records), 2*len(text))
 
@@ -195,7 +195,7 @@ class InputTests(unittest.IsolatedAsyncioTestCase):
         await self.actions.execute("type", dict(text="A😀"))
         self.assertEqual([k.dwFlags for k in self.records()], [4, 6]*3)
         self.assertEqual(self.actions.delay.await_count, 2)
-        self.actions.delay.assert_awaited_with(.010)
+        self.actions.delay.assert_awaited_with(.002)
         self.actions.delay.side_effect = asyncio.CancelledError
         with self.assertRaises(asyncio.CancelledError):
             await self.actions.execute("drag", dict(x1=0, y1=0, x2=1, y2=1))

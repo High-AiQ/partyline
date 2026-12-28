@@ -10,6 +10,7 @@ import time
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass
+from queue import SimpleQueue
 
 NOT_WINDOWS = "UI Automation is only available on Windows"
 READ_FAILED = "Could not read UI elements"
@@ -140,16 +141,13 @@ def collect(root, geometry, crop, deadline):
         document = document or role == "Document"
         dialog, page = dialog or window, page or role == "Document"
         queue.extend((child, inner, dialog, page) for child in node.children)
-        item = role and element(node, role, geometry, crop, clip)
-        if item:
+        if role and (item := element(node, role, geometry, crop, clip)):
             found.append((item, dialog, page))
     return found, document, truncated
 
 
 def bare(url):
-    url = str(url or "").strip().lower()
-    for prefix in ("https://", "http://"):
-        url = url.removeprefix(prefix)
+    url = str(url or "").strip().lower().removeprefix("https://").removeprefix("http://")
     return url.removeprefix("www.").rstrip("/")
 
 
@@ -176,9 +174,8 @@ def prioritise(found, limit):
     soft = {bar} if bar is not None and bar not in must and allowed > len(must) else set()
     keep = must | soft
     for n in range(len(chrome)):
-        if len(keep) >= allowed:
-            break
-        keep.add(n)
+        if len(keep) < allowed:
+            keep.add(n)
     front = sorted(must) + sorted(soft)  # focus first; the bar only takes space left after both
     ordered = [chrome[n] for n in front] + [c for n, c in enumerate(chrome) if n in keep - set(front)]
     protected = {id(i) for i in dialog + page + ordered if i["focused"]}
@@ -247,29 +244,33 @@ def fit(fields):
 
 
 class Worker:
-    """One daemon thread per read, at most one outstanding: a hung COM call never queues behind or
-    starves the shared executor that encodes frames, and cannot block interpreter exit."""
+    """One persistent daemon thread, at most one outstanding read: a hung COM call never starves the shared
+    executor that encodes frames, and cannot block interpreter exit."""
     def __init__(self):
-        self.job = None
+        self.job = self.jobs = None
 
     def submit(self, work):
         if self.job and not self.job.done():
             return None
-        job = self.job = Future()
-        job.set_running_or_notify_cancel()  # running from the start, so a timeout cannot cancel it
+        self.job = None  # stays free if the thread cannot start
+        if self.jobs is None:
+            jobs = SimpleQueue()
+            threading.Thread(target=self.run, args=(jobs,), daemon=True, name="uia-read").start()
+            self.jobs = jobs
+        self.job = Future()
+        self.job.set_running_or_notify_cancel()  # running from the start, so a timeout cannot cancel it
+        self.jobs.put((self.job, work))
+        return self.job
 
-        def run():
+    @staticmethod
+    def run(jobs):
+        while True:
+            job, work = jobs.get()
             try:
                 job.set_result(work())
             except BaseException as error:
                 job.set_exception(error)
-
-        try:
-            threading.Thread(target=run, daemon=True, name="uia-read").start()
-        except BaseException:
-            self.job = None  # nothing is running: free the gate for the next request
-            raise
-        return job
+            del job, work  # an idle thread keeps no reply alive
 
 
 WORKER = Worker()
