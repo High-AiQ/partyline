@@ -307,19 +307,24 @@ class StreamParserReasonTests(unittest.IsolatedAsyncioTestCase):
         items, _ = p_ooo2.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
         self.assertEqual(items, [ToolCall("say", {"text": "three"})])
 
-        # Sparse negative index still waits until finish and preserves ascending order.
-        p_neg = StreamParser("openrouter")
-        for idx, text in ((-1, "neg"), (0, "zero"), (1, "one")):
-            items, _ = p_neg.feed({"choices": [{"delta": {"tool_calls": [
-                {"index": idx, "function": {"name": "say", "arguments": f'{{"text": "{text}"}}'}},
+        # Negative indices are rejected on receipt both standalone and after early emission.
+        with self.assertRaises(PlannerStreamError) as cm:
+            StreamParser("openrouter").feed({"choices": [{"delta": {"tool_calls": [
+                {"index": -1, "function": {"name": "say", "arguments": '{"text": "neg"}'}},
             ]}}]})
-            self.assertEqual(items, [])
-        items, _ = p_neg.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
-        self.assertEqual(items, [
-            ToolCall("say", {"text": "neg"}),
-            ToolCall("say", {"text": "zero"}),
-            ToolCall("say", {"text": "one"}),
-        ])
+        self.assertEqual(cm.exception.reason, "bad_tool_args_type")
+
+        p_neg = StreamParser("openrouter")
+        items, _ = p_neg.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "say", "arguments": '{"text": "zero"}'}},
+            {"index": 1, "function": {"name": "say", "arguments": '{"text": "one"}'}},
+        ]}}]})
+        self.assertEqual(items, [ToolCall("say", {"text": "zero"})])
+        with self.assertRaises(PlannerStreamError) as cm:
+            p_neg.feed({"choices": [{"delta": {"tool_calls": [
+                {"index": -1, "function": {"name": "say", "arguments": '{"text": "neg"}'}},
+            ]}}]})
+        self.assertEqual(cm.exception.reason, "bad_tool_args_type")
 
         # A chunk targeting index 0 after finish flushed index 0 must raise bad_tool_args_type.
         p_post = StreamParser("openrouter")

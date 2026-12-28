@@ -226,8 +226,6 @@ class StreamParser:
         return items, False
 
     def _emit_ready_chat_tools(self, before_idx: int, items: list[str | ToolCall]) -> None:
-        if any(i < self.chat_next_idx for i in self.chat_tools):
-            return
         while self.chat_next_idx < before_idx and self.chat_next_idx in self.chat_tools:
             args = _try_parse_ready_args(self.chat_tools[self.chat_next_idx])
             if args is None:
@@ -251,7 +249,7 @@ class StreamParser:
                 except (TypeError, ValueError, OverflowError) as exc:
                     raise PlannerStreamError("invalid tool call arguments",
                                              reason="bad_tool_args_type") from exc
-                if idx in self.chat_emitted:
+                if idx < 0 or idx in self.chat_emitted:
                     raise PlannerStreamError("invalid tool call arguments", reason="bad_tool_args_type")
                 fn = tc.get("function")
                 if fn is None:
