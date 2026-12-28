@@ -143,19 +143,6 @@ async def check_step_done(evaluate_step, client, settings, session, instruction,
     return True, verdict.summary if verdict.step_done else None
 
 
-async def resync_frame(session, goal, result, frame, jpeg, raw_uia, judge=None):
-    """Catch up when the screen moved on while a bounded sub-goal's controls were read.
-
-    Returns (frame, jpeg, raw_uia, done_summary). The controls may be older than the newer frame, so
-    neither a click nor the landing report may pair them with it.
-    """
-    if not goal.controls or session.latest is None or session.latest[0].seq <= frame.seq:
-        return frame, jpeg, raw_uia, None
-    (frame, jpeg), result._landing = session.latest, None
-    session.changed.clear()
-    return frame, jpeg, None, (await judge(frame, jpeg))[1] if judge else None
-
-
 async def check_mid_batch(evaluate_step, client, settings, session, goal, *, instruction, actions, step,
                           jpeg, turn_actions, checked_seq, checked_jpeg=None, deferred_seq=-1):
     """Judge the next queued step once per frame that arrived after the last action was sent.

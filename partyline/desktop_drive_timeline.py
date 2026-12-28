@@ -6,6 +6,8 @@ from functools import partial
 
 from .desktop_drive_commands import MAX_NOTES
 from .desktop_drive_coords import normalize_axis
+from .desktop_drive_decision_local import frame_divergence
+from .desktop_drive_guard import REPLAN_VISUAL_GATE
 from .desktop_drive_tools import TOOL_TO_VERB
 
 MAX_TIMELINE = 16
@@ -15,6 +17,7 @@ _TOOL_NAMES = {verb: name for name, verb in TOOL_TO_VERB.items()}
 _POINTS = (("x", "y"), ("x1", "y1"), ("x2", "y2"))
 _LEADING = ("name", "key")  # shown without their keyword, as is type_text's text
 _HIDDEN = frozenset({"crop", *(key for point in _POINTS for key in point)})
+_CONTROL_FIELDS = ("window", "elements", "elements_truncated", "elements_error")
 _DEFAULTS = {"button": "left", "double": False, "exact": False, "dx": 0}
 
 META_TURN_NUDGE = (
@@ -117,3 +120,53 @@ def completed_so_far(timeline: list) -> list[str]:
 def prompt_actions(goal, normalized: bool, timeline: list, actions: list) -> list:
     """The raw actions for the turn prompt: none when the timeline shows them in normalized coordinates."""
     return [] if goal.controls and normalized and timeline else actions
+
+
+async def read_controls(session, goal, turns_left, result, frame, jpeg, recent_errors, norm, timeline,
+                        judge=None):
+    """Read the turn's extra context, so that the controls it lists belong to the frame planned on.
+
+    Returns (frame, jpeg, extra, raw_uia, done_summary). When the screen of a bounded sub-goal moves on,
+    `judge` checks the newer frame, once, and controls read before that frame are read once more. If it
+    moves on again, controls of a visibly different screen are left out, and a click locates its target anew.
+    """
+    from .desktop_drive_subgoal import turn_extra  # that module imports this one
+
+    async def read():
+        raw = {}
+        return await turn_extra(
+            session, goal, turns_left, result, frame, recent_errors, raw, norm, timeline), raw
+
+    def catch_up():
+        nonlocal frame, jpeg
+        if not goal.controls or session.latest is None or session.latest[0].seq <= frame.seq:
+            return False
+        (frame, jpeg), result._landing = session.latest, None
+        session.changed.clear()
+        return True
+
+    async def finished():
+        nonlocal judge
+        if judge is None:
+            return None
+        check, judge = judge, None
+        _, summary = await check(frame, jpeg)
+        catch_up()  # the check itself takes time
+        return summary
+
+    if catch_up() and (summary := await finished()) is not None:
+        return frame, jpeg, {}, None, summary
+    extra, raw = await read()
+    if not catch_up():
+        return frame, jpeg, extra, raw, None
+    if (summary := await finished()) is not None:
+        return frame, jpeg, extra, None, summary
+    if not raw or raw.get("elements_error"):
+        return frame, jpeg, extra, None, None  # nothing was listed, so nothing is out of date
+    extra, raw = await read()
+    read_on = jpeg
+    if catch_up():
+        raw, moved = None, frame_divergence(read_on, jpeg)
+        if moved is None or moved >= REPLAN_VISUAL_GATE:
+            extra = {key: value for key, value in extra.items() if key not in _CONTROL_FIELDS}
+    return frame, jpeg, extra, raw, None

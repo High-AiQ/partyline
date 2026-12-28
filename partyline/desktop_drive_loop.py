@@ -13,7 +13,7 @@ from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_TURNS, 
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
 from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT, STEP_LIMIT_AGENT, act, check_mid_batch,
                                   check_step_done, guard_action, handle_problem, landed_frame, log_turn,
-                                  resolve_post_turn, resync_frame)
+                                  resolve_post_turn)
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, crop_zoom,
                                   finish_step as _finish_step, idle_said as _idle_said, pause_for_input,
@@ -60,10 +60,9 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
             return await _finish_step(session, finished, show_overlay=not goal.controls)
         if turn > 0:
             await session.hud("thinking", "Thinking")
-        extra = await _goal.turn_extra(session, goal, limit - turn, result, frame, recent_errors,
-                                       raw_uia := {}, norm, timeline)
-        frame, jpeg, raw_uia, finished = await resync_frame(
-            session, goal, result, frame, jpeg, raw_uia, None if judged else judge)
+        frame, jpeg, extra, raw_uia, finished = await _timeline.read_controls(
+            session, goal, limit - turn, result, frame, jpeg, recent_errors, norm, timeline,
+            None if judged else judge)
         if finished is not None:
             return await _finish_step(session, finished, show_overlay=not goal.controls)
         screen_changed, deferred_seq = (None if turn == 0 else frame.seq > prev_seq), -1
