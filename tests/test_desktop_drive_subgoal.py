@@ -265,8 +265,8 @@ class SubGoalTests(EngineTestCase):
         for key in ("pageup", "page_down", "home", "end", "esc", "arrowdown", "tab", "f5", "ctrl+r",
                     "control+tab", "alt+tab", "alt+shift+tab"):
             self.assertIsNone(refusal(goal, "press", {"key": key}), key)
-        for key in ("alt", "enter", "delete", "backspace", "space", "ctrl+s", "ctrl+v", "alt+f4",
-                    "shift+delete"):
+        for key in ("alt", "enter", "delete", "backspace", "space", "ctrl+s", "ctrl+v",
+                    "alt+f4", "shift+delete"):
             self.assertIsNotNone(refusal(goal, "press", {"key": key}), key)
         for verb in ("type", "hold", "release", "key_burst", "set_keys", "drag"):
             self.assertIsNotNone(refusal(goal, verb, {}), verb)

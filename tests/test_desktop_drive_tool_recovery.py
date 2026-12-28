@@ -27,14 +27,11 @@ class ToolCallDecodingTests(unittest.TestCase):
         at, click = {"x": 1824, "y": 30}, ("click", {"x": 1824, "y": 30, "button": "left"})
         xy = {"x": 950, "y": 28}
         cases = (
-            ("click", {"coordinate": [950, 28]}, click),
-            ("click", {"coordinate": [950, "28"]}, click),
-            ("click", {"point": (950.0, 28)}, click),
+            ("click", {"coordinate": [950, 28]}, click), ("click", {"coordinate": [950, "28"]}, click),
+            ("click", {"point": (950.0, 28)}, click), ("click", {**xy, "double": False}, click),
             ("click", {"x": None, "y": None, "coordinate": [950, 28], "button": None}, click),
-            ("click", {**xy, "double": False}, click),
-            ("click", {**xy, "double": None}, click),
+            ("click", {**xy, "double": None}, click), ("click", {**xy, "double": True}, ("double", at)),
             ("click", {**xy, "description": "a control", "name": "n", "label": "l", "extra": None}, click),
-            ("click", {**xy, "double": True}, ("double", at)),
             ("click", {"coordinate": [950, 28], "double": True, "button": "left"}, ("double", at)),
             ("click", {"coordinate": [950, 28], "double": True, "button": "right"}, ("double", at)),
             ("click", {"coordinate": [950, 28], "double": True, "button": "middle"}, ("double", at)),
@@ -96,19 +93,23 @@ class ToolCallDecodingTests(unittest.TestCase):
     def test_bad_coord_nudge_explains_plain_integer_format(self):
         log = logging.getLogger("partyline.desktop_drive_loop")
         norm_msg = invalid_tool_problem("click", TOOL_SPECS, "bad_coord_null", normalized=True)
-        self.assertIn("plain integers in 0..1000", norm_msg)
-        self.assertIn("e.g. click(x=500, y=300)", norm_msg)
-        self.assertIn("click_element(name=...)", norm_msg)
-        raw_msg = invalid_tool_problem("drag", TOOL_SPECS, "bad_coord_str", normalized=False)
-        self.assertIn("plain integer pixels", raw_msg)
-        self.assertNotIn("0..1000", raw_msg)
+        drag_norm = invalid_tool_problem("drag", TOOL_SPECS, "bad_coord_str", normalized=True)
+        drag_raw = invalid_tool_problem("drag", TOOL_SPECS, "bad_coord_str", normalized=False)
+        self.assertTrue("plain integers in 0..1000" in norm_msg and "e.g. click(x=500, y=300)" in norm_msg
+                        and "click_element(name=...)" in norm_msg and "x1, y1, x2 and y2" in drag_norm
+                        and "drag(x1=200, y1=300, x2=500, y2=300)" in drag_norm
+                        and "x1, y1, x2 and y2 must be plain integer pixels" in drag_raw
+                        and "0..1000" not in drag_raw)
         with self.assertLogs(log, "WARNING") as logs:
-            problem = subgoal_decode(
-                "tool", ToolCall("click", {"x": "500", "y": None}), 1920, 1080, None,
-                used_tools=True, has_output=False, plain_lines=[], logger=log, normalized_coords=True)
-        self.assertIsInstance(problem, StepProblem)
-        self.assertIn("plain integers in 0..1000", problem)
-        self.assertIn("reason=bad_coord_null", "\n".join(logs.output))
+            prob = subgoal_decode("tool", ToolCall("click", {"x": "500", "y": None}), 1920, 1080, None,
+                                  used_tools=True, has_output=False, plain_lines=[], logger=log,
+                                  normalized_coords=True)
+        self.assertTrue(isinstance(prob, StepProblem) and "plain integers in 0..1000" in prob
+                        and "reason=bad_coord_null" in "\n".join(logs.output))
+        self.assertEqual(subgoal_decode("tool", ToolCall("drag", {
+            "x1": 200, "y1": 300, "x2": 500, "y2": 300}), 1000, 1000, None, used_tools=True,
+            has_output=False, plain_lines=[], logger=log, normalized_coords=True),
+            ("drag", {"x1": 200, "y1": 300, "x2": 500, "y2": 300}))
 
 
 class RecoveryNudgeTests(unittest.TestCase):
@@ -120,12 +121,11 @@ class RecoveryNudgeTests(unittest.TestCase):
             return text
 
         missing, index = nudge("no_match"), nudge("out_of_range")
-        for phrase in ("NOT in the UIA elements list", "Do NOT call click_element for that label again",
-                       "call click(x, y)", "scroll or zoom"):
-            self.assertIn(phrase, missing)
-        self.assertNotIn("pixel", missing)
-        for phrase in ("0-based", "matching that exact name", "without index (or with index=0)"):
-            self.assertIn(phrase, index)
+        self.assertTrue(all(p in missing for p in (
+            "NOT in the UIA elements list", "Do NOT call click_element for that label again",
+            "call click(x, y)", "scroll or zoom")) and "pixel" not in missing)
+        self.assertTrue(all(p in index for p in (
+            "0-based", "matching that exact name", "without index (or with index=0)")))
         for code in ("ambiguous", "invalid", "timeout"):
             self.assertIn("Do not retry the exact same failed call unchanged", nudge(code))
         self.assertIn("Do not retry the exact same", recover(0, "Refused in a read-only sub-goal.", False)[1])
@@ -165,11 +165,9 @@ class InvalidToolCallRecoveryTests(EngineTestCase):
                                           [ToolCall("click", {"x": 3, "y": 4})], ['done "recovered"\n'])
                 self.assertEqual((result.ok, result.summary), (True, "recovered"))
                 self.assertEqual(self.commands(), [("click", {"x": 3, "y": 4, "button": "left"})])
-                nudge = self.prompts[1]["continuation_nudge"]
-                self.assertIn(hint, nudge)
-                self.assertEqual("click_element(name=...)" in nudge, bad.name == "click")
-                self.assertIn(hint, self.prompts[1]["recent_errors"][0])
-                self.assertNotIn("PRIVATE", nudge)
+                nd = self.prompts[1]["continuation_nudge"]
+                self.assertTrue(hint in nd and ("click_element(name=...)" in nd) == (bad.name == "click")
+                                and hint in self.prompts[1]["recent_errors"][0] and "PRIVATE" not in nd)
 
     async def test_invalid_tool_call_gives_up_after_three_turns(self):
         with self.assertLogs("partyline.desktop_drive_loop", "INFO") as logs:
@@ -221,44 +219,37 @@ class InvalidToolCallRecoveryTests(EngineTestCase):
                 self.assertIn("malformed or truncated tool call output",
                               self.prompts[1]["continuation_nudge"])
 
-        # Three consecutive stream errors stop cleanly with the actionable non-settings message.
-        calls = 0
-
-        async def always_bad(*_args, **_options):
-            nonlocal calls
-            calls += 1
-            raise PlannerStreamError("SECRET_PAYLOAD", reason="bad_tool_args_json")
-            yield  # pragma: no cover
-
-        with patch("partyline.desktop_drive_loop.stream_plan", always_bad), \
+        calls, plan_fn = self._failing_plan(PlannerStreamError("SECRET_PAYLOAD", reason="bad_tool_args_json"))
+        with patch("partyline.desktop_drive_loop.stream_plan", plan_fn), \
                 self.assertLogs("partyline.desktop_drive_loop", "INFO") as logs:
             result = await self.session.run(text="inspect the list", goal=AGENT)
-        self.assertEqual((result.ok, result.status, calls), (False, "error", 3))
-        self.assertIn("malformed or truncated tool call output", result.summary)
-        self.assertNotIn("Check the screen and planner settings.", result.summary)
-        self.assertEqual(sum("problem=invalid" in line for line in logs.output), 3)
-        self.assertNotIn("SECRET_PAYLOAD", "\n".join(logs.output))
+        self.assertEqual((result.ok, result.status, calls[0]), (False, "error", 3))
+        self.assertTrue("malformed or truncated tool call output" in result.summary
+                        and "Check the screen and planner settings." not in result.summary
+                        and sum("problem=invalid" in line for line in logs.output) == 3
+                        and "SECRET_PAYLOAD" not in "\n".join(logs.output))
 
-    async def test_voice_mode_fails_on_turn_zero_stream_error_with_safe_warning(self):
-        calls = 0
+    def _failing_plan(self, exc):
+        calls = [0]
 
-        async def bad_stream(*_args, **_options):
-            nonlocal calls
-            calls += 1
-            raise PlannerStreamError("SECRET_VOICE_STREAM", reason="bad_finish_length")
+        async def _plan(*_args, **_options):
+            calls[0] += 1
+            raise exc
             yield  # pragma: no cover
 
-        with patch("partyline.desktop_drive_loop.stream_plan", bad_stream), \
+        return calls, _plan
+
+    async def test_voice_mode_fails_on_turn_zero_stream_error_with_safe_warning(self):
+        calls, plan_fn = self._failing_plan(PlannerStreamError("SECRET_VOICE", reason="bad_finish_length"))
+        with patch("partyline.desktop_drive_loop.stream_plan", plan_fn), \
                 self.assertLogs("partyline.desktop_drive_loop", "WARNING") as logs:
             result = await self.session.run(text="describe the screen", goal=SubGoal())
-        self.assertEqual((result.ok, result.status, calls), (False, "error", 1))
-        self.assertEqual(
-            result.summary,
-            "Could not complete the directive. Check the screen and planner settings.",
-        )
+        self.assertEqual((result.ok, result.status, calls[0]), (False, "error", 1))
+        self.assertEqual(result.summary,
+                         "Could not complete the directive. Check the screen and planner settings.")
         joined = "\n".join(logs.output)
-        self.assertIn("desktop drive error type=PlannerStreamError reason=bad_finish_length", joined)
-        self.assertNotIn("SECRET_VOICE_STREAM", joined)
+        self.assertTrue("desktop drive error type=PlannerStreamError reason=bad_finish_length" in joined
+                        and "SECRET_VOICE" not in joined)
 
     async def test_stream_errors_after_distinct_clicks_still_stop_on_third_turn(self):
         turn = 0
@@ -273,9 +264,9 @@ class InvalidToolCallRecoveryTests(EngineTestCase):
                 self.assertLogs("partyline.desktop_drive_loop", "INFO") as logs:
             result = await self.session.run(text="inspect the list", goal=AGENT)
         self.assertEqual((result.ok, result.status, turn), (False, "error", 3))
-        self.assertIn("malformed or truncated tool call output", result.summary)
-        self.assertEqual(sum("actions=1 problem=invalid" in line for line in logs.output), 3)
-        self.assertNotIn("SECRET_PARTIAL", "\n".join(logs.output))
+        self.assertTrue("malformed or truncated tool call output" in result.summary
+                        and sum("actions=1 problem=invalid" in line for line in logs.output) == 3
+                        and "SECRET_PARTIAL" not in "\n".join(logs.output))
 
     async def test_execute_logs_privacy_safe_transport_and_unexpected_errors(self):
         @contextlib.asynccontextmanager
@@ -283,40 +274,25 @@ class InvalidToolCallRecoveryTests(EngineTestCase):
             yield
 
         self.hub.runtime.db.get_setting.return_value = json.dumps({
-            "planner_model": "openai-compatible:local",
+            "planner_model": "openai-compatible:local", "decision_model": "local",
             "planner_base_url": "https://secret.example.test/v1",
-            "decision_model": "local",
         })
+        cases = (
+            (httpx.ConnectError("SECRET_HOST"), "type=ConnectError reason=transport", True),
+            (httpx.RemoteProtocolError("SECRET_PROTO"), "type=RemoteProtocolError reason=transport", True),
+            (RuntimeError("SECRET_RUNTIME"), "type=RuntimeError reason=unexpected", False),
+            (PlannerStreamError("SECRET_SSE", reason="bad_sse_json"),
+             "type=PlannerStreamError reason=bad_sse_json", False),
+        )
         with patch("partyline.desktop_drive_loop.supervisor_lease", no_lease):
-            for exc in (httpx.ConnectError("SECRET_HOST"), httpx.RemoteProtocolError("SECRET_PROTO")):
-                with self.subTest(exc=type(exc).__name__):
-                    async def fail_transport(*_a, _exc=exc, **_kw):
-                        raise _exc
-                        yield  # pragma: no cover
-
-                    with patch("partyline.desktop_drive_loop.stream_plan", fail_transport), \
-                            self.assertLogs("partyline.desktop_drive_loop", "WARNING") as cm:
-                        res = await self.session.run(text="check")
-                    self.assertEqual((res.ok, res.status), (False, "error"))
+            for exc, expected_log, is_transport in cases:
+                with self.subTest(exc=type(exc).__name__), \
+                        patch("partyline.desktop_drive_loop.stream_plan", self._failing_plan(exc)[1]), \
+                        self.assertLogs("partyline.desktop_drive_loop", "WARNING") as cm:
+                    res = await self.session.run(text="check")
+                self.assertEqual((res.ok, res.status), (False, "error"))
+                if is_transport:
                     self.assertEqual(
                         res.summary, f"Planner openai-compatible connection failed ({type(exc).__name__}).")
-                    out = "\n".join(cm.output)
-                    self.assertIn(f"desktop drive error type={type(exc).__name__} reason=transport", out)
-                    self.assertNotIn("SECRET_", out)
-
-            for exc, expected in (
-                (RuntimeError("SECRET_RUNTIME"), "type=RuntimeError reason=unexpected"),
-                (PlannerStreamError("SECRET_SSE", reason="bad_sse_json"),
-                 "type=PlannerStreamError reason=bad_sse_json"),
-            ):
-                with self.subTest(exc=type(exc).__name__):
-                    async def fail_any(*_a, _exc=exc, **_kw):
-                        raise _exc
-                        yield  # pragma: no cover
-
-                    with patch("partyline.desktop_drive_loop.stream_plan", fail_any), \
-                            self.assertLogs("partyline.desktop_drive_loop", "WARNING") as cm:
-                        res = await self.session.run(text="check")
-                    self.assertEqual((res.ok, res.status), (False, "error"))
-                    self.assertIn(f"desktop drive error {expected}", "\n".join(cm.output))
-                    self.assertNotIn("SECRET_", "\n".join(cm.output))
+                out = "\n".join(cm.output)
+                self.assertTrue(f"desktop drive error {expected_log}" in out and "SECRET_" not in out)

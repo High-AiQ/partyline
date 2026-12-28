@@ -107,12 +107,16 @@ def invalid_tool_problem(
         return StepProblem("Unknown tool. Call only the provided tools.", code="invalid")
     other = " or use click_element(name=...) when elements lists the control" if "click" in name else ""
     if isinstance(reason, str) and reason.startswith("bad_coord"):
+        coords = tuple(k for k in ("x", "y", "x1", "y1", "x2", "y2") if k in spec[2]) or ("x", "y")
+        axes = f"{', '.join(coords[:-1])} and {coords[-1]}" if len(coords) > 1 else coords[0]
         if normalized:
-            msg = (f"Invalid {name} coordinates: x and y must be plain integers in 0..1000 "
-                   f"(not strings, null, or lists), e.g. {name}(x=500, y=300). "
+            vals = (200, 300, 500, 300) if len(coords) == 4 else (500, 300)
+            example = ", ".join(f"{k}={v}" for k, v in zip(coords, vals, strict=True))
+            msg = (f"Invalid {name} coordinates: {axes} must be plain integers in 0..1000 "
+                   f"(not strings, null, or lists), e.g. {name}({example}). "
                    f"Retry with integer coordinates{other}.")
         else:
-            msg = (f"Invalid {name} coordinates: x and y must be plain integer pixels "
+            msg = (f"Invalid {name} coordinates: {axes} must be plain integer pixels "
                    f"(not strings, null, or lists). Retry with integer coordinates{other}.")
         return StepProblem(msg, code="invalid")
     fields = f"{{{', '.join(key if key in spec[3] else f'{key}?' for key in spec[2])}}}"
