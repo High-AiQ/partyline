@@ -17,7 +17,7 @@ activation ends the grant. Pending requests and frames live in memory.
 * A process calls `desktop_request(reason, device_id?)`. The person decides with
   `POST /api/desktop/requests/{req_id}/approve` or `DELETE /api/desktop/requests/{req_id}`.
   After private approval, `desktop_drive(instruction, timeout_s?, max_turns?, read_only?,
-  include_final_elements?)` executes directly (see [Delegated sub-goals](#delegated-sub-goals-desktop_drive)).
+  skip_step_eval?, include_final_elements?)` executes directly (see [Delegated sub-goals](#delegated-sub-goals-desktop_drive)).
   Call `desktop_release()` when finished. These specialist MCP operations are also
   available through `extras`. Their HTTP equivalents are POSTs to
   `/api/conversations/{conv_id}/desktop/{request|drive|look|act|find|release}`.
@@ -41,7 +41,7 @@ stops the microphone and discards queued takes.
 
 ## Delegated sub-goals (`desktop_drive`)
 
-A process hands the planner one bounded goal: navigating, scrolling, reading a table, routine extraction or
+A process hands the planner one bounded single-step or single-screen goal—one dialog, tab action, or form section per call, waiting for each step to finish before sending the next: navigating, scrolling, reading a table, routine extraction or
 form filling. It keeps `desktop_look` / `desktop_act` for precision pixel checks, ambiguous layouts and
 high-stakes actions.
 
@@ -67,9 +67,10 @@ timeout or takeover, or when another directive has started.
 
 | Field | HTTP default | MCP default | Effect |
 | --- | --- | --- | --- |
-| `max_turns` (1 to 40) | 40 | 12 | Caps planner turns; the planner is told how many remain. |
+| `instruction` (1 to 280 chars, single line) | required | required | Rejects newlines and >280 chars so each call stays one focused step. |
+| `max_turns` (1 to 12) | 6 | 6 | Caps planner turns; the planner is told how many remain. |
 | `read_only` | false | false | Runs only clicks, scrolls, waits and navigation keys. |
-| `skip_step_eval` | true | true | No separate completion check: the planner calls `done`. |
+| `skip_step_eval` | `read_only` | `read_only` | Defaults to `false` on action/write steps (runs `step_done` + `mid_batch_replan`); defaults to `true` on `read_only=true` so the planner returns extracted text via `done`. Explicit `true`/`false` wins. |
 | `include_final_elements` | true | true | Adds `notes`, `window` and `elements` to the result. |
 | `mid_batch_replan` | true | true | When the screen changes mid-batch, the decision model may drop the queued steps so the next turn replans. |
 

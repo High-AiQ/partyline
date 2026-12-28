@@ -214,13 +214,31 @@ class Routes(DesktopFixture):
     def test_drive_options_reach_the_sub_goal(self):
         run = AsyncMock(return_value=Result(ok=True))
         with patch.object(self.hub.drive, "session", return_value=SimpleNamespace(run=run)):
-            for options, expected in (({}, True), ({"mid_batch_replan": False}, False)):
+            cases = (
+                ({}, (6, False, False, True)),
+                ({"mid_batch_replan": False}, (6, False, False, False)),
+                ({"read_only": True}, (6, True, True, True)),
+                ({"read_only": True, "skip_step_eval": False}, (6, True, False, True)),
+                ({"skip_step_eval": True, "max_turns": 12}, (12, False, True, True)),
+            )
+            for options, expected in cases:
                 response = self.client.post(LINE + "/drive", headers=self.agent,
                                             json={"instruction": "open the table", **options})
                 self.assertEqual(response.status_code, 200)
                 goal = run.await_args.kwargs["goal"]
-                self.assertEqual((goal.controls, goal.skip_step_eval, goal.mid_batch_replan),
-                                 (True, True, expected))
+                self.assertEqual((goal.controls, goal.max_turns, goal.read_only,
+                                  goal.skip_step_eval, goal.mid_batch_replan),
+                                 (True, *expected))
+
+        for bad_json, snippet in (
+            ({"instruction": "step 1\nstep 2"}, "single-line step"),
+            ({"instruction": "step 1\rstep 2"}, "single-line step"),
+            ({"instruction": "x" * 281}, "280"),
+            ({"instruction": "click save", "max_turns": 13}, "12"),
+        ):
+            res = self.client.post(LINE + "/drive", headers=self.agent, json=bad_json)
+            self.assertEqual(res.status_code, 422, bad_json)
+            self.assertIn(snippet, res.text)
 
     def test_takeover_prevents_machine_retry_and_preserves_human_context(self):
         seen = []
@@ -391,7 +409,7 @@ class Tools(unittest.TestCase):
             state = {"actions": ["write"]}
             self.assertIn(op, json.dumps(catalog.listed(state)))
             catalog.dispatch(client, "extras", {"op": op, "args": args}, state)
-            sent = {"max_turns": 12, "include_final_elements": True, **args} if name == "drive" else args
+            sent = {"max_turns": 6, "include_final_elements": True, **args} if name == "drive" else args
             self.assertEqual(client.request.call_args.args, ("POST", LINE + "/" + name, sent))
             with self.assertRaises(ValueError):
                 catalog.dispatch(client, op, {**args, "conv_id": "other"}, state)

@@ -274,13 +274,20 @@ class SubGoalTests(EngineTestCase):
             self.assertIsNone(refusal(SubGoal(), verb, {}), verb)
 
     def test_agent_route_defaults(self):
-        body = Drive(instruction="read the table")
+        body = Drive(instruction="click save")
         self.assertEqual((body.max_turns, body.read_only, body.skip_step_eval, body.include_final_elements),
-                         (None, False, True, True))
+                         (6, False, False, True))
         self.assertTrue(body.mid_batch_replan)
         self.assertFalse(SubGoal().mid_batch_replan)
-        with self.assertRaises(ValueError):
-            Drive(instruction="x", max_turns=41)
+        self.assertIs(Drive(instruction="read total", read_only=True).skip_step_eval, True)
+        self.assertIs(Drive(instruction="click save", skip_step_eval=True).skip_step_eval, True)
+        self.assertIs(Drive(instruction="read total", read_only=True, skip_step_eval=False).skip_step_eval,
+                      False)
+        for bad in ({"instruction": "x", "max_turns": 13},
+                    {"instruction": "step 1\nstep 2"},
+                    {"instruction": "x" * 281}):
+            with self.assertRaises(ValueError):
+                Drive(**bad)
 
     async def test_subgoal_framing_and_failed_attempt_memory(self):
         await self.drive(

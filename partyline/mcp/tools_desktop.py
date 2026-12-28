@@ -7,7 +7,7 @@ from .desktop_format import default_formatter, extract_raw_document_url
 
 OPERATIONS = {"desktop_request": "request", "desktop_drive": "drive", "desktop_look": "look",
               "desktop_act": "act", "desktop_find": "find", "desktop_release": "release"}
-DRIVE_MAX_TURNS = 12
+DRIVE_MAX_TURNS = 6
 MIN_UIA_ELEMENTS_TO_OMIT_IMAGE = 3
 UIA_IMAGE_OMITTED = "UIA controls returned; pass include_image=true or call desktop_look if you need pixels"
 
@@ -47,22 +47,35 @@ def tool_list():
         tool("desktop_request", "Request exclusive desktop control and wait for private human approval.", {
             "reason": {"type": "string", "minLength": 1, "maxLength": 500},
             "device_id": {"type": "string"}}, ["reason"]),
-        tool("desktop_drive", "Delegate a narrow, single-purpose sub-goal on your approved desktop to a "
-             "fast UIA+vision executor: one dialog, panel, or focused step (default max_turns=12) — "
-             "such as short UI navigation, scrolling, table reading, or routine form filling. Avoid "
-             "multi-view or multi-report mega-drives; split larger workflows into separate calls. State "
-             "the goal and what to report back; the reply carries a summary, notes, and the landing "
-             "window and controls, keeping your own context small. Fall back to desktop_look / "
-             "desktop_act for precision pixel checks, ambiguous layouts, dynamic UI controls that "
-             "ignore clicks, or high-stakes actions (payments, deletes, launches). A person can "
-             "interrupt.", {
-                 "instruction": {"type": "string", "minLength": 1, "maxLength": 4096},
+        tool("desktop_drive", "Delegate a narrow, single-purpose, single-step or single-screen sub-goal "
+             "on your approved desktop to a fast UIA+vision executor (default max_turns=6, max 12). "
+             "Instructions MUST be a single short line (<=280 chars, no newlines): break multi-screen "
+             "workflows, markdown specs, or multi-tab checklists into short, sequential desktop_drive "
+             "calls—one dialog, tab action, or form section per call, waiting for each step to "
+             "complete before issuing the next—rather than sending mega-drives. Action/write steps "
+             "(read_only=false, default) run the Decision Model for both step_done and "
+             "mid_batch_replan by default (skip_step_eval=false) so short steps finish quickly once "
+             "the screen confirms completion; read_only=true defaults to skip_step_eval=true so the "
+             "planner reports extracted data into summary/notes (explicit skip_step_eval overrides "
+             "both). State the goal and what to report back; the reply carries a summary, notes, "
+             "and the landing window and controls, keeping your own context small. Fall back to "
+             "desktop_look / desktop_act for precision pixel checks, ambiguous layouts, dynamic UI "
+             "controls that ignore clicks, or high-stakes actions (payments, deletes, launches). A "
+             "person can interrupt.", {
+                 "instruction": {"type": "string", "minLength": 1, "maxLength": 280, "description":
+                     "One short single-line step (<=280 chars, no newlines); split multi-step specs "
+                     "into sequential desktop_drive calls."},
                  "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600},
-                 "max_turns": {"type": "integer", "minimum": 1, "maximum": 40, "default": DRIVE_MAX_TURNS,
+                 "max_turns": {"type": "integer", "minimum": 1, "maximum": 12, "default": DRIVE_MAX_TURNS,
                                "description": "Planner turns before the sub-goal is cut off."},
                  "read_only": {"type": "boolean", "default": False, "description":
                      "Inspect, navigate and extract only: typing, dragging and non-navigation keys are "
                      "refused. Clicks still run, so it is a guardrail rather than a sandbox."},
+                 "skip_step_eval": {"type": "boolean", "description":
+                     "Override post-action Decision Model completion checks (step_done). Defaults to "
+                     "false for action/write steps (read_only=false) so the Decision Model runs both "
+                     "step_done and mid_batch_replan; defaults to true for read_only=true so the "
+                     "planner writes extracted data into summary/notes. Explicit true or false wins."},
                  "include_final_elements": {"type": "boolean", "default": True, "description":
                      "Return notes plus the landing window and UIA controls."},
              }, ["instruction"]),

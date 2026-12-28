@@ -4,6 +4,7 @@ import io
 import json
 import unittest
 
+from partyline.desktop_drive_routes import Drive
 from partyline.desktop_drive_uia import budget_snapshot, compact_elements
 from partyline.mcp import desktop_format, tools_desktop
 from partyline.mcp.server import MCPServer
@@ -36,13 +37,22 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
     def test_desktop_drive_schema_and_sub_goal_defaults(self):
         drive = next(t for t in tools_desktop.tool_list() if t["name"] == "desktop_drive")
         properties = drive["inputSchema"]["properties"]
+        self.assertEqual({k: properties["instruction"][k] for k in ("type", "minLength", "maxLength")},
+                         {"type": "string", "minLength": 1, "maxLength": 280})
         self.assertEqual({k: properties["max_turns"][k] for k in ("default", "minimum", "maximum")},
-                         {"default": 12, "minimum": 1, "maximum": 40})
+                         {"default": 6, "minimum": 1, "maximum": 12})
         self.assertIs(properties["read_only"]["default"], False)
+        self.assertEqual(properties["skip_step_eval"]["type"], "boolean")
+        self.assertNotIn("default", properties["skip_step_eval"])
+        self.assertIn("Decision Model", properties["skip_step_eval"]["description"])
+        self.assertIn("step_done", properties["skip_step_eval"]["description"])
         self.assertIs(properties["include_final_elements"]["default"], True)
         self.assertEqual(drive["inputSchema"]["required"], ["instruction"])
-        for phrase in ("single-purpose", "max_turns=12", "mega-drives", "desktop_look / desktop_act",
-                       "ignore clicks"):
+        for phrase in ("single-purpose", "single-step or single-screen", "max_turns=6, max 12",
+                       "<=280 chars, no newlines", "sequential desktop_drive calls",
+                       "one dialog, tab action, or form section per call",
+                       "mega-drives", "step_done", "mid_batch_replan", "skip_step_eval=false",
+                       "skip_step_eval=true", "desktop_look / desktop_act", "ignore clicks"):
             self.assertIn(phrase, drive["description"])
 
         client = StubDesktopClient(lambda *_: {"ok": True})
@@ -50,12 +60,47 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         tools_desktop.call(client, "desktop_drive", args)
         _, path, payload, timeout = client.requests[-1]
         self.assertTrue(path.endswith("/desktop/drive"))
-        self.assertEqual(payload, {**args, "max_turns": 12, "include_final_elements": True})
+        self.assertEqual(payload, {**args, "max_turns": 6, "include_final_elements": True})
+        self.assertNotIn("skip_step_eval", payload)
+        self.assertIs(Drive(**payload).skip_step_eval, False)
+        self.assertIs(Drive(**payload, read_only=True).skip_step_eval, True)
         self.assertEqual((args, timeout), ({"instruction": "read the table"}, 250))
 
-        explicit = {**args, "max_turns": 30, "read_only": True, "include_final_elements": False}
+        explicit = {**args, "max_turns": 12, "read_only": True, "skip_step_eval": False,
+                    "include_final_elements": False}
         tools_desktop.call(client, "desktop_drive", explicit)
         self.assertEqual(client.requests[-1][2], explicit)
+        self.assertIs(Drive(**client.requests[-1][2]).skip_step_eval, False)
+
+        # Verify MCPServer validation and forwarding through extras(op="desktop_drive", ...).
+        output = io.StringIO()
+        server = MCPServer(client, output)
+        server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "extras", "arguments": {
+                "op": "desktop_drive",
+                "args": {"instruction": "click Save", "skip_step_eval": True},
+            }}})
+        response = json.loads(output.getvalue().splitlines()[-1])
+        self.assertNotIn("error", response)
+        self.assertFalse(response["result"].get("isError"))
+        forwarded = client.requests[-1][2]
+        self.assertEqual(forwarded, {
+            "instruction": "click Save",
+            "max_turns": 6,
+            "include_final_elements": True,
+            "skip_step_eval": True,
+        })
+        self.assertIs(Drive(**forwarded).skip_step_eval, True)
+
+        # Verify MCPServer rejects >280-char instructions and max_turns > 12 via schema validation.
+        for req_id, bad_args in (
+            (2, {"instruction": "x" * 281}),
+            (3, {"instruction": "click Save", "max_turns": 13}),
+        ):
+            server.handle({"jsonrpc": "2.0", "id": req_id, "method": "tools/call", "params": {
+                "name": "extras", "arguments": {"op": "desktop_drive", "args": bad_args}}})
+            err = json.loads(output.getvalue().splitlines()[-1])
+            self.assertTrue(err["result"]["isError"])
 
     def test_desktop_act_default_omits_image_when_rich_uia_returned(self):
         elements = _uia_elements(3)

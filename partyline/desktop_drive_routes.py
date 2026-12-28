@@ -1,7 +1,7 @@
 """Desktop control by the device owner or an explicitly approved attachment."""
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from .auth_guard import request_principal
 from .desktop_drive_agent_ops import ActIn, LookIn, act as agent_act, look as agent_look
@@ -26,14 +26,34 @@ class Ask(BaseModel):
 
 
 class Drive(BaseModel):
-    instruction: str = Field(min_length=1, max_length=4096, pattern=r"\S")
+    instruction: str = Field(min_length=1, max_length=280, pattern=r"\S")
     timeout_s: float = Field(default=240, gt=0, le=600)
-    # An agent's sub-goal: the planner judges completion itself and reports where it ended.
-    max_turns: int | None = Field(default=None, ge=1, le=40)
+    # Single-step cap: action/write steps run the Decision Model (step_done + mid_batch_replan) by default.
+    max_turns: int | None = Field(default=6, ge=1, le=12)
     read_only: bool = False
-    skip_step_eval: bool = True
+    skip_step_eval: bool | None = None
     include_final_elements: bool = True
     mid_batch_replan: bool = True
+
+    @field_validator("instruction")
+    @classmethod
+    def _single_line_instruction(cls, value: str) -> str:
+        stripped = value.strip()
+        if "\n" in stripped or "\r" in stripped:
+            raise ValueError(
+                "Keep each desktop_drive instruction to one short single-line step (<=280 chars); "
+                "split multi-step specs into sequential desktop_drive calls."
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _resolve_skip_step_eval(self) -> "Drive":
+        if self.skip_step_eval is None:
+            self.skip_step_eval = self.read_only
+        return self
+
+    def to_subgoal(self) -> SubGoal:
+        return SubGoal(controls=True, **self.model_dump(exclude={"instruction", "timeout_s"}))
 
 
 def human(request):
@@ -117,8 +137,7 @@ def desktop_router(hub, store=None):
     @router.post(line + "/drive", response_model=Result)
     async def drive(request: Request, conv_id: str, body: Drive):
         session = hub.session(agent(request, conv_id))
-        goal = SubGoal(controls=True, **body.model_dump(exclude={"instruction", "timeout_s"}))
-        return await session.run(text=body.instruction, timeout=body.timeout_s, goal=goal)
+        return await session.run(text=body.instruction, timeout=body.timeout_s, goal=body.to_subgoal())
 
     @router.post(line + "/look")
     async def look(request: Request, conv_id: str, body: LookIn | None = None):
