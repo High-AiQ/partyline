@@ -110,6 +110,38 @@ class ActGuardTests(AgentOpsCase):
         self.assert_completed(out, 3)
         evaluate.assert_awaited_once()
 
+    async def judge_while_the_screen_moves(self, *during, last=GO_ON):
+        """Each decision call sees the next frame land before it answers; the final one answers `last`."""
+        self.frames_after_commands(self.modal)
+        pending, judged = list(during), []
+
+        async def evaluate(*_args, **asked):
+            judged.append(asked["jpeg"])
+            if pending:
+                self.show(pending.pop(0))
+                return GO_ON
+            return last
+
+        with patch.object(guard, "evaluate_step", evaluate):
+            return await ops.act(self.session, None, act_body(*CLICKS)), judged
+
+    async def test_a_dialog_that_lands_during_the_decision_is_judged_too(self):
+        out, judged = await self.judge_while_the_screen_moves(self.base, last=STOP)
+        self.assertEqual((out["status"], len(out["executed"])), ("diverged", 1))
+        self.assertEqual([verb for verb, _ in self.commands()], ["click"])
+        self.assertEqual(judged, [self.modal, self.base])
+
+    async def test_a_small_change_during_the_decision_needs_no_second_one(self):
+        out, judged = await self.judge_while_the_screen_moves(self.modal_typed, last=STOP)
+        self.assert_completed(out, 3)
+        self.assertEqual(judged, [self.modal])
+
+    async def test_a_constantly_moving_screen_cannot_hold_a_step_forever(self):
+        out, judged = await self.judge_while_the_screen_moves(*[self.base, self.modal] * 10)
+        self.assert_completed(out, 3)
+        # Three approvals release the second click; later steps are bounded the same way.
+        self.assertEqual(len(judged), 2 * guard.MAX_STEP_CHECKS)
+
     async def test_one_client_serves_every_check_in_a_batch(self):
         self.frames_after_commands(self.modal, self.base)
         out, evaluate = await self.run_batch(*CLICKS)

@@ -16,6 +16,7 @@ from .desktop_drive_settings import DriveSettings
 
 ACT_DIVERGENCE_THRESHOLD = 0.035
 ACT_SETTLE_S = 0.06  # how long a step may take to repaint; a stationary screen sends no frame
+MAX_STEP_CHECKS = 3  # approvals in a row before a constantly moving screen stops holding up a step
 _NON_INPUT_VERBS = frozenset({"overlay", "clear", "say", "wait"})
 _INSTRUCTION = ("Execute the queued UI action batch safely without acting over unexpected dialogs "
                 "or wrong screens.")
@@ -68,22 +69,26 @@ class ActBatchGuard:
 
     async def diverged(self, index):
         """True, with the result filled in, when the steps after `index` must not run."""
-        if not self._applies(index) or (latest := await self._settled_frame()) is None:
+        if not self._applies(index):
             return False
-        seq, jpeg = latest[0].seq, latest[1]
-        if seq <= self.checked_seq:
-            return False
-        self.checked_seq = seq
-        divergence = frame_divergence(self.ref_jpeg, jpeg)
-        if divergence is None or divergence < ACT_DIVERGENCE_THRESHOLD:
-            return False  # the baseline stays, so slow drift still adds up
-        verdict = await self._judge(index, jpeg)
-        if verdict is None:
-            return False
-        if verdict.replan_checked:
+        latest = await self._settled_frame()
+        for _ in range(MAX_STEP_CHECKS):
+            if latest is None or latest[0].seq <= self.checked_seq:
+                return False
+            self.checked_seq, jpeg = latest[0].seq, latest[1]
+            divergence = frame_divergence(self.ref_jpeg, jpeg)
+            if divergence is None or divergence < ACT_DIVERGENCE_THRESHOLD:
+                return False  # the baseline stays, so slow drift still adds up
+            verdict = await self._judge(index, jpeg)
+            if verdict is None or not verdict.replan_checked:
+                return False
+            if verdict.replan:
+                return self._abort()
             self.ref_jpeg = jpeg
-        if not verdict.replan:
-            return False
+            latest = self.session.latest  # the verdict covers one frame; the screen may have moved on
+        return False
+
+    def _abort(self):
         result = self.result
         result.ok, result.status = False, "diverged"
         result.summary = (f"Aborted after {len(result.actions)} of {len(self.steps)} actions: unexpected "
