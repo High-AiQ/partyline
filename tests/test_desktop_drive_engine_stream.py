@@ -1,7 +1,8 @@
 import asyncio
 import json
 import os
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -124,6 +125,46 @@ class EngineStreamTests(EngineTestCase):
             self.assertEqual((await self.session.frame_for_turn(2))[0].seq, 3)
             wait.assert_awaited_once()
 
+    async def test_dispatch_is_the_boundary_for_judging_what_an_action_did(self):
+        verdict = SimpleNamespace(step_done=True, replan=False, summary="Judged done")
+        send = self.session.device["socket"].send_json
+        for name, before_dispatch, summary in (("frame before the ACK", False, "Judged done"),
+                                               ("frame before the dispatch", True, "planned")):
+            with self.subTest(name):
+                self.session.latest = None
+                self.session.frame(*decode_binary(frame(self.session.id, 1)))
+                turns = 0
+
+                def repaint():
+                    self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"repainted")
+
+                async def send_json(message, during=not before_dispatch, repaint=repaint):
+                    if message["type"] == "drive_cmd" and during:
+                        repaint()
+                    await send(message)
+
+                async def plan(*_args, before=before_dispatch, repaint=repaint):
+                    nonlocal turns
+                    turns += 1
+                    if turns > 1:
+                        yield 'done "planned"\n'
+                        return
+                    if before:
+                        repaint()
+                    yield "click 10 20\n"
+
+                self.session.device["socket"].send_json = send_json
+                latest = AsyncMock(side_effect=lambda _turn: self.session.latest)
+                with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                        patch.object(self.session, "frame_for_turn", latest), \
+                        patch("partyline.desktop_drive_loop.evaluate_step",
+                              AsyncMock(return_value=verdict)) as judge:
+                    result = await self.session.run(text="click the button")
+                self.assertEqual((result.ok, result.summary), (True, summary))
+                self.assertEqual(self.session.ack_seq, 2)
+                self.assertEqual(self.session.dispatch_seq, 2 if before_dispatch else 1)
+                self.assertEqual(judge.await_count, 0 if before_dispatch else 1)
+
     async def test_limits(self):
         turn = 0
 
@@ -149,8 +190,9 @@ class EngineStreamTests(EngineTestCase):
 
         with patch("partyline.desktop_drive_session.asyncio.wait_for", fake_wait_for):
             stale = await self.session.frame_for_turn(1)
+            await self.session.frame_for_turn(1, timeout=0.35)
         self.assertEqual(stale[0].seq, 1)
-        self.assertEqual(timeouts, [0.2])
+        self.assertEqual(timeouts, [0.2, 0.35])
 
         # Immediate wake when a fresh frame arrives before timeout.
         loop = asyncio.get_running_loop()

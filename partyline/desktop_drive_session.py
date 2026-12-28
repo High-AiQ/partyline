@@ -36,7 +36,7 @@ class DriveSession(SessionMeter, RealtimeMixin):
         self.stopped = self.releasing = self.awaiting_input = self.live_audio = False
         self.task = self.result = self.queued = self.latest = self.audio_meta = None
         self.held, self.pending, self.ack_seq, self.realtime_active = set(), {}, -1, False
-        self.in_flight, self.previous_owner = 0, None
+        self.in_flight, self.previous_owner, self.dispatch_seq = 0, None, -1
         self._steer = deque(maxlen=8)
         self.changed = asyncio.Event()
         self.clicks, self.chat = deque(maxlen=16), deque(maxlen=24)
@@ -80,9 +80,7 @@ class DriveSession(SessionMeter, RealtimeMixin):
         await self.hud("idle", "Connected")
 
     async def stop(self, reason, online):
-        self.stopped = True
-        self.caption = ""
-        self.active_overlay = None
+        self.stopped, self.caption, self.active_overlay = True, "", None
         self.interrupt("aborted", reason)
         await self.audio_stream.close()
         if online:
@@ -126,13 +124,13 @@ class DriveSession(SessionMeter, RealtimeMixin):
             self.latest = meta, data
             self.changed.set()
 
-    async def frame_for_turn(self, turn):
+    async def frame_for_turn(self, turn, timeout=0.20):
         if self.latest is None:
             await asyncio.wait_for(self.changed.wait(), 2)
         elif turn:
             # A stationary desktop may produce no new frame.
             with suppress(TimeoutError):
-                await asyncio.wait_for(self.changed.wait(), 0.20)
+                await asyncio.wait_for(self.changed.wait(), timeout)
         self.changed.clear()
         return self.latest
 
@@ -272,6 +270,8 @@ class DriveSession(SessionMeter, RealtimeMixin):
         elif keys is not None:
             self.held |= keys  # fail closed until the helper ACKs the new key set
         try:
+            # Only a frame newer than this one can show what the command did, even before its ACK.
+            self.dispatch_seq = self.latest[0].seq if self.latest is not None else -1
             if verb in RT_VERBS:
                 await self._send_raw(rt_wire(self.id, cmd_id, verb, args))
             else:

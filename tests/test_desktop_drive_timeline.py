@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
-from partyline.desktop_drive_guard import STEP_LIMIT, STEP_LIMIT_AGENT
+from partyline.desktop_drive_guard import REPEAT_TARGET_NUDGE, STEP_LIMIT, STEP_LIMIT_AGENT
 from partyline.desktop_drive_protocol import decode_binary
 from partyline.desktop_drive_settings import LOCAL_PLANNER_VLM_8B_MODEL
 from partyline.desktop_drive_subgoal import SubGoal, planner_jpeg, stream_options
-from partyline.desktop_drive_timeline import META_TURN_NUDGE
+from partyline.desktop_drive_timeline import FINAL_TURN_NUDGE, META_TURN_NUDGE
 from partyline.desktop_drive_tools import ToolCall
 from tests.test_desktop_drive_engine import EngineTestCase, frame
 
@@ -74,6 +74,23 @@ class MetaTurnTests(EngineTestCase):
             with self.subTest(turns=[t.name for t in turns], controls=goal.controls):
                 result, seen = await self.drive(*turns, goal=goal)
                 self.assertEqual((result.ok, result.summary, seen), (ok, summary, nudges))
+
+    async def test_last_turn_asks_a_bounded_goal_to_finish_unless_it_has_another_nudge(self):
+        click, other = ToolCall("click", {"x": 5, "y": 5}), ToolCall("click", {"x": 90, "y": 45})
+        broken = ToolCall("click", {"x": "left"})
+        for name, turns, limit, controls, last in (
+            ("last turn", (click, other), 2, True, FINAL_TURN_NUDGE),
+            ("only turn", (click,), 1, True, None),
+            ("repeat nudge", (click,), 3, True, REPEAT_TARGET_NUDGE),
+            ("voice", (click, other), 2, False, None),
+        ):
+            with self.subTest(name):
+                goal = SubGoal(controls=controls, skip_step_eval=True, max_turns=limit)
+                _, seen = await self.drive(*turns, goal=goal)
+                self.assertEqual(seen, [None] * (limit - 1) + [last])
+        _, seen = await self.drive(broken, goal=SubGoal(controls=True, skip_step_eval=True, max_turns=2))
+        self.assertTrue(seen[1])
+        self.assertNotIn(FINAL_TURN_NUDGE, seen[1])
 
     def test_guidance_asks_for_one_note_per_screen_and_a_prompt_finish(self):
         settings = SimpleNamespace(planner_model="openai:any")

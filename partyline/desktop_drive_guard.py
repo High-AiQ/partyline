@@ -4,6 +4,7 @@ from .desktop_drive_commands import STAGNANT_NUDGE
 from .desktop_drive_decision_local import frame_divergence
 
 REPLAN_VISUAL_GATE = 0.005
+BOUNDED_SETTLE_S = 0.35
 
 _NEAR_PX = 24
 MAX_STAGNANT_REPEATS = 3
@@ -107,9 +108,57 @@ async def resolve_post_turn(session, frame, turn: int, limit: int, controls: boo
 META_VERBS = frozenset({"done", "ask", "realtime_mode", "overlay", "clear", "note", "zoom", "say"})
 
 
+async def act(session, result, verb, args, frame=None, cached_uia=None, *, norm=False):
+    """Run one step; a failure the planner can recover from is returned."""
+    from .desktop_drive_subgoal import SEMANTIC_VERBS, run_semantic  # that module imports this one
+
+    if verb in SEMANTIC_VERBS:
+        return await run_semantic(session, result, verb, args, frame, cached_uia, normalized_coords=norm)
+    target = args if "x" in args else None
+    if session.status != "driving" or target:
+        await session.hud("driving", verb.capitalize(), target)
+    await session.command(verb, args)
+    result.actions.append({"verb": verb, "args": args})
+
+
+async def landed_frame(session, goal, turn: int):
+    """The frame to plan or judge on; a bounded sub-goal gives its last action longer to repaint."""
+    if goal.controls and turn:
+        return await session.frame_for_turn(turn, timeout=BOUNDED_SETTLE_S)
+    return await session.frame_for_turn(turn)
+
+
+async def check_step_done(evaluate_step, client, settings, session, instruction, actions, frame, jpeg,
+                          prev_jpeg, checked_seq, deferred_seq):
+    """Judge completion on a frame that the last action may have changed and that was not judged yet.
+
+    Returns (judged, done_summary). Freshness counts from the dispatch, not the ACK: a slow action
+    repaints the screen while it still runs.
+    """
+    if not (frame.seq > max(checked_seq, session.dispatch_seq) or frame.seq >= deferred_seq > checked_seq):
+        return False, None
+    verdict = await evaluate_step(
+        client, settings, instruction=instruction, actions=actions[-12:], remaining=[], jpeg=jpeg,
+        prev_jpeg=prev_jpeg, include_replan=False, on_usage=session.record_usage)
+    return True, verdict.summary if verdict.step_done else None
+
+
+async def resync_frame(session, goal, result, frame, jpeg, raw_uia, judge=None):
+    """Catch up when the screen moved on while a bounded sub-goal's controls were read.
+
+    Returns (frame, jpeg, raw_uia, done_summary). The controls may be older than the newer frame, so
+    neither a click nor the landing report may pair them with it.
+    """
+    if not goal.controls or session.latest is None or session.latest[0].seq <= frame.seq:
+        return frame, jpeg, raw_uia, None
+    (frame, jpeg), result._landing = session.latest, None
+    session.changed.clear()
+    return frame, jpeg, None, (await judge(frame, jpeg))[1] if judge else None
+
+
 async def check_mid_batch(evaluate_step, client, settings, session, goal, *, instruction, actions, step,
                           jpeg, turn_actions, checked_seq, checked_jpeg=None, deferred_seq=-1):
-    """Judge the next queued step once per frame that arrived after this turn's last action.
+    """Judge the next queued step once per frame that arrived after the last action was sent.
 
     Returns (checked_seq, checked_jpeg, deferred_seq, done_summary, replan). Step evaluation judges
     desktop actions only. A goal that skips it only ever replans, but for every queued step: a note
@@ -119,10 +168,10 @@ async def check_mid_batch(evaluate_step, client, settings, session, goal, *, ins
     ref_jpeg = jpeg if checked_jpeg is None else checked_jpeg
     evaluate = not goal.skip_step_eval
     applies = step[0] not in META_VERBS if evaluate else goal.mid_batch_replan
-    if not applies or not turn_actions or not session.changed.is_set() or session.latest is None:
+    if not applies or not turn_actions or session.latest is None:
         return checked_seq, ref_jpeg, deferred_seq, None, False
     latest_frame, latest_jpeg = session.latest
-    if latest_frame.seq <= max(checked_seq, session.ack_seq):
+    if latest_frame.seq <= max(checked_seq, deferred_seq, session.dispatch_seq):
         return checked_seq, ref_jpeg, deferred_seq, None, False
     model = settings.decision_model
     cloud_gate = model != "local" and not model.startswith("fake")

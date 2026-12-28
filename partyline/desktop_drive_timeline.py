@@ -21,6 +21,10 @@ META_TURN_NUDGE = (
     "You took 2 consecutive note/meta turns without acting or finishing. Execute the next desktop action "
     "now, or call done(text=...) with all extracted facts from your notes."
 )
+FINAL_TURN_NUDGE = (
+    "This is your LAST turn. If the requested target view or state is already visible on screen or in "
+    "elements, call done(text=...) now instead of clicking or waiting again."
+)
 UIA_GUIDANCE = """
 
 UIA CONTROLS: elements lists live accessibility controls as Role "Name" (cx,cy); window is the
@@ -99,6 +103,11 @@ def record_note(notes: list, timeline: list, text: str) -> None:
 def meta_turn_nudge(goal, turns_left: int) -> str | None:
     """Warn a bounded sub-goal once, on the last turn before note/meta turns end the directive."""
     return META_TURN_NUDGE if goal.controls and turns_left == 1 else None
+
+
+def final_turn_nudge(goal, turn: int, turns_left: int, nudge: str | None) -> str | None:
+    """Ask a bounded sub-goal to finish on its last turn, unless it already has a nudge to act on."""
+    return FINAL_TURN_NUDGE if nudge is None and goal.controls and turn > 0 and turns_left == 1 else nudge
 
 
 def completed_so_far(timeline: list) -> list[str]:

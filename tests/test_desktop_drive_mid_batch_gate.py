@@ -52,7 +52,7 @@ class MidBatchVisualGateTests(EngineTestCase):
         self.session.ack_seq = -1
         self.session.changed.clear()
         self.session.latest = (meta, frames[0])
-        self.session.frame_for_turn = AsyncMock(side_effect=lambda _turn: self.session.latest)
+        self.session.frame_for_turn = AsyncMock(side_effect=lambda _turn, **_kw: self.session.latest)
         socket = self.session.device["socket"]
         orig_send = self._orig_send
         idx = 0
@@ -264,3 +264,60 @@ class MidBatchVisualGateTests(EngineTestCase):
         self.assertTrue(result.ok, result.summary)
         self.assertEqual(calls, 1)
         self.assertEqual(len(result.actions), 3)
+
+    def _frame_before_ack(self, data: bytes):
+        """The first command repaints the screen while it still runs, so its ACK arrives after the frame."""
+        socket = self.session.device["socket"]
+
+        async def send_json(message):
+            if message["type"] == "drive_cmd" and self.session.latest[0].seq == 1:
+                self.session.frame(decode_binary(frame(self.session.id, 2))[0], data)
+            await self._orig_send(message)
+
+        socket.send_json = send_json
+
+    async def test_frame_that_lands_before_the_ack_is_checked_mid_batch(self):
+        self._set_frames([self.base])
+        self._frame_before_ack(self.modal)
+        goal = SubGoal(controls=True, skip_step_eval=True, mid_batch_replan=True)
+        verdict = SimpleNamespace(step_done=False, replan=True, summary="Done")
+        result, evaluate, _ = await self._run(
+            (["click 10 10\n", "click 20 20\n"], ['done "handled"\n']), goal, verdict=verdict)
+        self.assertEqual((result.summary, len(result.actions)), ("handled", 1))
+        evaluate.assert_awaited_once()
+        self.assertEqual(evaluate.await_args.kwargs["jpeg"], self.modal)
+
+    async def test_frame_that_lands_before_the_dispatch_is_not_checked_mid_batch(self):
+        self._set_frames([self.base])
+        prompts = []
+
+        async def plan(_client, _settings, prompt, _jpeg, **_opts):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                self.session.frame(decode_binary(frame(self.session.id, 2))[0], self.modal)
+                yield "click 10 10\n"
+                yield "click 20 20\n"
+            else:
+                yield 'done "ok"\n'
+
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_loop.evaluate_step", AsyncMock()) as evaluate:
+            result = await self.session.run(text="complete form", goal=SubGoal(
+                controls=True, skip_step_eval=True, mid_batch_replan=True))
+        self.assertEqual((result.summary, len(result.actions)), ("ok", 2))
+        evaluate.assert_not_awaited()
+
+    async def test_deferred_frame_is_compared_once_per_batch(self):
+        self._set_frames([self.base])
+        self._frame_before_ack(self.step1)
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai:gpt-6-luna", "decision_model": "gemini:gemini-decision-2"})
+        verdict = SimpleNamespace(step_done=False, replan=False, summary="Done", replan_checked=True)
+        with patch("partyline.desktop_drive_guard.frame_divergence", wraps=frame_divergence) as compared:
+            # A wait_for step sends no command, so only the deferral can rule the frame out again.
+            with patch("partyline.desktop_drive_subgoal.run_semantic", AsyncMock(return_value=None)):
+                result, _, _ = await self._run(
+                    (["click 10 10\n", 'wait_for {"text": "a"}\n', 'wait_for {"text": "b"}\n'],
+                     ['done "ok"\n']), SubGoal(controls=True), verdict=verdict)
+        self.assertTrue(result.ok, result.summary)
+        compared.assert_called_once()
