@@ -50,7 +50,9 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         self.assertIn("skip_step_eval=false", properties["skip_step_eval"]["description"])
         self.assertIs(properties["include_final_elements"]["default"], True)
         self.assertEqual(drive["inputSchema"]["required"], ["instruction"])
-        for phrase in ("single-purpose", "single-step or single-screen", "max_turns=6, max 12",
+        for phrase in ("Secondary visual/delegated path", "non-UIA/canvas", "messy visual steps",
+                       "desktop_look(include_image=false) + desktop_act first",
+                       "single-purpose", "single-step or single-screen", "max_turns=6, max 12",
                        "<=280 chars, no newlines", "sequential desktop_drive calls",
                        "one dialog, tab action, or form section per call",
                        "mega-drives", "step_done", "mid_batch_replan", "skip_step_eval=false",
@@ -260,7 +262,10 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
 
         act = tools["desktop_act"]
         act_props = act["inputSchema"]["properties"]
-        self.assertIn("Batch up to 12", act["description"])
+        self.assertIn("Primary fast path", act["description"])
+        self.assertIn("desktop_look(include_image=false)", act["description"])
+        self.assertIn("guard_divergence", act["description"])
+        self.assertIn("batch up to 12", act["description"])
         self.assertIn("include_image", act["description"])
         self.assertIn("UIA", act["description"])
         self.assertIn("look_after=false", act["description"])
@@ -268,11 +273,25 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         self.assertIn("full-screen screenshot", act["description"])
         self.assertIn("click_element", act["description"])
         self.assertIn("wait_for", act["description"])
+        self.assertIn("desktop_drive", act["description"])
+        self.assertIn("non-UIA/canvas", act["description"])
         self.assertIn("crop", act_props)
         self.assertEqual(act_props["crop"]["required"], ["x", "y", "width", "height"])
+        self.assertEqual(act_props["guard_divergence"]["type"], "boolean")
+        self.assertIs(act_props["guard_divergence"]["default"], True)
+        self.assertIn("unexpected modal", act_props["guard_divergence"]["description"])
+        self.assertIn("mid-batch visual checks", act_props["guard_divergence"]["description"])
         self.assertIn("Batch up to 12", act_props["actions"]["description"])
         self.assertIn("false", act_props["look_after"]["description"])
         self.assertIn("UIA", act_props["include_image"]["description"])
+
+        # Verify guard_divergence is omitted by default and forwarded when explicitly set.
+        client = StubDesktopClient(lambda *_: {"ok": True})
+        tools_desktop.call(client, "desktop_act", {"actions": [{"name": "wait"}]})
+        self.assertNotIn("guard_divergence", client.requests[-1][2])
+        tools_desktop.call(client, "desktop_act", {
+            "actions": [{"name": "wait"}], "guard_divergence": False})
+        self.assertIs(client.requests[-1][2]["guard_divergence"], False)
 
         find = tools["desktop_find"]
         find_props = find["inputSchema"]["properties"]

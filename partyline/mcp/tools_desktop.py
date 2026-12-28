@@ -47,25 +47,23 @@ def tool_list():
         tool("desktop_request", "Request exclusive desktop control and wait for private human approval.", {
             "reason": {"type": "string", "minLength": 1, "maxLength": 500},
             "device_id": {"type": "string"}}, ["reason"]),
-        tool("desktop_drive", "Delegate a narrow, single-purpose, single-step or single-screen sub-goal "
-             "on your approved desktop to a fast UIA+vision executor (default max_turns=6, max 12). "
+        tool("desktop_drive", "Secondary visual/delegated path for non-UIA/canvas screens or messy "
+             "visual steps where desktop_look + desktop_act UIA controls are insufficient; prefer "
+             "desktop_look(include_image=false) + desktop_act first for standard UIA-backed work. "
+             "Delegate a narrow, single-purpose, single-step or single-screen sub-goal to the "
+             "UIA+vision executor (default max_turns=6, max 12). "
              "Instructions MUST be a single short line (<=280 chars, no newlines): break multi-screen "
-             "workflows, markdown specs, or multi-tab checklists into short, sequential desktop_drive "
-             "calls—one dialog, tab action, or form section per call, waiting for each step to "
-             "complete before issuing the next—rather than sending mega-drives. "
+             "workflows or multi-tab checklists into sequential desktop_drive calls—one dialog, tab "
+             "action, or form section per call—rather than mega-drives. "
              "Good (one action per call): \"Switch to the Reports tab\", \"Click Settings\", "
              "\"Type 'draft' into the Search box\", \"Scroll down to the Billing section\". "
              "Bad (compound — split into sequential calls): \"Open Settings, scroll to Billing, and "
-             "click Export\". Action/write steps "
-             "(read_only=false, default) run the Decision Model for both step_done and "
-             "mid_batch_replan by default (skip_step_eval=false) so short steps finish quickly once "
-             "the screen confirms completion; read_only=true defaults to skip_step_eval=true so the "
-             "planner reports extracted data into summary/notes (explicit skip_step_eval overrides "
-             "both). State the goal and what to report back; the reply carries a summary, notes, "
-             "and the landing window and controls, keeping your own context small. Fall back to "
-             "desktop_look / desktop_act for precision pixel checks, ambiguous layouts, dynamic UI "
-             "controls that ignore clicks, or high-stakes actions (payments, deletes, launches). A "
-             "person can interrupt.", {
+             "click Export\". Action/write steps (read_only=false, default) run the Decision Model "
+             "for step_done and mid_batch_replan (skip_step_eval=false); read_only=true defaults to "
+             "skip_step_eval=true for extracted summary/notes (explicit skip_step_eval overrides "
+             "both). Reply carries summary, notes, and landing window/controls. Use desktop_look / "
+             "desktop_act for UIA workflows, pixel checks, controls that ignore clicks, or "
+             "high-stakes actions (payments, deletes, launches). A person can interrupt.", {
                  "instruction": {"type": "string", "minLength": 1, "maxLength": 280, "description":
                      "One short single-line step (<=280 chars, no newlines); split multi-step specs "
                      "into sequential desktop_drive calls. Good: \"Click Settings\" / \"Type 'draft' "
@@ -99,18 +97,21 @@ def tool_list():
                      "Attach a screenshot (default true). Pass false once you know the layout and only "
                      "need updated UIA control text/coordinates (saves tokens)."},
                  **elements}, []),
-        tool("desktop_act", "Batch up to 12 related desktop steps (e.g. click_element, type_text, "
-             "wait_for) in one call instead of one action per turn. All steps are validated first, "
-             "then run in order before looking. Prefer click_element "
-             "({name, role?, index?, exact?, button?, double?, crop?}) over raw (x, y) clicks on "
-             "dynamic pages, and wait_for ({text?, gone?, url_contains?, role?, timeout_ms?}) over "
-             "blind wait chains. By default (include_image omitted), returns UIA controls (or a compact "
-             "diff on the same page) without re-attaching a screenshot when UIA controls are available "
-             "(falls back to attaching the screenshot on canvas/game/non-UIA screens); pass "
-             "include_image=true to force pixels, include_image=false to skip pixels, or "
-             "look_after=false between chained action batches. To verify a small region afterwards, "
-             "pass crop={x,y,width,height} or desktop_look(crop={x,y,width,height}), with (x, y) the "
-             "CENTER of the box (NOT the top-left corner), over a full-screen screenshot. "
+        tool("desktop_act", "Primary fast path for standard UIA-backed desktop work: inspect with "
+             "desktop_look(include_image=false) and batch up to 12 deterministic UIA steps (e.g. "
+             "click_element, type_text, wait_for) in one call instead of one action per turn. All "
+             "steps are validated first and run in order; guard_divergence (default true) aborts "
+             "remaining queued steps and returns fresh controls if an unexpected modal or major "
+             "screen shift interrupts the batch. Prefer click_element ({name, role?, index?, exact?, "
+             "button?, double?, crop?}) over raw (x, y) clicks and wait_for ({text?, gone?, "
+             "url_contains?, role?, timeout_ms?}) over blind waits. By default (include_image "
+             "omitted), returns UIA controls (or a compact diff on the same page) without a "
+             "screenshot when UIA controls are available (attaches pixels on non-UIA/canvas "
+             "screens); pass include_image=true for pixels, include_image=false to skip pixels, or "
+             "look_after=false between chained batches. For a small visual check, pass "
+             "crop={x,y,width,height} or desktop_look(crop={x,y,width,height}) over a full-screen "
+             "screenshot, with (x, y) the CENTER of the box (NOT top-left corner). "
+             "Use desktop_drive for non-UIA/canvas screens or messy visual steps. "
              "Names: click_element, wait_for, click, double_click, move, drag, scroll, type_text, "
              "press_key, hold_key, release_key, wait, key_burst, set_keys, move_relative, overlay, "
              "clear_overlay, say. A person can interrupt.", {
@@ -121,6 +122,10 @@ def tool_list():
                          "type": "object",
                          "properties": {"name": {"type": "string"}, "args": {"type": "object"}},
                          "required": ["name"], "additionalProperties": False}},
+                 "guard_divergence": {"type": "boolean", "default": True, "description":
+                     "Automatically abort remaining queued steps and return fresh controls if an "
+                     "unexpected modal or major screen shift interrupts the batch (default true). "
+                     "Pass false to run without mid-batch visual checks."},
                  "look_after": {"type": "boolean", "default": True, "description":
                      "Inspect UIA controls/frame after the batch (default true). Pass false between "
                      "chained action batches to skip the intermediate look."},
