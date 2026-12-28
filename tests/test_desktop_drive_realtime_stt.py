@@ -25,6 +25,7 @@ from partyline.desktop_drive_decisions import (
 )
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_local_realtime import (
+    IDLE_STOP_S,
     LocalRealtimeSupervisor,
     loopback_target,
     port_ready,
@@ -45,7 +46,7 @@ from partyline.desktop_drive_session import DriveSession
 from partyline.desktop_drive_settings import (
     LOCAL_MOTOR_VLM_MODEL,
     LOCAL_NEMOTRON_MODEL,
-    LOCAL_PLANNER_VLM_MODEL,
+    LOCAL_PLANNER_VLM_8B_MODEL,
     DriveSettings,
 )
 from tests.test_desktop_drive_engine import frame, packet
@@ -2004,6 +2005,7 @@ def _free_port() -> int:
 
 class LocalRealtimeSupervisorTests(unittest.IsolatedAsyncioTestCase):
     def test_loopback_target_and_launcher_resolution(self):
+        self.assertEqual(IDLE_STOP_S, 150.0)
         self.assertEqual(loopback_target("http://127.0.0.1:8123"), ("127.0.0.1", 8123))
         self.assertEqual(loopback_target("ws://localhost:8124"), ("127.0.0.1", 8124))
         self.assertEqual(loopback_target("http://[::1]:8125"), ("::1", 8125))
@@ -2011,21 +2013,23 @@ class LocalRealtimeSupervisorTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.dict(os.environ, {
             "PARTYLINE_NEMOTRON_REALTIME_CMD": "/bin/echo nemotron",
-            "PARTYLINE_LOCAL_PLANNER_CMD": "/bin/echo env-planner",
+            "PARTYLINE_LOCAL_PLANNER_8B_CMD": "/bin/echo env-planner-8b",
             "PARTYLINE_REALTIME_STT_LAUNCHERS": json.dumps({
                 LOCAL_MOTOR_VLM_MODEL: ["/bin/echo", "mapped-vlm"],
             }),
         }, clear=True):
             self.assertEqual(resolve_launcher(LOCAL_MOTOR_VLM_MODEL), ["/bin/echo", "mapped-vlm"])
             self.assertEqual(resolve_launcher(LOCAL_NEMOTRON_MODEL), ["/bin/echo", "nemotron"])
-        with patch.dict(os.environ, {"PARTYLINE_LOCAL_PLANNER_CMD": "/bin/echo env-planner"}, clear=True):
-            self.assertEqual(resolve_launcher(LOCAL_PLANNER_VLM_MODEL), ["/bin/echo", "env-planner"])
+        with patch.dict(os.environ, {"PARTYLINE_LOCAL_PLANNER_8B_CMD": "/bin/echo env-planner-8b"},
+                        clear=True):
+            self.assertEqual(resolve_launcher(LOCAL_PLANNER_VLM_8B_MODEL), ["/bin/echo", "env-planner-8b"])
         with patch.dict(os.environ, {}, clear=True):
             with patch("os.path.isfile", return_value=True), patch("os.access", return_value=True):
-                self.assertEqual(resolve_launcher(LOCAL_PLANNER_VLM_MODEL),
-                                 ["/mnt/ai/run-qwen3-vl-planner.sh"])
+                self.assertEqual(resolve_launcher(LOCAL_PLANNER_VLM_8B_MODEL),
+                                 ["/mnt/ai/run-qwen3-vl-8b-planner.sh"])
+                self.assertIsNone(resolve_launcher(LOCAL_MOTOR_VLM_MODEL))
             with patch("os.path.isfile", return_value=False):
-                self.assertIsNone(resolve_launcher(LOCAL_PLANNER_VLM_MODEL))
+                self.assertIsNone(resolve_launcher(LOCAL_PLANNER_VLM_8B_MODEL))
 
     async def test_on_demand_spawn_idle_unload_reuse_and_shutdown(self):
         with tempfile.TemporaryDirectory() as tmp:

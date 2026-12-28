@@ -42,11 +42,14 @@ SHARED_IDENTITY_MODELS = frozenset(
 
 
 def requires_model_identity(model: str, target: tuple[str, int],
-                            shared_targets: set[tuple[str, int]] | None = None) -> bool:
+                            shared_targets: set[tuple[str, int]] | None = None,
+                            entries: dict | None = None) -> bool:
     """Return True when positive /models identity is required before reusing a listener."""
-    return _bare_model(model) in SHARED_IDENTITY_MODELS or (
+    if _bare_model(model) in SHARED_IDENTITY_MODELS or (
         shared_targets is not None and target in shared_targets
-    )
+    ):
+        return True
+    return entries is not None and other_live_on_target(entries, model, target)
 
 
 async def port_ready(host: str, port: int, timeout: float = 0.2) -> bool:

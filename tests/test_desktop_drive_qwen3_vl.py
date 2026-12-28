@@ -16,8 +16,8 @@ from partyline.desktop_drive_local_realtime import resolve_launcher
 from partyline.desktop_drive_providers import _zoom_caption
 from partyline.desktop_drive_settings import (
     DEFAULT_LOCAL_PLANNER_URL,
+    LEGACY_MOTOR_VLM_MODEL,
     LOCAL_PLANNER_VLM_8B_MODEL,
-    LOCAL_PLANNER_VLM_MODEL,
     PLANNERS,
     DriveSettings,
 )
@@ -34,6 +34,7 @@ ELEMENTS = [{"role": "Button", "name": "Save", "cx": 10, "cy": 20}]
 class PresetAndLauncherTests(DesktopFixture):
     def test_8b_preset_autofills_port_recovers_and_resolves_launcher(self):
         self.assertIn(LOCAL_PLANNER_VLM_8B_MODEL, PLANNERS)
+        self.assertNotIn(LEGACY_MOTOR_VLM_MODEL, PLANNERS)
         resp = self.client.put(PATH, json={"planner_model": LOCAL_PLANNER_VLM_8B_MODEL})
         self.assertEqual(resp.status_code, 200)
         body = resp.json()
@@ -63,7 +64,7 @@ class NormalizedCoordsAndGuidanceTests(unittest.TestCase):
         sig = inspect.signature(shrink_planner_jpeg)
         self.assertEqual((sig.parameters["max_long_edge"].default, sig.parameters["quality"].default),
                          (1024, 72))
-        for model in (LOCAL_PLANNER_VLM_MODEL, LOCAL_PLANNER_VLM_8B_MODEL,
+        for model in (LEGACY_MOTOR_VLM_MODEL, LOCAL_PLANNER_VLM_8B_MODEL,
                       "openai-compatible:org/qwen3_vl_custom", "openrouter:qwen/qwen3-vl-8b-instruct"):
             self.assertTrue(uses_normalized_coords(model), model)
         for model in ("openai:gpt-6-luna", "gemini:gemini-4-hydrogen", "anthropic:claude-sonnet-5-5",

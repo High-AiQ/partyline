@@ -15,18 +15,16 @@ from .desktop_drive_local_probe import (
 from .desktop_drive_log import elapsed_ms, log_realtime
 from .desktop_drive_realtime_stt import RealtimeSTTError
 
-IDLE_STOP_S = 30.0
+IDLE_STOP_S = 150.0
 STARTUP_TIMEOUT_S = 120.0
 STOP_GRACE_S = 5.0
 LAUNCHER_ENV_MAP = "PARTYLINE_REALTIME_STT_LAUNCHERS"
 MODEL_ENV_VARS = {
     "nvidia/nemotron-speech-streaming-en-0.6b": "PARTYLINE_NEMOTRON_REALTIME_CMD",
-    "Qwen/Qwen3-VL-4B-Instruct": "PARTYLINE_LOCAL_PLANNER_CMD",
     "Qwen/Qwen3-VL-8B-Instruct-FP8": "PARTYLINE_LOCAL_PLANNER_8B_CMD",
 }
 DEFAULT_LAUNCHER_PATHS = {
     "nvidia/nemotron-speech-streaming-en-0.6b": "/mnt/ai/run-nemotron-realtime.sh",
-    "Qwen/Qwen3-VL-4B-Instruct": "/mnt/ai/run-qwen3-vl-planner.sh",
     "Qwen/Qwen3-VL-8B-Instruct-FP8": "/mnt/ai/run-qwen3-vl-8b-planner.sh",
 }
 
@@ -82,6 +80,7 @@ class LocalRealtimeSupervisor:
         self.on_change, self.idle_stop_s = on_change, idle_stop_s
         self.startup_timeout_s, self.stop_grace_s = startup_timeout_s, stop_grace_s
         self._entries: dict[str, _Entry] = {}
+        self._shared_targets: set[tuple[str, int]] = set()
         self._lock = asyncio.Lock()
 
     def _log(self, event: str, model: str, target: tuple[str, int], **kw) -> None:
@@ -108,7 +107,7 @@ class LocalRealtimeSupervisor:
     async def refresh_states(self, targets: dict[str, str | None]) -> dict[str, dict[str, str | None]]:
         result: dict[str, dict[str, str | None]] = {}
         probed: dict[tuple[str, int], tuple[str, ...] | None] = {}
-        shared = shared_targets_map(targets)
+        self._shared_targets = shared = shared_targets_map(targets)
         for model, base_url in targets.items():
             if not model.startswith("openai-compatible:"):
                 continue
@@ -135,7 +134,7 @@ class LocalRealtimeSupervisor:
         target = loopback_target(base_url) if model.startswith("openai-compatible:") else None
         if target is None:
             return None
-        need_id = requires_model_identity(model, target)
+        need_id = requires_model_identity(model, target, self._shared_targets, self._entries)
         wait_task, lease_key = None, model
         while True:
             stop_tasks: list[asyncio.Task] = []
@@ -207,7 +206,8 @@ class LocalRealtimeSupervisor:
 
     async def _wait_ready(self, entry: _Entry, proc: asyncio.subprocess.Process,
                           target: tuple[str, int], started: float, base_url: str | None = None) -> None:
-        delay, need_id = 0.05, requires_model_identity(entry.model, target)
+        delay = 0.05
+        need_id = requires_model_identity(entry.model, target, self._shared_targets, self._entries)
         try:
             async with asyncio.timeout(self.startup_timeout_s):
                 while True:
