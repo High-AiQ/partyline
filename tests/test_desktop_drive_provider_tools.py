@@ -120,7 +120,7 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(seen_bodies["openai"]["tools"]), 21)
         self.assertIn("realtime_mode(", seen_bodies["openai"]["input"][0]["content"][0]["text"])
         self.assertEqual(seen_bodies["openai"]["tool_choice"], "required")
-        self.assertEqual(seen_bodies["openai"]["reasoning"], {"effort": "low"})
+        self.assertEqual(seen_bodies["openai"]["reasoning"], {"effort": "none"})
         self.assertEqual(len(seen_bodies["anthropic"]["tools"]), 21)
         self.assertEqual(seen_bodies["anthropic"]["tool_choice"], {"type": "any"})
         self.assertEqual(len(seen_bodies["gemini"]["tools"][0]["functionDeclarations"]), 21)
@@ -495,6 +495,67 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gm_bodies[1]["generationConfig"], {"maxOutputTokens": 192})
         self.assertEqual(gm_bodies[0]["systemInstruction"]["parts"][0]["text"], REALTIME_GRAMMAR)
         self.assertEqual(len(gm_bodies[0]["tools"][0]["functionDeclarations"]), 8)
+
+    @patch.dict(os.environ, {"OPENAI_API_KEY": "oa-k", "OPENROUTER_API_KEY": "or-k"})
+    async def test_low_latency_cloud_planner_reasoning_profiles_and_fallbacks(self):
+        oa_ok = (
+            'event: response.output_item.done\n'
+            'data: {"type":"response.output_item.done","item":{"id":"fc_1","type":"function_call",'
+            '"name":"click","arguments":"{\\"x\\":1,\\"y\\":2}"}}\n\n'
+            'event: response.completed\n'
+            'data: {"type":"response.completed","response":{"output":['
+            '{"id":"fc_1","type":"function_call","name":"click","arguments":"{\\"x\\":1,\\"y\\":2}"}'
+            ']}}\n\n'
+        )
+        # Lightweight OpenAI planner tries none -> low -> omitted even when fast=False.
+        luna_bodies = []
+
+        def oa_luna(request):
+            body = json.loads(request.content)
+            luna_bodies.append(body)
+            if "reasoning" in body:
+                return httpx.Response(400, json={"error": "reasoning unsupported"})
+            return httpx.Response(200, text=oa_ok)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(oa_luna)) as client:
+            items = [item async for item in stream_plan(
+                client, DriveSettings(planner_model="openai:gpt-6-luna"), "prompt", b"jpeg",
+            )]
+        self.assertEqual(items, [ToolCall("click", {"x": 1, "y": 2})])
+        self.assertEqual(
+            [b.get("reasoning") for b in luna_bodies],
+            [{"effort": "none"}, {"effort": "low"}, None],
+        )
+
+        # OpenRouter Gemini uses minimal -> bare; DeepSeek uses none -> bare; Qwen omits reasoning.
+        or_sse = (
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":'
+            '{"name":"say","arguments":"{\\"text\\":\\"ok\\"}"}}]},"finish_reason":"tool_calls"}]}\n\n'
+            'data: [DONE]\n\n'
+        )
+        for model, status, expected_reasoning in (
+            ("openrouter:google/gemini-4-hydrogen", 400, [{"effort": "minimal"}, None]),
+            ("openrouter:google/gemini-helium", 422, [{"effort": "minimal"}, None]),
+            ("openrouter:deepseek/deepseek-v4.1-flash-1214", 422, [{"effort": "none"}, None]),
+            ("openrouter:qwen/qwen4-35b-a3b", 400, [None]),
+            ("openrouter:openai/gpt-6-luna", 400, [None]),
+        ):
+            seen = []
+
+            def or_respond(request, reject_status=status, captured=seen):
+                body = json.loads(request.content)
+                captured.append(body)
+                if "reasoning" in body:
+                    return httpx.Response(reject_status, json={"error": "reasoning unsupported"})
+                return httpx.Response(200, text=or_sse)
+
+            with self.subTest(model=model):
+                async with httpx.AsyncClient(transport=httpx.MockTransport(or_respond)) as client:
+                    items = [item async for item in stream_plan(
+                        client, DriveSettings(planner_model=model), "prompt", b"jpeg",
+                    )]
+                self.assertEqual(items, [ToolCall("say", {"text": "ok"})])
+                self.assertEqual([b.get("reasoning") for b in seen], expected_reasoning)
 
 class ChatCompletionsUrlTests(unittest.TestCase):
     def test_base_url_shapes_normalize_to_chat_completions(self):

@@ -116,9 +116,16 @@ def chat_completions_url(base: str) -> str:
 
 def _request_attempts(vendor: str, body: dict, *, fast: bool,
                       require_tools: bool = False) -> tuple[dict, ...]:
+    model = str(body.get("model") or "")
     if vendor == "openai":
-        efforts = ("none", "low") if fast else ("low",)
+        efforts = ("none", "low") if fast or model == "gpt-6-luna" else ("low",)
         return (*({**body, "reasoning": {"effort": effort}} for effort in efforts), body)
+    if vendor == "openrouter":
+        if model.startswith("google/gemini-"):
+            return ({**body, "reasoning": {"effort": "minimal"}}, body)
+        if model.startswith("deepseek/"):
+            return ({**body, "reasoning": {"effort": "none"}}, body)
+        return (body,)
     if vendor == "gemini":
         gen_cfg = dict(body.get("generationConfig") or {})
         fast_body = {**body, "generationConfig": {**gen_cfg, "thinkingConfig": {"thinkingBudget": 0}}}

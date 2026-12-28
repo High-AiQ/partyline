@@ -48,8 +48,11 @@ export const DESKTOP_DRIVE_PROVIDERS: readonly ProviderMeta[] = [
   {
     id: "openrouter",
     label: "OpenRouter",
-    suggestedModel: "openrouter:anthropic/claude-haiku-5.5",
+    suggestedModel: "openrouter:qwen/qwen4-35b-a3b",
     models: [
+      "openrouter:qwen/qwen4-35b-a3b",
+      "openrouter:deepseek/deepseek-v4.1-flash-1214",
+      "openrouter:google/gemini-4-hydrogen",
       "openrouter:anthropic/claude-haiku-5.5",
       "openrouter:openai/gpt-6-luna",
       "openrouter:google/gemini-helium",

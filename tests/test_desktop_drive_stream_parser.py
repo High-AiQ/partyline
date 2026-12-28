@@ -192,6 +192,86 @@ class StreamParserReasonTests(unittest.IsolatedAsyncioTestCase):
                 _ = [item async for item in stream_plan(client, settings, "prompt", b"jpeg")]
         self.assertEqual(cm.exception.reason, "stream_truncated")
 
+    def test_chat_emits_completed_earlier_tool_calls_incrementally(self):
+        p = StreamParser("openrouter")
+        items, done = p.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "click", "arguments": '{"x": 10,'}},
+        ]}}]})
+        self.assertEqual((items, done), ([], False))
+        items, done = p.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": ' "y": 20}'}},
+        ]}}]})
+        # Single tool still waits for finish_reason.
+        self.assertEqual((items, done), ([], False))
+        items, done = p.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 1, "function": {"name": "type", "arguments": '{"text": "hi"}'}},
+        ]}}]})
+        self.assertEqual((items, done), ([ToolCall("click", {"x": 10, "y": 20})], False))
+        items, done = p.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 2, "function": {"name": "press", "arguments": '{"key": "Enter"}'}},
+        ]}}]})
+        self.assertEqual((items, done), ([ToolCall("type", {"text": "hi"})], False))
+        items, done = p.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        self.assertEqual((items, done), ([ToolCall("press", {"key": "Enter"})], False))
+
+        # Re-targeting an already-emitted index fails cleanly.
+        p_dup = StreamParser("openrouter")
+        p_dup.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "click", "arguments": '{"x": 1, "y": 2}'}},
+            {"index": 1, "function": {"name": "say", "arguments": '{"text": "go"}'}},
+        ]}}]})
+        with self.assertRaises(PlannerStreamError) as cm:
+            p_dup.feed({"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "function": {"arguments": "{}"}},
+            ]}}]})
+        self.assertEqual(cm.exception.reason, "bad_tool_args_type")
+
+        # Incomplete earlier tool stays buffered without jumping ahead to later complete tools.
+        p_inter = StreamParser("openrouter")
+        items, _ = p_inter.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "click", "arguments": '{"x": 1'}},
+            {"index": 1, "function": {"name": "say", "arguments": '{"text": "hi"}'}},
+            {"index": 2, "function": {"name": "press", "arguments": '{"key": "Tab"}'}},
+        ]}}]})
+        self.assertEqual(items, [])
+        items, _ = p_inter.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"arguments": ', "y": 2}'}},
+        ]}}]})
+        self.assertEqual(items, [])
+        items, _ = p_inter.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        self.assertEqual(items, [
+            ToolCall("click", {"x": 1, "y": 2}),
+            ToolCall("say", {"text": "hi"}),
+            ToolCall("press", {"key": "Tab"}),
+        ])
+
+        # Empty-argument tool waits for finish_reason rather than emitting mid-stream.
+        p_empty = StreamParser("openrouter")
+        items, _ = p_empty.feed({"choices": [{"delta": {"tool_calls": [
+            {"index": 0, "function": {"name": "clear_overlay", "arguments": ""}},
+            {"index": 1, "function": {"name": "say", "arguments": '{"text": "ok"}'}},
+        ]}}]})
+        self.assertEqual(items, [])
+        items, _ = p_empty.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+        self.assertEqual(items, [ToolCall("clear_overlay", {}), ToolCall("say", {"text": "ok"})])
+
+        # Bad finish_reason still raises after earlier tool calls were already emitted.
+        for reason, expected in (
+            ("length", "bad_finish_length"),
+            ("content_filter", "bad_finish_filter"),
+            ("weird_stop", "bad_finish_other"),
+        ):
+            with self.subTest(finish_reason=reason):
+                p_bad = StreamParser("openrouter")
+                items, _ = p_bad.feed({"choices": [{"delta": {"tool_calls": [
+                    {"index": 0, "function": {"name": "click", "arguments": '{"x": 1, "y": 2}'}},
+                    {"index": 1, "function": {"name": "say", "arguments": '{"text": "ok"}'}},
+                ]}}]})
+                self.assertEqual(items, [ToolCall("click", {"x": 1, "y": 2})])
+                with self.assertRaises(PlannerStreamError) as cm:
+                    p_bad.feed({"choices": [{"delta": {}, "finish_reason": reason}]})
+                self.assertEqual(cm.exception.reason, expected)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

@@ -62,11 +62,25 @@ def _append_chunk(entry: dict, part) -> None:
     entry["chunks"].append(part)
 
 
+def _try_parse_ready_args(entry: dict) -> dict | None:
+    if not entry["name"]:
+        return None
+    raw = "".join(entry["chunks"]).strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
 class StreamParser:
     def __init__(self, vendor: str, *, tools_enabled: bool = True):
         self.vendor, self.tools_enabled = vendor, tools_enabled
         self.blocks: dict[int, dict] = {}
         self.chat_tools: dict[int, dict] = {}
+        self.chat_emitted: set[int] = set()
         self.emitted: set[str] = set()
         self.ready: list[ToolCall] = []
         self.usage: dict = {}
@@ -206,6 +220,15 @@ class StreamParser:
                     self._add_text(part.get("text"), items)
         return items, False
 
+    def _emit_ready_chat_tools(self, before_idx: int, items: list[str | ToolCall]) -> None:
+        for prev_idx in sorted(i for i in self.chat_tools if i < before_idx):
+            args = _try_parse_ready_args(self.chat_tools[prev_idx])
+            if args is None:
+                break
+            entry = self.chat_tools.pop(prev_idx)
+            self.chat_emitted.add(prev_idx)
+            items.append(ToolCall(entry["name"], args))
+
     def _chat(self, event: dict):
         items: list[str | ToolCall] = []
         if choices := (event.get("choices") or ()):
@@ -220,18 +243,23 @@ class StreamParser:
                 except (TypeError, ValueError, OverflowError) as exc:
                     raise PlannerStreamError("invalid tool call arguments",
                                              reason="bad_tool_args_type") from exc
-                entry = self.chat_tools.setdefault(idx, {"name": "", "chunks": [], "size": 0})
+                if idx in self.chat_emitted:
+                    raise PlannerStreamError("invalid tool call arguments", reason="bad_tool_args_type")
                 fn = tc.get("function")
                 if fn is None:
                     fn = {}
                 if not isinstance(fn, dict):
                     raise PlannerStreamError("invalid tool call arguments", reason="bad_tool_args_type")
+                entry = self.chat_tools.setdefault(idx, {"name": "", "chunks": [], "size": 0})
                 if isinstance(fn.get("name"), str) and fn["name"]:
                     entry["name"] += fn["name"]
                 _append_chunk(entry, fn.get("arguments"))
+                self._emit_ready_chat_tools(idx, items)
             self._add_text(delta.get("content"), items)
             if reason := choice.get("finish_reason"):
-                if reason in _CHAT_BAD_FINISH or (self.chat_tools and reason not in _CHAT_TOOL_FINISH):
+                if reason in _CHAT_BAD_FINISH or (
+                    (self.saw_tool or self.chat_tools) and reason not in _CHAT_TOOL_FINISH
+                ):
                     raise PlannerStreamError("planner stream failed", reason=_finish_error_reason(reason))
                 items.extend(self.flush_chat_tools())
         return items, False
