@@ -307,7 +307,7 @@ class SubGoalTests(EngineTestCase):
         # Simulate fresh frames every turn (hover/focus repaint).
         seq = 1
 
-        async def fresh_frame(turn):
+        async def fresh_frame(_turn, timeout=0.20):
             nonlocal seq
             seq += 1
             self.session.frame(*decode_binary(frame(self.session.id, seq)))
@@ -333,7 +333,7 @@ class SubGoalTests(EngineTestCase):
     async def test_bounded_oscillation_warns_then_stops_cleanly(self):
         seq = 1
 
-        async def fresh_frame(turn):
+        async def fresh_frame(_turn, timeout=0.20):
             nonlocal seq
             seq += 1
             self.session.frame(*decode_binary(frame(self.session.id, seq)))
@@ -369,7 +369,7 @@ class SubGoalTests(EngineTestCase):
     async def test_bounded_prefix_repeats_and_oscillation_before_failing_step(self):
         seq = 1
 
-        async def fresh_frame(turn):
+        async def fresh_frame(_turn, timeout=0.20):
             nonlocal seq
             seq += 1
             self.session.frame(*decode_binary(frame(self.session.id, seq)))
@@ -701,7 +701,7 @@ class SubGoalTests(EngineTestCase):
     async def test_mixed_click_element_and_pixel_click_cycle_trips_oscillation(self):
         seq = 1
 
-        async def fresh_frame(_turn):
+        async def fresh_frame(_turn, timeout=0.20):
             nonlocal seq
             seq += 1
             self.session.frame(*decode_binary(frame(self.session.id, seq)))
@@ -797,7 +797,7 @@ class SubGoalTests(EngineTestCase):
         """Every turn sees a repainted screen, so only the actions themselves can look repetitive."""
         seq = 1
 
-        async def fresh_frame(_turn):
+        async def fresh_frame(_turn, timeout=0.20):
             nonlocal seq
             seq += 1
             self.session.frame(*decode_binary(frame(self.session.id, seq)))
@@ -825,3 +825,192 @@ class SubGoalTests(EngineTestCase):
                 max_turns=12, skip_step_eval=True))
         self.assertEqual((result.ok, result.summary), (True, "read it"))
         self.assertFalse(any("continuation_nudge" in p for p in self.prompts))
+
+    def repaint_on(self, kind, count=1, data=b"repainted"):
+        """Repaint the screen while the helper still handles its `count`th message of this kind."""
+        self.session.frame_for_turn.side_effect = lambda *_a, **_kw: self.session.latest
+        socket = self.session.device["socket"]
+        send, seen = socket.send_json, 0
+
+        async def send_json(message):
+            nonlocal seen
+            if message["type"] == kind:
+                seen += 1
+                if seen == count:
+                    seq = self.session.latest[0].seq + 1
+                    self.session.frame(decode_binary(frame(self.session.id, seq))[0], data)
+            await send(message)
+
+        socket.send_json = send_json
+
+    async def judged_drive(self, *turns, step_done, goal):
+        """Run one directive with a fixed completion verdict; also returns what the planner looked at."""
+        seen = []
+
+        async def plan(_client, _settings, prompt, jpeg, **_options):
+            self.prompts.append(json.loads(prompt))
+            seen.append(jpeg)
+            for item in turns[min(len(seen), len(turns)) - 1]:
+                yield item
+
+        verdict = SimpleNamespace(step_done=step_done, replan=False, summary="Judged done")
+        with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                patch("partyline.desktop_drive_loop.evaluate_step", AsyncMock(return_value=verdict)) as judge:
+            result = await self.session.run(text="open the view", goal=goal)
+        return result, judge, seen
+
+    async def test_frame_that_lands_while_controls_are_read_is_judged_and_planned_on(self):
+        self.repaint_on("drive_uia_request", count=2)
+        self.session.changed.clear()
+        result, judge, seen = await self.judged_drive(
+            ["click 5 5\n"], ['done "ok"\n'], step_done=False, goal=bounded(include_final_elements=True))
+        self.assertEqual((result.ok, result.summary), (True, "ok"))
+        self.assertEqual(seen, [b"jpeg", b"repainted"])
+        self.assertIs(self.prompts[1]["screen_changed"], True)
+        judge.assert_awaited_once()
+        asked = judge.await_args.kwargs
+        self.assertEqual((asked["jpeg"], asked["prev_jpeg"]), (b"repainted", b"jpeg"))
+        self.assertIs(asked["include_replan"], False)
+        self.assertFalse(self.session.changed.is_set())
+        # The controls are read again for that frame, and the landing report reuses that reading.
+        self.assertEqual(self.uia_requests(), [120, 120, 120])
+        self.assertEqual(result.window, {"title": "Ready"})
+
+    async def test_completion_on_a_frame_that_lands_while_controls_are_read_skips_the_planner(self):
+        self.repaint_on("drive_uia_request", count=2)
+        result, judge, seen = await self.judged_drive(["click 5 5\n"], step_done=True, goal=bounded())
+        self.assertEqual((result.ok, result.status, result.summary), (True, "done", "Judged done"))
+        judge.assert_awaited_once()
+        self.assertEqual(seen, [b"jpeg"])
+
+    async def test_a_turn_already_judged_is_not_judged_again_after_its_controls_are_read(self):
+        self.repaint_on("drive_cmd", data=b"landing")
+        self.repaint_on("drive_uia_request", count=2)
+        _, judge, seen = await self.judged_drive(
+            ["click 5 5\n"], ['done "ok"\n'], step_done=False, goal=bounded())
+        judge.assert_awaited_once()
+        self.assertEqual(judge.await_args.kwargs["jpeg"], b"landing")
+        self.assertEqual(seen, [b"jpeg", b"repainted"])
+
+    def views(self, *views):
+        """Answer each controls read from a view captured before the frame that lands during that read.
+
+        A view is (title, frame data that lands before the reply, or None).
+        """
+        self.session.frame_for_turn.side_effect = lambda *_a, **_kw: self.session.latest
+        socket, queue = self.session.device["socket"], list(views)
+        send = socket.send_json
+
+        async def send_json(message):
+            if message["type"] != "drive_uia_request":
+                return await send(message)
+            self.sent.append(message)
+            title, data = queue.pop(0) if queue else (views[-1][0], None)
+            if data is not None:
+                seq = self.session.latest[0].seq + 1
+                self.session.frame(decode_binary(frame(self.session.id, seq))[0], data)
+            resolve_uia(self.session, {"req_id": message["req_id"], "ok": True, "window": {"title": title},
+                                       "elements": [{"role": "Button", "name": title, "cx": 10, "cy": 20}]})
+
+        socket.send_json = send_json
+
+    async def test_controls_are_read_again_for_a_frame_that_lands_while_they_are_read(self):
+        self.views(("Before", None), ("Before", b"after"), ("After", None))
+        _, judge, seen = await self.judged_drive(
+            ["click 5 5\n"], ['done "ok"\n'], step_done=False, goal=bounded(max_turns=2))
+        self.assertEqual(seen, [b"jpeg", b"after"])
+        self.assertEqual(self.prompts[1]["window"], {"title": "After"})
+        self.assertEqual(self.prompts[1]["elements"], ['Button "After" (10,20)'])
+        self.assertEqual(self.prompts[1]["turns_left"], 1)
+        judge.assert_awaited_once()
+
+    async def test_controls_are_left_out_when_the_second_read_is_overtaken_too(self):
+        import io
+        from PIL import Image, ImageDraw
+
+        def jpeg(button):
+            image = Image.new("RGB", (1280, 720), "white")
+            if button:
+                ImageDraw.Draw(image).rectangle((600, 340, 659, 367), fill="navy")
+            image.save(buf := io.BytesIO(), "JPEG")
+            return buf.getvalue()
+
+        shown, gone = jpeg(True), jpeg(False)  # a small control disappears from an otherwise equal screen
+        self.views(("Retry", shown), ("Retry", gone))
+        _, _, seen = await self.judged_drive(
+            [ToolCall("click_element", {"name": "Retry"})], ['done "ok"\n'],
+            step_done=False, goal=bounded(skip_step_eval=True, max_turns=3))
+        self.assertEqual(seen[0], gone)
+        self.assertFalse({"window", "elements"} & set(self.prompts[0]))
+        self.assertEqual(self.prompts[0]["turns_left"], 3)
+        # One re-read only; the click then locates its target on the live screen.
+        self.assertEqual(self.uia_requests()[:3], [120, 120, 250])
+
+    async def test_frame_that_lands_during_the_check_is_the_one_controls_are_read_for(self):
+        self.views(("Before", None), ("Before", b"after"), ("After", None))
+        seen = []
+
+        async def judge(*_args, jpeg, **_kwargs):
+            seen.append(jpeg)
+            self.session.frame(decode_binary(frame(self.session.id, 9))[0], b"latest")
+            return SimpleNamespace(step_done=False, replan=False)
+
+        with patch("partyline.desktop_drive_loop.evaluate_step", judge):
+            result = await self.drive(["click 5 5\n"], ['done "ok"\n'], goal=bounded())
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual(seen, [b"after"])
+        self.assertEqual(self.prompts[1]["elements"], ['Button "After" (10,20)'])
+        self.assertEqual(self.uia_requests(), [120, 120, 120])
+
+    async def test_frame_that_lands_before_the_controls_are_read_needs_one_read(self):
+        self.views(("Before", None), ("After", None))
+        hud = self.session.hud
+
+        async def slow_hud(status, *args, **kwargs):
+            if self.commands() and status == "thinking" and self.session.latest[0].seq == 1:
+                self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"after")
+            await hud(status, *args, **kwargs)
+
+        for step_done, planned in ((False, [b"jpeg", b"after"]), (True, [b"jpeg"])):
+            with self.subTest(step_done=step_done), patch.object(self.session, "hud", slow_hud):
+                self.sent.clear()
+                self.session.latest = None
+                self.session.frame(*decode_binary(frame(self.session.id, 1)))
+                _, judge, seen = await self.judged_drive(
+                    ["click 5 5\n"], ['done "ok"\n'], step_done=step_done, goal=bounded())
+                judge.assert_awaited_once()
+                self.assertEqual(judge.await_args.kwargs["jpeg"], b"after")
+                self.assertEqual((seen, self.uia_requests()), (planned, [120] * len(planned)))
+
+    async def test_failed_controls_read_is_not_repeated_for_a_newer_frame(self):
+        failed = AsyncMock(return_value={"elements_error": "UI elements timed out"})
+
+        async def request(*_args, **_kwargs):
+            self.session.frame(decode_binary(frame(self.session.id, 2))[0], b"newer")
+            return await failed()
+
+        with patch("partyline.desktop_drive_uia.request_uia", request):
+            result = await self.drive(['done "ok"\n'], goal=bounded(skip_step_eval=True))
+        self.assertTrue(result.ok, result.summary)
+        failed.assert_awaited_once()
+
+    async def test_actions_of_the_last_turn_are_judged_before_the_step_limit_ends_the_goal(self):
+        self.repaint_on("drive_cmd")
+        self.session.frame_for_turn.reset_mock()
+        result, judge, seen = await self.judged_drive(
+            ["click 5 5\n"], step_done=True, goal=bounded(max_turns=1))
+        self.assertEqual((result.ok, result.status, result.summary), (True, "done", "Judged done"))
+        judge.assert_awaited_once()
+        self.assertEqual(judge.await_args.kwargs["jpeg"], b"repainted")
+        self.assertEqual(seen, [b"jpeg"])
+        self.assertEqual([(c.args, c.kwargs) for c in self.session.frame_for_turn.await_args_list],
+                         [((0,), {}), ((1,), {"timeout": 0.35})])
+
+    async def test_step_limit_still_ends_a_goal_whose_last_turn_is_unfinished_or_changed_nothing(self):
+        for name, repaint, checks in (("not done", True, 1), ("no new frame", False, 0)):
+            with self.subTest(name):
+                self.repaint_on("drive_cmd" if repaint else "never")
+                result, judge, _ = await self.judged_drive(
+                    ["click 5 5\n"], step_done=not repaint, goal=bounded(max_turns=1))
+                self.assertEqual((result.ok, result.status, judge.await_count), (False, "error", checks))
+                self.assertIn("step limit", result.summary)

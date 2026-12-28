@@ -11,8 +11,9 @@ from . import (desktop_drive_coords as _coords, desktop_drive_problems as _probl
                desktop_drive_tools as _tools)
 from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_TURNS, build_turn_prompt
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
-from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT, STEP_LIMIT_AGENT, check_mid_batch,
-                                  guard_action, handle_problem, log_turn, resolve_post_turn)
+from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT, STEP_LIMIT_AGENT, act, check_mid_batch,
+                                  check_step_done, guard_action, handle_problem, landed_frame, log_turn,
+                                  resolve_post_turn)
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, crop_zoom,
                                   finish_step as _finish_step, idle_said as _idle_said, pause_for_input,
@@ -28,17 +29,6 @@ _STAGNANT_ASK = "I tried that action a few times and the screen didn't change â€
 _MAX_IDLE_META_TURNS = 3
 
 
-async def _act(session, result, verb, args, frame=None, cached_uia=None, *, norm=False):
-    if verb in _goal.SEMANTIC_VERBS:
-        return await _goal.run_semantic(
-            session, result, verb, args, frame, cached_uia, normalized_coords=norm)
-    target = args if "x" in args else None
-    if session.status != "driving" or target:
-        await session.hud("driving", verb.capitalize(), target)
-    await session.command(verb, args)
-    result.actions.append({"verb": verb, "args": args})
-
-
 async def _plan(client, session, settings, instruction, result, goal=VOICE):
     checked_seq, deferred_seq, prev_seq, prev_jpeg, pending_zoom = -1, -1, -1, None, None
     notes, timeline = (result.notes if goal.include_final_elements else []), []
@@ -51,30 +41,35 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
     guard, on_usage = RepeatGuard(detect_oscillation=goal.controls), _tools.usage_hook(session, settings)
     prev_had_actions, handoff, oscillation_warned, recent_errors = False, None, False, []
     step_limit = STEP_LIMIT_AGENT if goal.controls else STEP_LIMIT
+    async def step_done(frame, jpeg):
+        return await check_step_done(evaluate_step, client, settings, session, instruction, result.actions,
+                                     frame, jpeg, prev_jpeg, checked_seq, deferred_seq)
+
     for turn in range(limit):
         result._turns = turn + 1
         if turn == 0:
             await session.hud("thinking", "Thinking")
         try:
-            frame, jpeg = await session.frame_for_turn(turn if wait_frame else 0)
+            frame, jpeg = await landed_frame(session, goal, turn if wait_frame else 0)
         except TimeoutError as exc:
             raise _SafeFailure("No screen frame received from the helper yet.") from exc
         active_zoom, pending_zoom = pending_zoom, None
-        if (evaluate and prev_had_actions and active_zoom is None and (
-                frame.seq > max(checked_seq, session.ack_seq) or frame.seq >= deferred_seq > checked_seq)):
-            verdict = await evaluate_step(
-                client, settings, instruction=instruction, actions=result.actions[-12:], remaining=[],
-                jpeg=jpeg, prev_jpeg=prev_jpeg, include_replan=False, on_usage=session.record_usage)
-            if verdict.step_done:
-                return await _finish_step(session, verdict.summary, show_overlay=not goal.controls)
+        judge = step_done if evaluate and prev_had_actions and active_zoom is None else None
+        judged, finished = await judge(frame, jpeg) if judge else (False, None)
+        if finished is not None:
+            return await _finish_step(session, finished, show_overlay=not goal.controls)
         if turn > 0:
             await session.hud("thinking", "Thinking")
+        frame, jpeg, extra, raw_uia, finished = await _timeline.read_controls(
+            session, goal, limit - turn, result, frame, jpeg, recent_errors, norm, timeline,
+            None if judged else judge)
+        if finished is not None:
+            return await _finish_step(session, finished, show_overlay=not goal.controls)
         screen_changed, deferred_seq = (None if turn == 0 else frame.seq > prev_seq), -1
         checked_seq, checked_jpeg, prev_seq, prev_jpeg = max(checked_seq, frame.seq), jpeg, frame.seq, jpeg
-        extra = await _goal.turn_extra(session, goal, limit - turn, result, frame, recent_errors,
-                                       raw_uia := {}, norm, timeline)
         shown_actions = _timeline.prompt_actions(goal, norm, timeline, result.actions)
-        prompt = build_turn_prompt(session, frame, instruction, shown_actions, notes, active_zoom, nudge,
+        prompt = build_turn_prompt(session, frame, instruction, shown_actions, notes, active_zoom,
+                                   _timeline.final_turn_nudge(goal, turn, limit - turn, nudge),
                                    screen_changed, extra=extra)
         plan_jpeg = _goal.planner_jpeg(goal, extra, active_zoom, nudge, jpeg, normalized=norm)
         done_summary = ask_prompt = last_overlay_text = last_said = nudge = problem = None
@@ -155,7 +150,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                     else:
                         turn_verbs.append(verb)
                         cached_uia = None if turn_actions else raw_uia
-                        if problem := await _act(session, result, verb, args, frame, cached_uia, norm=norm):
+                        if problem := await act(session, result, verb, args, frame, cached_uia, norm=norm):
                             break
                         record(verb, args, frame)
                         turn_actions.append(guard_action(verb, args, result.actions))
@@ -232,6 +227,10 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         if say_nudged and result.said:
             return await _idle_said(session, result)
         raise _SafeFailure(_UNPARSED)
+    if evaluate and prev_had_actions and active_zoom is None:  # the last turn's actions were not judged yet
+        _, finished = await step_done(*await landed_frame(session, goal, 1))
+        if finished is not None:
+            return await _finish_step(session, finished, show_overlay=not goal.controls)
     raise _SafeFailure(step_limit)
 
 
@@ -272,7 +271,7 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False,
                 failure = "Desktop command failed"
                 if refused := _goal.refusal(goal, *shortcut):
                     raise _SafeFailure(refused)
-                await _act(session, result, *shortcut)
+                await act(session, result, *shortcut)
                 summary, needs_input = await _finish_step(session, "Done")
             else:
                 planner_vendor = settings.planner_model.split(":", 1)[0]

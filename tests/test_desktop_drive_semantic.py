@@ -141,7 +141,11 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
                    new=AsyncMock(return_value={"elements": [], "elements_truncated": True})):
             with self.assertRaises(SemanticActionError) as caught:
                 await execute_click_element(session, {"name": "Settings"})
-        self.assertEqual(caught.exception.code, "truncated")
+        self.assertEqual(caught.exception.code, "truncated_no_match")
+        self.assertIn("'Settings'", str(caught.exception))
+        self.assertIn("click(x, y)", str(caught.exception))
+        self.assertIn("crop", str(caught.exception))
+        self.assertNotIn("index=0", str(caught.exception))
         single_btn = {"elements": [{"role": "Button", "name": "Go", "cx": 1, "cy": 1}]}
         with patch("partyline.desktop_drive_semantic.request_uia",
                    new=AsyncMock(return_value=single_btn)):
@@ -287,7 +291,54 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
                     with self.subTest(args):
                         with self.assertRaises(SemanticActionError) as caught:
                             await execute_click_element(session, args, cached_uia=cached)
-                        self.assertEqual(caught.exception.code, "truncated")
+                        expected_code = "truncated_no_match" if args["name"] == "Missing" else "truncated"
+                        self.assertEqual(caught.exception.code, expected_code)
+                        msg = str(caught.exception)
+                        if expected_code == "truncated_no_match":
+                            self.assertIn("'Missing'", msg)
+                            self.assertIn("click(x, y)", msg)
+                            self.assertIn("crop", msg)
+                            self.assertNotIn("index=0", msg)
+                        elif args["name"] == "Open f":
+                            self.assertIn('Button "Open file" (3,2)', msg)
+                        elif args["name"] == "Close":
+                            self.assertIn('Button "Close" (4,2)', msg)
+                            self.assertIn('Link "Close" (5,2)', msg)
+                        elif args["name"] == "Total":
+                            self.assertIn('Text "Total" (6,2)', msg)
+                            self.assertIn('Text "Total" (7,2)', msg)
+            many = {
+                "elements_truncated": True,
+                "elements": [control("Button", f"Row {i}", i) for i in range(7)],
+            }
+            request.return_value = many
+            with self.assertRaises(SemanticActionError) as caught:
+                await execute_click_element(session, {"name": "Row"})
+            self.assertEqual(caught.exception.code, "truncated")
+            msg = str(caught.exception)
+            self.assertIn("(7 matches for 'Row'; native pixel coords)", msg)
+            self.assertIn('Button "Row 4" (4,2)', msg)
+            self.assertNotIn('Button "Row 5" (5,2)', msg)
+            self.assertIn("coordinate space", msg)
+            # Decorative unfocused empty-name Pane matched via automation_id is still listed with center.
+            pane = {"role": "Pane", "name": "", "automation_id": "SettingsPane",
+                    "cx": 800, "cy": 450, "focused": False}
+            request.return_value = {"elements_truncated": True, "elements": [pane]}
+            with self.assertRaises(SemanticActionError) as caught:
+                await execute_click_element(session, {"name": "Settings"})
+            self.assertEqual(caught.exception.code, "truncated")
+            pane_msg = str(caught.exception)
+            self.assertIn('Pane "SettingsPane" (800,450)', pane_msg)
+            self.assertIn("native pixel coords", pane_msg)
+            self.assertIn("coordinate space", pane_msg)
+            self.assertNotIn("): .", pane_msg)
+            from partyline.desktop_drive_problems import truncated_match_error
+            from partyline.desktop_drive_uia import compact_elements
+            fallback_msg, fallback_code = truncated_match_error(
+                "Panel", [{"role": "Group", "name": "", "cx": 10, "cy": 20}], compact_elements)
+            self.assertEqual(fallback_code, "truncated")
+            self.assertIn("Group (10,20)", fallback_msg)
+            request.return_value = truncated
             session.command.assert_not_awaited()
             # A unique exact name resolves, from the turn's own snapshot without another request.
             for args, x in (({"name": "Save"}, 8), ({"name": "Open"}, 2),

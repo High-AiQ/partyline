@@ -76,6 +76,8 @@ timeout or takeover, or when another directive has started.
 `read_only` refuses typing, held keys, key bursts, dragging, realtime mode and other keys such as `enter`,
 `delete` or `ctrl+s`. It limits verbs, not targets: a click on a destructive control still runs, and only
 the planner's instruction forbids it. Do not rely on it as a sandbox.
+For pure-navigation `read_only=true` steps where the caller reads the returned `elements`, pass
+`skip_step_eval=false` to enable fast `step_done` exit.
 
 ## Direct eyes and hands (`desktop_look`, `desktop_act`, `desktop_find`)
 

@@ -75,7 +75,9 @@ def tool_list():
                      "Override post-action Decision Model completion checks (step_done). Defaults to "
                      "false for action/write steps (read_only=false) so the Decision Model runs both "
                      "step_done and mid_batch_replan; defaults to true for read_only=true so the "
-                     "planner writes extracted data into summary/notes. Explicit true or false wins."},
+                     "planner writes extracted data into summary/notes. For pure-navigation read_only=true "
+                     "steps where the caller reads the returned elements, pass skip_step_eval=false for "
+                     "fast step_done exit. Explicit true or false wins."},
                  "include_final_elements": {"type": "boolean", "default": True, "description":
                      "Return notes plus the landing window and UIA controls."},
              }, ["instruction"]),

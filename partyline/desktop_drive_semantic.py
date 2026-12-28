@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 from .desktop_drive_agent_ops import CropBox
+from .desktop_drive_problems import truncated_match_error
 from .desktop_drive_takeover import in_flight
 from .desktop_drive_uia import _text as _clip_text, compact_elements, request_uia, uia_supported
 
@@ -21,13 +22,11 @@ class FindIn(BaseModel):
 
 
 INTERACTIVE_ROLES = frozenset({
-    "button", "link", "hyperlink", "menuitem", "tabitem", "combobox", "checkbox",
-    "radiobutton", "edit", "listitem", "treeitem", "splitbutton", "togglebutton",
-    "slider", "spinbutton", "menubar",
+    "button", "link", "hyperlink", "menuitem", "tabitem", "combobox", "checkbox", "radiobutton",
+    "edit", "listitem", "treeitem", "splitbutton", "togglebutton", "slider", "spinbutton", "menubar",
 })
-PASSIVE_ROLES = frozenset({
-    "text", "heading", "static", "document", "pane", "group", "image", "table", "custom",
-})
+PASSIVE_ROLES = frozenset({"text", "heading", "static", "document", "pane", "group", "image",
+                           "table", "custom"})
 
 _ICON_GLYPHS = re.compile("[\ue000-\uf8ff]+")  # Private Use Area: icon-font glyphs inside a label
 # A whole compact `elements` line: Role "Name" (cx,cy) ="value" [flags]
@@ -234,8 +233,9 @@ async def execute_click_element(session, args, *, cached_uia=None):
         if not uia.get("elements_truncated") or "index" in args:
             target = _pick_target(elements, args)
         elif (target := _unique_exact_target(elements, args)) is None:
-            raise SemanticActionError("UI elements truncated; narrow the crop or specify an index",
-                                      code="truncated")
+            matches = [e for _, e in _match_target(elements, args)[0]]
+            msg, code = truncated_match_error(args["name"], matches, compact_elements)
+            raise SemanticActionError(msg, code=code)
     point = {"x": target["cx"], "y": target["cy"]}
     await session.hud("driving", "Click", point)
     await session.command("double" if args.get("double") else "click",
