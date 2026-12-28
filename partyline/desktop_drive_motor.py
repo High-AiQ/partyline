@@ -230,8 +230,12 @@ async def _tick(client, session, settings, objective, result, frame, jpeg, steer
     return outcome, actions
 
 async def run_realtime_motor(client, session, settings, objective, result, *,
-                             on_usage=None, max_ticks=0, show_overlay=True) -> tuple[str, bool]:
-    """Plan and act every tick with no evaluation round-trip; held keys persist between ticks."""
+                             on_usage=None, max_ticks=0, show_overlay=True,
+                             on_action=None) -> tuple[str, bool]:
+    """Plan and act every tick with no evaluation round-trip; held keys persist between ticks.
+
+    `on_action(verb, args, frame)` hears each executed action, in order, with the frame it was planned on.
+    """
     session.realtime_active = True
     ticks, last_seq, last, spent, bad = 0, -1, [], 0.0, 0
     started = hud_at = time.monotonic()
@@ -261,6 +265,8 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
                     continue
                 bad, last = 0, [[a["verb"], a["args"]] for a in actions]
                 result.actions.extend(actions)
+                for action in actions if on_action else ():
+                    on_action(action["verb"], action["args"], frame)
                 del result.actions[:-200]
                 ticks, now = ticks + 1, time.monotonic()
                 spent += now - began

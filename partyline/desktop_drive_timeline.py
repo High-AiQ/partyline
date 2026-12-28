@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from .desktop_drive_commands import MAX_NOTES
 from .desktop_drive_coords import normalize_axis
 from .desktop_drive_tools import TOOL_TO_VERB
@@ -53,6 +55,11 @@ def describe_action(verb: str, args: dict, frame, *, normalized: bool = False) -
 def record_action(timeline: list, verb: str, args: dict, frame, *, normalized: bool = False) -> None:
     timeline.append(describe_action(verb, args, frame, normalized=normalized))
     del timeline[:-MAX_TIMELINE]
+
+
+def recorder(timeline: list, normalized: bool):
+    """`record(verb, args, frame)`, bound to one directive's timeline and coordinate space."""
+    return partial(record_action, timeline, normalized=normalized)
 
 
 def record_note(notes: list, timeline: list, text: str) -> None:

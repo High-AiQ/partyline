@@ -45,6 +45,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
     notes, timeline = (result.notes if goal.include_final_elements else []), []
     limit, failed, evaluate = goal.max_turns or MAX_TURNS, 0, not goal.skip_step_eval
     norm = _coords.uses_normalized_coords(settings.planner_model)
+    record = _timeline.recorder(timeline, norm)
     planner = _goal.stream_options(settings, goal, goal.controls and _goal.uia_available(session))
     decode = _goal.decode_plan_item if goal.controls else _tools.decode_plan_item
     idle_turns, say_nudged, stagnant_nudged, wait_frame, nudge = 0, False, False, False, None
@@ -157,7 +158,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         cached_uia = None if turn_actions else raw_uia
                         if problem := await _act(session, result, verb, args, frame, cached_uia, norm=norm):
                             break
-                        _timeline.record_action(timeline, verb, args, frame, normalized=norm)
+                        record(verb, args, frame)
                         turn_actions.append(guard_action(verb, args, result.actions))
         except Exception as exc:
             if goal.controls and (reason := _problems.stream_error_reason(exc)):
@@ -181,12 +182,12 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
             continue
         failed = 0 if turn_actions else failed
         if handoff and done_summary is None and ask_prompt is None:
+            record("realtime_mode", {"enabled": True}, frame)
             summary, needs_input = await run_realtime_motor(
                 client, session, settings, handoff_obj, result, on_usage=on_usage,
-                show_overlay=not goal.controls)
+                show_overlay=not goal.controls, on_action=record)
             if summary or needs_input:
                 return summary, needs_input
-            _timeline.record_action(timeline, "realtime_mode", {"enabled": True}, frame)
             guard.reset()
             idle_turns, say_nudged, wait_frame, handoff, prev_had_actions = 0, False, False, None, False
             continue
