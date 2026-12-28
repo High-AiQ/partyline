@@ -184,35 +184,41 @@ async def final_screen(session, result, task, goal):
 def planner_jpeg(goal, extra: dict, active_zoom, nudge, jpeg: bytes, *, normalized: bool = False) -> bytes:
     """A lighter JPEG on UIA-rich bounded sub-goal turns without active zoom or nudge.
 
-    Other unzoomed turns of a normalized-coordinate model are capped too, to fit a local context window.
+    Cloud planners keep a sharp 1280px frame. Every unzoomed turn of a normalized-coordinate model is
+    capped, tighter when UIA-rich, to fit a local context window.
     """
     if goal.controls and active_zoom is None and nudge is None and len(extra.get("elements") or ()) >= 10:
-        return _tools.shrink_planner_jpeg(jpeg)
+        if normalized:
+            return _tools.shrink_planner_jpeg(jpeg)
+        return _tools.shrink_planner_jpeg(jpeg, max_long_edge=1280, quality=80)
     if normalized and active_zoom is None:
         return _tools.shrink_planner_jpeg(jpeg, max_long_edge=1280, quality=78)
     return jpeg
 
 
 def stream_options(settings, goal, semantic) -> dict:
-    """Planner tools and system prompt, when they differ from the provider's defaults."""
+    """Planner tools and system prompt, when they differ from the provider's defaults.
+
+    A bounded sub-goal drives forms and pages, so it is not offered the realtime game-motor tools.
+    """
     normalized = _coords.uses_normalized_coords(settings.planner_model)
     if not (goal.controls or semantic or goal.read_only or normalized):
         return {}
-    realtime = realtime_dispatch_ready() and not goal.read_only
+    realtime = realtime_dispatch_ready() and not goal.read_only and not goal.controls
     prompt = planner_grammar(include_realtime=realtime)
     prompt += SUBGOAL_GUIDANCE if goal.controls else ""
     prompt += UIA_GUIDANCE if semantic else ""
     prompt = _coords.normalize_guidance(prompt) if normalized else prompt
-    options = {"system_prompt": prompt}
-    if semantic or goal.read_only or normalized:
-        def adjust(specs):
-            if goal.read_only:
-                specs = tuple(spec for spec in specs if spec[0] in _READ_ONLY_TOOLS)
-            specs = (*specs, *_SEMANTIC_SPECS) if semantic else specs
-            return _coords.adjust_tool_specs_for_normalized(specs) if normalized else specs
-        vendor = settings.planner_model.split(":", 1)[0]
-        options["tools_override"] = _tools.tools_for_vendor(vendor, include_realtime=realtime, adjust=adjust)
-    return options
+
+    def adjust(specs):
+        if goal.read_only:
+            specs = tuple(spec for spec in specs if spec[0] in _READ_ONLY_TOOLS)
+        specs = (*specs, *_SEMANTIC_SPECS) if semantic else specs
+        return _coords.adjust_tool_specs_for_normalized(specs) if normalized else specs
+
+    vendor = settings.planner_model.split(":", 1)[0]
+    return {"system_prompt": prompt, "tools_override": _tools.tools_for_vendor(
+        vendor, include_realtime=realtime, adjust=adjust)}
 
 
 def decode_plan_item(kind, item, width, height, active_overlay, **options):

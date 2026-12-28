@@ -134,6 +134,9 @@ def recovery_nudge(problem: str) -> str:
     elif code == "out_of_range":
         advice = ("index is 0-based and counts only the controls matching that exact name; it is NOT a row "
                   "or position in a menu or list. Retry click_element without index (or with index=0).")
+    elif code == "truncated":
+        advice = ("Pass index=0 (e.g. click_element(name=..., index=0)), narrow crop, or call click(x, y) "
+                  "using the control's (cx, cy) coordinates listed in elements.")
     else:
         advice = ("Do not retry the exact same failed call unchanged — check elements/window and adapt: "
                   "another control, role/index/crop, pixel coordinates, or done/ask.")

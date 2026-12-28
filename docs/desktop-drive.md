@@ -51,8 +51,10 @@ stops the rest of that turn's batch and tells the planner why; three failed turn
 Each turn also lists the last 16 executed steps and notes in order as `completed_so_far`, so the planner does not
 repeat them.
 A turn's first `click_element` resolves against the controls already read for that turn while the frame is
-unchanged and the list is complete, or truncated but the planner passed an explicit `index`; later clicks, and
-any that do not resolve, read the controls again.
+unchanged and the list is complete, or truncated but the planner passed an explicit `index` or a name that
+exactly equals one listed control's label (passive text may share it); later clicks, and any that do not
+resolve, read the controls again.
+Sub-goal planners are not offered `realtime_mode` or the other realtime motor tools.
 A turn runs at most 8 desktop actions, enough to fill several visible form fields at once.
 When the last turn ran no action and the screen has not changed since its controls were read, the result's
 `window` and `elements` come from that reading; otherwise the screen settles and is read again.

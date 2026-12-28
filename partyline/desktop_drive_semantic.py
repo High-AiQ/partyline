@@ -29,7 +29,6 @@ PASSIVE_ROLES = frozenset({
     "text", "heading", "static", "document", "pane", "group", "image", "table", "custom",
 })
 
-
 _ICON_GLYPHS = re.compile("[\ue000-\uf8ff]+")  # Private Use Area: icon-font glyphs inside a label
 # A whole compact `elements` line: Role "Name" (cx,cy) ="value" [flags]
 _COMPACT_LINE = re.compile(
@@ -176,31 +175,34 @@ def _match_target(elements, args):
     return ranked, role
 
 
+def _sole_control(matches, role):
+    """The only match, or the only interactive one when all the rest are passive text; else None."""
+    if len(matches) > 1 and role is None and all(_role_tier(e) != 1 for e in matches):
+        matches = [e for e in matches if _role_tier(e) == 0]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _unique_exact_target(elements, args):
+    """The one control whose name matches exactly, or None; safe to click even on a truncated list."""
+    ranked, role = _match_target(elements, args)
+    return _sole_control([e for rank, e in ranked if rank == 0], role)
+
+
 def _pick_target(elements, args):
     """The one control to click, or a SemanticActionError saying why there is none."""
     ranked, role = _match_target(elements, args)
     matches = [e for _, e in ranked]
     if not matches:
         raise SemanticActionError(f"No clickable element matching {args['name']!r}", code="no_match")
-    index = args.get("index")
-    if index is None and len(matches) > 1:
-        exact = [e for r, e in ranked if r == 0]
-        top_rank = ranked[0][0]
-        top = [e for r, e in ranked if r == top_rank]
-        if len(exact) == 1:
-            matches = exact
-        elif role is None and len(top) > 1:
-            interactive = [e for e in top if _text(e.get("role")) in INTERACTIVE_ROLES]
-            others = [e for e in top if _text(e.get("role")) not in INTERACTIVE_ROLES]
-            if (len(interactive) == 1 and others
-                    and all(_text(e.get("role")) in PASSIVE_ROLES for e in others)):
-                matches = interactive
-        if len(matches) > 1:
-            candidates = "; ".join(compact_elements(matches[:5]))
-            raise SemanticActionError(f"Ambiguous match for {args['name']!r} ({len(matches)} matches): "
-                                      f"{candidates}. Specify index or role.", code="ambiguous")
-    index = index if index is not None else 0
-    if index >= len(matches):
+    if "index" not in args and len(matches) > 1:
+        top = [e for rank, e in ranked if rank == ranked[0][0]]
+        # A lone partial match among weaker ones stays ambiguous; a lone exact one does not.
+        if (len(top) > 1 or ranked[0][0] == 0) and (sole := _sole_control(top, role)):
+            return sole
+        candidates = "; ".join(compact_elements(matches[:5]))
+        raise SemanticActionError(f"Ambiguous match for {args['name']!r} ({len(matches)} matches): "
+                                  f"{candidates}. Specify index or role.", code="ambiguous")
+    if (index := args.get("index", 0)) >= len(matches):
         raise SemanticActionError(f"Match index {index} out of range (found {len(matches)})",
                                   code="out_of_range")
     return matches[index]
@@ -209,13 +211,13 @@ def _pick_target(elements, args):
 def _cached_target(uia, args):
     """The control resolved from the turn's own snapshot, or None to ask the helper again.
 
-    A truncated snapshot cannot prove a match unique, so it settles only a click whose caller chose an
-    index; every failure is judged on a fresh, larger one.
+    A truncated snapshot may omit other matches, so it settles only a unique exact name or a click whose
+    caller chose an index; every failure is judged on a fresh, larger one.
     """
     if not uia or uia.get("elements_error") or args.get("crop") is not None:
         return None
     if uia.get("elements_truncated") and "index" not in args:
-        return None
+        return _unique_exact_target(uia.get("elements", []), args)
     try:
         return _pick_target(uia.get("elements", []), args)
     except SemanticActionError:
@@ -229,10 +231,11 @@ async def execute_click_element(session, args, *, cached_uia=None):
     if target is None:
         uia = await request_uia(session, max_elements=250, crop=args.get("crop"))
         elements = _elements(uia)
-        if uia.get("elements_truncated") and "index" not in args:
+        if not uia.get("elements_truncated") or "index" in args:
+            target = _pick_target(elements, args)
+        elif (target := _unique_exact_target(elements, args)) is None:
             raise SemanticActionError("UI elements truncated; narrow the crop or specify an index",
                                       code="truncated")
-        target = _pick_target(elements, args)
     point = {"x": target["cx"], "y": target["cy"]}
     await session.hud("driving", "Click", point)
     await session.command("double" if args.get("double") else "click",

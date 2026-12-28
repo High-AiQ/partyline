@@ -250,7 +250,9 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
         for cached, args, reused in (
                 (snapshot(1), {}, True), (snapshot(1), {"name": 'Button "Save" (1,5)'}, True),
                 (None, {}, False), ({}, {}, False), (snapshot(), {}, False),
-                (snapshot(1, elements_truncated=True), {}, False),
+                (snapshot(1, elements_truncated=True), {}, True),
+                (snapshot(1, elements_truncated=True), {"name": "Sav"}, False),
+                (snapshot(1, 2, elements_truncated=True), {}, False),
                 (snapshot(1, elements_truncated=True), {"index": 0}, True),
                 (snapshot(1, 2, elements_truncated=True), {"index": 0}, True),
                 (snapshot(1, elements_truncated=True), {"index": 1}, False),
@@ -271,11 +273,31 @@ class SemanticTests(unittest.IsolatedAsyncioTestCase):
 
         session = unittest.mock.Mock(device={"capabilities": ["drive_uia"]}, owner=object(), stopped=False)
         session.hud, session.command = AsyncMock(), AsyncMock()
-        truncated = {"elements": [{"name": "Open", "cx": 1, "cy": 2}], "elements_truncated": True}
-        with patch("partyline.desktop_drive_semantic.request_uia", new=AsyncMock(return_value=truncated)):
-            with self.assertRaisesRegex(SemanticActionError, "truncated"):
-                await execute_click_element(session, {"name": "Open"})
+        def control(role, name, x):
+            return {"role": role, "name": name, "cx": x, "cy": 2}
+
+        truncated = {"elements_truncated": True, "elements": [
+            control("Text", "Open", 1), control("Button", "Open", 2), control("Button", "Open file", 3),
+            control("Button", "Close", 4), control("Link", "Close", 5),
+            control("Text", "Total", 6), control("Text", "Total", 7), control("Button", "Save", 8)]}
+        request = AsyncMock(return_value=truncated)
+        with patch("partyline.desktop_drive_semantic.request_uia", new=request):
+            for args in ({"name": "Missing"}, {"name": "Open f"}, {"name": "Close"}, {"name": "Total"}):
+                for cached in (None, truncated):
+                    with self.subTest(args):
+                        with self.assertRaises(SemanticActionError) as caught:
+                            await execute_click_element(session, args, cached_uia=cached)
+                        self.assertEqual(caught.exception.code, "truncated")
             session.command.assert_not_awaited()
+            # A unique exact name resolves, from the turn's own snapshot without another request.
+            for args, x in (({"name": "Save"}, 8), ({"name": "Open"}, 2),
+                            ({"name": "Open", "role": "Text"}, 1),
+                            ({"name": "Close", "role": "Link"}, 5), ({"name": 'Link "Close" (5,2)'}, 5)):
+                for cached, requests in ((None, 1), (truncated, 0)):
+                    with self.subTest(args, requests=requests):
+                        request.reset_mock()
+                        hit = await execute_click_element(session, args, cached_uia=cached)
+                        self.assertEqual((hit["x"], request.await_count), (x, requests))
             clock = SimpleNamespace(monotonic=unittest.mock.Mock(side_effect=[0, 0, 0, 1]))
             with patch("partyline.desktop_drive_semantic.time", clock):
                 with self.assertRaisesRegex(SemanticActionError, "Timed out waiting for gone"):

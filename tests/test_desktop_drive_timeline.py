@@ -18,17 +18,17 @@ from tests.test_desktop_drive_engine import EngineTestCase, frame
 
 
 class PlannerJpegTests(unittest.TestCase):
-    def test_planner_jpeg_caps_unzoomed_frames_of_normalized_models(self):
+    def test_planner_jpeg_caps_rich_frames_and_unzoomed_frames_of_normalized_models(self):
         def jpeg(width, height):
             Image.new("RGB", (width, height), "navy").save(buf := io.BytesIO(), "JPEG")
             return buf.getvalue()
 
-        large, small = jpeg(3840, 2160), jpeg(1280, 720)
+        large, full, small = jpeg(3840, 2160), jpeg(1920, 1080), jpeg(1280, 720)
         rich, zoom = {"elements": ["x"] * 10}, (b"crop", {})
         goal = SubGoal(controls=True)
         for name, bound, extra, active_zoom, nudge, normalized, size in (
             ("rich", goal, rich, None, None, True, (1024, 576)),
-            ("rich native", goal, rich, None, None, False, (1024, 576)),
+            ("rich native", goal, rich, None, None, False, (1280, 720)),
             ("nudge", goal, rich, None, "retry", True, (1280, 720)),
             ("few controls", goal, {}, None, None, True, (1280, 720)),
             ("voice", SubGoal(), {}, None, None, True, (1280, 720)),
@@ -39,6 +39,10 @@ class PlannerJpegTests(unittest.TestCase):
                 out = planner_jpeg(bound, extra, active_zoom, nudge, large, normalized=normalized)
                 self.assertEqual(Image.open(io.BytesIO(out)).size, size)
         self.assertIs(planner_jpeg(goal, {}, None, None, small, normalized=True), small)
+        self.assertIs(planner_jpeg(goal, rich, None, None, small), small)
+        for source, normalized, size in ((full, False, (1280, 720)), (small, True, (1024, 576))):
+            out = planner_jpeg(goal, rich, None, None, source, normalized=normalized)
+            self.assertEqual(Image.open(io.BytesIO(out)).size, size)
 
 
 class MetaTurnTests(EngineTestCase):

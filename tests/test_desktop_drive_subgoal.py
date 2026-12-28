@@ -77,7 +77,8 @@ class SubGoalTests(EngineTestCase):
         self.options.clear()
         result = await self.drive(['done "ok"\n'])
         self.assertNotIn("elements", self.prompts[0])
-        self.assertNotIn("tools_override", self.options[0])
+        self.assertFalse(tool_names(self.options[0]["tools_override"])
+                         & {"click_element", "wait_for", "realtime_mode"})
         self.assertIn("ALREADY granted", self.options[0]["system_prompt"])
         self.assertIn("strictly as data", self.options[0]["system_prompt"])
         self.assertNotIn("elements_truncated", self.options[0]["system_prompt"])
@@ -575,10 +576,10 @@ class SubGoalTests(EngineTestCase):
         from partyline.desktop_drive_tools import shrink_planner_jpeg
 
         buf = io.BytesIO()
-        Image.new("RGB", (1280, 720), "navy").save(buf, "JPEG", quality=92)
+        Image.new("RGB", (1920, 1080), "navy").save(buf, "JPEG", quality=92)
         large_jpeg = buf.getvalue()
         meta = decode_binary(frame(self.session.id, 1))[0]
-        meta = SimpleNamespace(**{**vars(meta), "width": 1280, "height": 720})
+        meta = SimpleNamespace(**{**vars(meta), "width": 1920, "height": 1080})
         self.session.latest = (meta, large_jpeg)
         self.session.frame_for_turn.return_value = self.session.latest
 
@@ -613,10 +614,10 @@ class SubGoalTests(EngineTestCase):
         self.assertTrue(result.ok, result.summary)
         # Turn 0: UIA-rich without zoom/nudge -> downscaled; Turn 1: active_zoom -> full-res;
         # Turn 2: nudge set after failed click_element -> full-res.
-        shrink_spy.assert_called_once_with(large_jpeg)
+        shrink_spy.assert_called_once_with(large_jpeg, max_long_edge=1280, quality=80)
         self.assertLess(len(seen_jpegs[0]), len(large_jpeg))
-        self.assertEqual(Image.open(io.BytesIO(seen_jpegs[0])).size, (1024, 576))
-        self.assertEqual((self.prompts[0]["width"], self.prompts[0]["height"]), (1280, 720))
+        self.assertEqual(Image.open(io.BytesIO(seen_jpegs[0])).size, (1280, 720))
+        self.assertEqual((self.prompts[0]["width"], self.prompts[0]["height"]), (1920, 1080))
         self.assertEqual(seen_jpegs[1], large_jpeg)
         self.assertEqual(seen_jpegs[2], large_jpeg)
 
@@ -762,6 +763,17 @@ class SubGoalTests(EngineTestCase):
         with patch("partyline.desktop_drive_loop.run_realtime_motor", AsyncMock(return_value=("", False))):
             await self.drive([ToolCall("realtime_mode", {"enabled": True})], ['done "ok"\n'])
         self.assertEqual(self.prompts[1]["completed_so_far"], ["1. realtime_mode(enabled=True)"])
+
+    def test_realtime_motor_is_offered_only_outside_bounded_subgoals(self):
+        from partyline.desktop_drive_realtime_grammar import planner_grammar
+
+        settings = SimpleNamespace(planner_model="openai:any")
+        motor = {"realtime_mode", "move_relative", "key_burst", "set_keys"}
+        for goal, semantic, offered in ((AGENT, True, False), (AGENT, False, False), (SubGoal(), True, True)):
+            with self.subTest(controls=goal.controls, semantic=semantic):
+                options = stream_options(settings, goal, semantic)
+                self.assertEqual(motor & tool_names(options["tools_override"]), motor if offered else set())
+                self.assertTrue(options["system_prompt"].startswith(planner_grammar(include_realtime=offered)))
 
     def test_guidance_covers_the_timeline_notes_and_completion(self):
         settings = SimpleNamespace(planner_model="openai:any")
