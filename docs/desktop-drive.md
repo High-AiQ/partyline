@@ -139,7 +139,10 @@ over blind `wait` chains. Optional `crop` (`{x, y, width, height}`, centred on `
 **`desktop_find(query, role?, exact?, crop?, limit?)`** searches visible accessibility controls by
 text and optional role/crop without taking a screenshot or dumping every control, returning
 `window`, `matches` (with exact `(cx, cy)` click coordinates), `total_matches`, and
-`elements_truncated` (MCP passes `compact: true`).
+`elements_truncated` (MCP passes `compact: true`). When `elements_truncated` is true and a target
+control is missing from a `desktop_look`/`desktop_act` snapshot's `elements`, call
+`desktop_find(query=...)` (searches up to 250 controls with zero image tokens) or
+`desktop_look(include_image=false, max_elements=250)` before taking a cropped screenshot.
 
 Over MCP the JPEG is returned as a native `image` content block next to the compact JSON text, never as
 base64 inside the text or telemetry. MCP also applies a per-session response diet:
@@ -345,4 +348,9 @@ visible viewport (or requested `crop`) so off-screen elements are excluded. If c
 the problem and the screenshot remains available. Older helpers return the screenshot
 without these fields. Set `include_elements` to false to skip the request.
 MCP may return fewer controls to keep its response within the client size limit;
-`elements_truncated` indicates that controls were omitted.
+`elements_truncated` indicates that controls were omitted. For browsers (when a `Document`
+is present), child-window dialogs come first, followed by page content, focused chrome
+controls, the address bar, and a capped slice of remaining chrome; native apps use
+breadth-first order. If `elements_truncated` is true and a target control is missing from
+`elements`, call `desktop_find(query=...)` or `desktop_look(include_image=false, max_elements=250)`
+before taking a cropped screenshot.

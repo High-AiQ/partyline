@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 import threading
 
-from partyline_helper import drive_uia, drive_uia_com, drive_uia_jobs
+from partyline_helper import drive_uia, drive_uia_com, drive_uia_jobs, drive_uia_rank
 from partyline_helper.drive_capture import Geometry
 from partyline_helper.drive_session import MESSAGES, Drive
 from partyline_helper.drive_uia import NOT_WINDOWS, READ_FAILED, Node, read_foreground_elements
@@ -15,6 +15,7 @@ from partyline_helper.client import Session
 
 BUTTON, EDIT, TEXT, PANE, GROUP = 50000, 50004, 50020, 50033, 50026
 CHECK, DOC, WINDOW, LIST = 50002, 50030, 50032, 50008
+COMBO, ITEM, MENU, MENU_ITEM = 50003, 50007, 50009, 50011
 GEO = Geometry(monitor_left=0, monitor_top=0, monitor_width=1000, monitor_height=500, width=1000, height=500)
 
 
@@ -338,6 +339,140 @@ class PriorityTests(unittest.TestCase):
                               max_elements=250)
         self.assertTrue(truncated)
         self.assertLess(sum(len(json.dumps(i)) + 2 for i in fat), drive_uia.MAX_BYTES - drive_uia.ENVELOPE)
+
+
+class PopupPriorityTests(unittest.TestCase):
+    """Popups appended after a page that alone exceeds the element limit."""
+    URL = "https://example.test/"
+    BACKGROUND = [f"b{n}" for n in range(150)]
+
+    def grid(self, count=150, prefix="b", kind=CHECK, **fields):
+        return [node(kind, name=f"{prefix}{n}", rect=(10 + n % 15 * 40, 70 + n // 15 * 20,
+                                                      40 + n % 15 * 40, 85 + n // 15 * 20), **fields)
+                for n in range(count)]
+
+    def options(self, kind=ITEM, count=3, prefix="o", focused=None):
+        return tuple(node(kind, name=f"{prefix}{n}", rect=(710, 110 + n * 5, 890, 114 + n * 5),
+                          focused=n == focused) for n in range(count))
+
+    def popup(self, kind, children, **fields):
+        return node(kind, name=fields.pop("name", ""), rect=(700, 80, 900, 480), children=tuple(children),
+                    **fields)
+
+    def page(self, *extra, background=None, cut_off=True, **options):
+        """Names in order for a dense page whose last children are `extra`."""
+        children = (*(self.grid() if background is None else background), *extra)
+        document = node(DOC, name=self.URL, rect=(0, 60, 1000, 500), children=children)
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=(
+            node(EDIT, name="Address", rect=(300, 30, 700, 50)),))
+        items, truncated = tree(bar, document, **options)
+        self.assertEqual(truncated, cut_off)
+        return [i["name"] for i in items]
+
+    def test_a_dense_page_without_a_popup_keeps_reading_order(self):
+        self.assertEqual(self.page(), [self.URL, *self.BACKGROUND[:119]])
+
+    def test_an_open_menu_at_the_end_of_a_dense_page_comes_first(self):
+        heading = node(TEXT, name="Actions", rect=(710, 90, 890, 105))
+        names = self.page(self.popup(MENU, (heading, *self.options(MENU_ITEM))))
+        self.assertEqual(names, ["Actions", "o0", "o1", "o2", self.URL, *self.BACKGROUND[:115]])
+        loose = self.page(*self.options(MENU_ITEM))  # a menu item needs no Menu parent
+        self.assertEqual(loose[:4], ["o0", "o1", "o2", self.URL])
+
+    def test_a_submenu_beside_its_parent_menu_is_not_clipped_by_it(self):
+        flyout = node(MENU, name="", rect=(900, 80, 990, 200), children=(
+            node(MENU_ITEM, name="nested", rect=(905, 90, 985, 110)),
+            node(MENU_ITEM, name="scrolled out", rect=(905, 300, 985, 320))))
+        parent = node(MENU_ITEM, name="more", rect=(710, 90, 890, 105), children=(flyout,))
+        names = self.page(self.popup(MENU, (parent,)))
+        self.assertEqual(names[:3], ["more", "nested", self.URL])
+
+    def test_a_submenu_is_still_clipped_by_a_list_or_dialog_between_the_menus(self):
+        flyout = node(MENU, name="", rect=(700, 80, 990, 480), children=(
+            node(MENU_ITEM, name="inside", rect=(710, 110, 890, 130)),
+            node(MENU_ITEM, name="outside", rect=(710, 300, 890, 320))))
+        for kind in (LIST, WINDOW):
+            between = node(kind, name="", rect=(700, 80, 900, 200), children=(flyout,))
+            names = self.page(self.popup(MENU, (between,)))
+            self.assertIn("inside", names)
+            self.assertNotIn("outside", names)
+
+    def test_the_walk_keeps_its_default_shape_and_the_module_its_ranking_names(self):
+        root = Node(control_type=PANE, rect=(0, 0, 1000, 500), children=self.options(MENU_ITEM, count=1))
+        ((item, dialog, page),), document, truncated = drive_uia.collect(root, GEO, None, None)
+        self.assertEqual(item["name"], "o0")
+        self.assertFalse(any((dialog, page, document, truncated)))
+        items, *_ = drive_uia.prioritise([(item, dialog, page)], 5)
+        self.assertEqual(items, [item])
+        for name in ("bare", "address_bar", "MIN_CHROME", "MAX_CHROME", "MIN_PAGE", "INTERACTIVE",
+                     "CONTAINERS"):
+            self.assertIs(getattr(drive_uia, name), getattr(drive_uia_rank, name))
+
+    def test_only_an_expanded_combo_box_is_promoted_with_its_options(self):
+        def combo(expand):
+            return self.popup(COMBO, (self.popup(LIST, self.options()),), name="combo", expand=expand)
+        self.assertEqual(self.page(combo(1))[:5], ["combo", "o0", "o1", "o2", self.URL])
+        self.assertEqual(self.page(combo(0)), [self.URL, *self.BACKGROUND[:119]])
+
+    def test_only_a_list_holding_the_focus_is_promoted(self):
+        static = self.popup(LIST, self.options(prefix="static"))
+        for active in (self.popup(LIST, self.options(focused=1)),
+                       self.popup(LIST, self.options(), focused=True)):
+            names = self.page(static, active)
+            self.assertEqual(names, ["o0", "o1", "o2", self.URL, *self.BACKGROUND[:116]])
+        few = self.page(static, background=self.grid(20), max_elements=22)
+        self.assertEqual(few, [self.URL, *self.BACKGROUND[:20], "static0"])
+
+    def test_a_small_popover_with_a_focused_filter_and_options_is_promoted(self):
+        search = node(EDIT, name="Filter", rect=(710, 90, 890, 105), focused=True)
+        for kind in (PANE, GROUP, 50025):
+            names = self.page(self.popup(kind, (search, self.popup(LIST, self.options()))))
+            self.assertEqual(names[:5], ["Filter", "o0", "o1", "o2", self.URL])
+        plain = self.page(self.popup(PANE, (search, *self.options(CHECK))))  # nothing to choose from
+        self.assertEqual(plain, [self.URL, *self.BACKGROUND[:118], "Filter"])
+
+    def test_a_container_past_the_popover_size_stays_in_page_order(self):
+        search = node(EDIT, name="Filter", rect=(710, 90, 890, 105), focused=True)
+        limit = drive_uia_rank.POPUP_CONTAINER_MAX
+        at_limit = self.page(self.popup(PANE, (search, *self.options(count=limit - 1))))
+        self.assertEqual(at_limit[:2], ["Filter", "o0"])
+        self.assertEqual(at_limit[limit], self.URL)
+        wide = self.popup(PANE, (search, *self.options(count=limit)))
+        self.assertEqual(self.page(wide), [self.URL, *self.BACKGROUND[:118], "Filter"])
+        zoomed = self.page(wide, cut_off=False, crop={"x": 700, "y": 100, "width": 160, "height": 120})
+        self.assertIn("o0", zoomed)
+        self.assertEqual(zoomed[0], self.URL)  # a crop does not make the wrapper small
+
+    def test_a_wrapper_around_a_document_or_an_unread_subtree_is_not_a_popover(self):
+        search = node(EDIT, name="Filter", rect=(710, 90, 890, 105), focused=True)
+        document = node(DOC, name=self.URL, rect=(0, 60, 1000, 500), children=(search, *self.options()))
+        tab = node(name="tab", rect=(5, 5, 15, 25))
+        items, _ = tree(node(PANE, name="", rect=(0, 0, 1000, 500), children=(tab, document)))
+        self.assertEqual([i["name"] for i in items], [self.URL, "Filter", "o0", "o1", "o2", "tab"])
+        names = self.page(self.popup(PANE, (search, *self.options()), cut=True))
+        self.assertEqual(names[0], self.URL)
+
+    def test_a_dialog_stays_ahead_of_a_popup(self):
+        dialog = node(WINDOW, name="Confirm", rect=(300, 200, 600, 400), children=(
+            node(name="OK", rect=(320, 350, 380, 380)),))
+        names = self.page(self.popup(MENU, self.options(MENU_ITEM)), dialog)
+        self.assertEqual(names[:5], ["OK", "o0", "o1", "o2", self.URL])
+
+    def test_page_popup_controls_count_towards_the_chrome_cap(self):
+        bar = node(PANE, name="", rect=(0, 0, 1000, 60), children=tuple(
+            node(name=f"tab{n}", rect=(5 + n * 11, 5, 15 + n * 11, 25)) for n in range(30)))
+        document = node(DOC, name=self.URL, rect=(0, 60, 1000, 500), children=(
+            *self.grid(2), self.popup(MENU, self.options(MENU_ITEM))))
+        names = [i["name"] for i in tree(bar, document)[0]]
+        self.assertEqual(names[:6], ["o0", "o1", "o2", self.URL, "b0", "b1"])
+        self.assertEqual(len(names), 6 + drive_uia_rank.MAX_CHROME)
+
+    def test_a_native_app_puts_an_open_menu_first_and_keeps_the_focus(self):
+        background = self.grid()
+        background[140].focused = True
+        items, truncated = tree(*background, self.popup(MENU, self.options(MENU_ITEM)))
+        self.assertTrue(truncated)
+        self.assertEqual([i["name"] for i in items], ["o0", "o1", "o2", *self.BACKGROUND[:116], "b140"])
 
 
 class CropAndBudgetTests(unittest.TestCase):
