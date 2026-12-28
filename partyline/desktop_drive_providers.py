@@ -11,10 +11,10 @@ from urllib.parse import quote, urlsplit, urlunsplit
 from .desktop_drive_coords import uses_normalized_coords
 from .desktop_drive_realtime_grammar import planner_grammar, realtime_dispatch_ready
 from .desktop_drive_settings import key_for
-from .desktop_drive_stream_parser import OPENAI_RESPONSE_ERRORS, StreamParser
+from .desktop_drive_stream_parser import OPENAI_RESPONSE_ERRORS, PlannerStreamError, StreamParser
 from .desktop_drive_tools import tools_for_vendor
 
-__all__ = ["MissingProviderKeyError", "OPENAI_RESPONSE_ERRORS", "stream_plan"]
+__all__ = ["MissingProviderKeyError", "OPENAI_RESPONSE_ERRORS", "PlannerStreamError", "stream_plan"]
 
 
 class MissingProviderKeyError(ValueError):
@@ -179,7 +179,15 @@ async def stream_plan(
                             if data == "[DONE]":
                                 completed = True
                                 break
-                            items, done = parser.feed(json.loads(data), event_name)
+                            try:
+                                event = json.loads(data)
+                            except json.JSONDecodeError as exc:
+                                raise PlannerStreamError(
+                                    "invalid planner stream event", reason="bad_sse_json") from exc
+                            if not isinstance(event, dict):
+                                raise PlannerStreamError(
+                                    "invalid planner stream event", reason="bad_sse_json")
+                            items, done = parser.feed(event, event_name)
                             if done:
                                 _emit_usage(on_usage, parser.usage_dict() or {})
                                 usage_pending = False
@@ -206,7 +214,7 @@ async def stream_plan(
                                             break
                     raise
             if parser.has_pending_tools() or (vendor == "openai" and not completed):
-                raise ValueError("planner stream truncated")
+                raise PlannerStreamError("planner stream truncated", reason="stream_truncated")
             if usage_pending:
                 _emit_usage(on_usage, parser.usage_dict() or {})
                 usage_pending = False

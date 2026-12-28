@@ -2,11 +2,33 @@
 
 from __future__ import annotations
 
+import httpx
+
 _REASONS = {
     "unknown tool": "unknown_tool", "invalid coordinate": "bad_coord", "invalid button": "bad_button",
     "invalid key": "bad_key", "invalid wait": "bad_wait", "invalid numeric argument": "bad_wait",
     "invalid scroll": "bad_scroll", "invalid zoom": "bad_zoom", "invalid text argument": "bad_text",
 }
+STREAM_ERROR_REASONS = frozenset({
+    "stream_error",
+    "bad_finish_length",
+    "bad_finish_filter",
+    "bad_finish_other",
+    "bad_tool_args_json",
+    "bad_tool_args_type",
+    "bad_tool_args_size",
+    "turn_too_large",
+    "stream_truncated",
+    "bad_sse_json",
+})
+
+
+class PlannerStreamError(ValueError):
+    """Stream parsing or framing error carrying a fixed privacy-safe reason code."""
+
+    def __init__(self, message: str, *, reason: str = "stream_error"):
+        self.reason = reason if reason in STREAM_ERROR_REASONS else "stream_error"
+        super().__init__(message)
 
 
 class StepProblem(str):
@@ -48,3 +70,36 @@ def invalid_tool_problem(name: str, specs) -> StepProblem:
     other = " or use click_element(name=...) when elements lists the control" if "click" in name else ""
     return StepProblem(f"Invalid {name} tool arguments: {name} requires {fields}. "
                        f"Retry with valid arguments{other}.", code="invalid")
+
+
+def stream_error_reason(exc: Exception) -> str | None:
+    """Return an allowlisted stream error reason, or None for other exceptions."""
+    if isinstance(exc, PlannerStreamError):
+        return exc.reason if exc.reason in STREAM_ERROR_REASONS else "stream_error"
+    if isinstance(exc, ValueError) and str(exc) == "planner turn too large":
+        return "turn_too_large"
+    return None
+
+
+def stream_error_problem(reason: str) -> StepProblem:
+    """Actionable recoverable problem for a planner stream error on a bounded sub-goal."""
+    safe = reason if reason in STREAM_ERROR_REASONS else "stream_error"
+    return StepProblem(
+        f"Planner returned malformed or truncated tool call output ({safe}). "
+        "Emit a concise, valid JSON tool call (e.g. click_element(name=...) or click(x, y)) and retry.",
+        code="invalid",
+    )
+
+
+def execute_error(exc: Exception, planner_vendor: str | None, failure: str, logger) -> str:
+    """Log a privacy-safe error line for execute() and return the user-facing summary."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return (f"Planner {planner_vendor} returned HTTP {exc.response.status_code}. "
+                "Check the model ID and provider account." if planner_vendor else failure)
+    if isinstance(exc, httpx.HTTPError):
+        logger.warning("desktop drive error type=%s reason=transport", type(exc).__name__)
+        return (f"Planner {planner_vendor} connection failed ({type(exc).__name__})."
+                if planner_vendor else failure)
+    reason = stream_error_reason(exc) if isinstance(exc, PlannerStreamError) else "unexpected"
+    logger.warning("desktop drive error type=%s reason=%s", type(exc).__name__, reason)
+    return failure

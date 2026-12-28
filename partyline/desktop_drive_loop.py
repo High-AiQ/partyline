@@ -6,16 +6,16 @@ from contextlib import aclosing
 
 import httpx
 
-from . import (desktop_drive_coords as _coords, desktop_drive_stt as _stt,
-               desktop_drive_subgoal as _goal, desktop_drive_tools as _tools)
+from . import (desktop_drive_coords as _coords, desktop_drive_problems as _problems,
+               desktop_drive_stt as _stt, desktop_drive_subgoal as _goal, desktop_drive_tools as _tools)
 from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
 from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, check_mid_batch, guard_action,
                                   handle_problem, log_turn, resolve_post_turn)
 from .desktop_drive_instant import instant
-from .desktop_drive_motor import (
-    SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
-    idle_said as _idle_said, pause_for_input, run_realtime_motor, same_reply as _same_reply, supervisor_lease)
+from .desktop_drive_motor import (SafeFailure as _SafeFailure, clip_overlay as _clip_overlay,
+                                  finish_step as _finish_step, idle_said as _idle_said, pause_for_input,
+                                  run_realtime_motor, same_reply as _same_reply, supervisor_lease)
 from .desktop_drive_providers import MissingProviderKeyError, stream_plan
 from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import transcribe
@@ -140,8 +140,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                     elif verb == "zoom":
                         src = session.latest[1] if session.latest is not None else jpeg
                         try:
-                            pending_zoom = _tools.crop_roi_jpeg(src, args["x"], args["y"], args["width"],
-                                                                args["height"], frame.width, frame.height)
+                            args_z = (args["x"], args["y"], args["width"], args["height"])
+                            pending_zoom = _tools.crop_roi_jpeg(src, *args_z, frame.width, frame.height)
                         except ValueError as exc:
                             raise _SafeFailure("Could not zoom into the current screen frame.") from exc
                         meta_steps += 1
@@ -163,8 +163,12 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                             break
                         turn_actions.append(guard_action(verb, args, result.actions))
         except Exception as exc:
-            problem = _goal.exc_problem(exc) if problem is None else problem
-            raise
+            if goal.controls and (reason := _problems.stream_error_reason(exc)):
+                logger.warning("desktop drive stream error reason=%s", reason)
+                problem = _problems.stream_error_problem(reason) if problem is None else problem
+            else:
+                problem = _goal.exc_problem(exc) if problem is None else problem
+                raise
         finally:
             log_turn(logger, turn, turn_verbs, len(turn_actions), _goal.problem_code(problem))
         prev_had_actions = bool(turn_actions)
@@ -285,12 +289,9 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False,
     except MissingProviderKeyError as exc:
         result.status = "error"
         result.summary = f"Missing API key for {exc.vendor} on the server. Check Settings → Desktop Drive."
-    except httpx.HTTPStatusError as exc:
+    except Exception as exc:
         result.status = "error"
-        result.summary = (f"Planner {planner_vendor} returned HTTP {exc.response.status_code}. "
-                          "Check the model ID and provider account." if planner_vendor else failure)
-    except Exception:
-        result.status, result.summary = "error", failure
+        result.summary = _problems.execute_error(exc, planner_vendor, failure, logger)
     finally:
         result.user_clicks = session.breadcrumbs()
         await session.release_keys()
