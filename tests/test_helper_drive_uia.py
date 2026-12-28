@@ -387,6 +387,27 @@ class PopupPriorityTests(unittest.TestCase):
         names = self.page(self.popup(MENU, (parent,)))
         self.assertEqual(names[:3], ["more", "nested", self.URL])
 
+    def test_a_submenu_is_still_clipped_by_a_list_or_dialog_between_the_menus(self):
+        flyout = node(MENU, name="", rect=(700, 80, 990, 480), children=(
+            node(MENU_ITEM, name="inside", rect=(710, 110, 890, 130)),
+            node(MENU_ITEM, name="outside", rect=(710, 300, 890, 320))))
+        for kind in (LIST, WINDOW):
+            between = node(kind, name="", rect=(700, 80, 900, 200), children=(flyout,))
+            names = self.page(self.popup(MENU, (between,)))
+            self.assertIn("inside", names)
+            self.assertNotIn("outside", names)
+
+    def test_the_walk_keeps_its_default_shape_and_the_module_its_ranking_names(self):
+        root = Node(control_type=PANE, rect=(0, 0, 1000, 500), children=self.options(MENU_ITEM, count=1))
+        ((item, dialog, page),), document, truncated = drive_uia.collect(root, GEO, None, None)
+        self.assertEqual(item["name"], "o0")
+        self.assertFalse(any((dialog, page, document, truncated)))
+        items, *_ = drive_uia.prioritise([(item, dialog, page)], 5)
+        self.assertEqual(items, [item])
+        for name in ("bare", "address_bar", "MIN_CHROME", "MAX_CHROME", "MIN_PAGE", "INTERACTIVE",
+                     "CONTAINERS"):
+            self.assertIs(getattr(drive_uia, name), getattr(drive_uia_rank, name))
+
     def test_only_an_expanded_combo_box_is_promoted_with_its_options(self):
         def combo(expand):
             return self.popup(COMBO, (self.popup(LIST, self.options()),), name="combo", expand=expand)

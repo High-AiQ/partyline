@@ -12,7 +12,9 @@ from concurrent.futures import Future
 from dataclasses import dataclass
 
 from .drive_uia_jobs import job_queue
-from .drive_uia_rank import CONTAINERS, INTERACTIVE, Visit, popup_flags, prioritise, prioritise_native
+from .drive_uia_rank import (  # noqa: F401 - the ranking names stay importable from here
+    CONTAINERS, INTERACTIVE, MAX_CHROME, MIN_CHROME, MIN_PAGE, Visit, address_bar, bare, popup_flags,
+    prioritise, prioritise_native)
 
 NOT_WINDOWS = "UI Automation is only available on Windows"
 READ_FAILED = "Could not read UI elements"
@@ -119,24 +121,27 @@ def element(node, role, geometry, crop, clip=None):
     return item
 
 
-def collect(root, geometry, crop, deadline):
+def collect(root, geometry, crop, deadline, *, popups=False):
     """Breadth-first walk with node and time caps, carrying each container's viewport down to its
-    descendants. Returns ([(item, in_dialog, in_page, in_popup)], has_document, truncated)."""
-    queue = deque([(root, monitor_rect(geometry), None, False, False, -1)])
+    descendants. Returns ([(item, in_dialog, in_page)], has_document, truncated); with `popups`, each
+    entry also ends with in_popup."""
+    screen = monitor_rect(geometry)
+    queue = deque([(root, screen, screen, False, False, -1)])
     visits, found, document, truncated = [], [], False, root.cut
     while queue and len(visits) < MAX_NODES and (deadline is None or time.monotonic() <= deadline):
-        node, clip, flyout, dialog, page, parent = queue.popleft()
+        node, clip, unmenued, dialog, page, parent = queue.popleft()
         role = TYPES.get(node.control_type)
         window = role == "Window" and node is not root
         inner, rect = clip, node.rect
-        if role == "Menu":  # a submenu opens beside its parent menu, so that menu's box must not clip it
-            inner = flyout = flyout or clip
+        if role == "Menu":  # a submenu opens beside its parent menu: only the other viewports clip it
+            inner = unmenued
         # A wrapper with an empty rect must not hide children that do have real rects.
         if (role in CLIP_CONTAINERS or window) and rect[2] > rect[0] and rect[3] > rect[1]:
             inner = intersect(inner, rect)
+            unmenued = unmenued if role == "Menu" else intersect(unmenued, rect)
         document, truncated = document or role == "Document", truncated or node.cut
         dialog, page = dialog or window, page or role == "Document"
-        queue.extend((child, inner, flyout, dialog, page, len(visits)) for child in node.children)
+        queue.extend((child, inner, unmenued, dialog, page, len(visits)) for child in node.children)
         item = element(node, role, geometry, None, clip) if role else None
         if item and in_crop(crop, item["x"], item["y"], item["w"], item["h"]):
             found.append((len(visits), item, dialog, page))
@@ -145,8 +150,9 @@ def collect(root, geometry, crop, deadline):
     for *_, parent in queue:  # left unwalked by a cap
         if parent >= 0:
             visits[parent].cut = True
-    popup = popup_flags(visits)
-    return [(item, d, p, popup[n]) for n, item, d, p in found], document, truncated or bool(queue)
+    flags = popup_flags(visits) if popups else []
+    entries = [(item, d, p, *flags[n:n + 1]) for n, item, d, p in found]
+    return entries, document, truncated or bool(queue)
 
 
 def budget(items, limit, protected=frozenset(), soft=frozenset()):
@@ -176,7 +182,7 @@ def snapshot(root, geometry, *, max_elements=120, crop=None, deadline=None):
     """Viewport-clipped element list, open popups and page content first, under node, time and byte caps:
     (elements, truncated)."""
     limit = max(1, min(250, max_elements)) if type(max_elements) is int else 120
-    found, document, truncated = collect(root, geometry, crop_rect(crop, geometry), deadline)
+    found, document, truncated = collect(root, geometry, crop_rect(crop, geometry), deadline, popups=True)
     if document:
         items, protected, soft, capped = prioritise(found, limit)
     else:
