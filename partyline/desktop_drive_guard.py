@@ -50,7 +50,8 @@ def bounded_loop_step(guard: "RepeatGuard", trip: str | None, oscillation_warned
 
 
 def handle_problem(goal_controls: bool, guard: "RepeatGuard", turn_actions: list, screen_changed,
-                   failed: int, problem: str, oscillation_warned: bool, recover):
+                   failed: int, problem: str, oscillation_warned: bool, recover, *,
+                   count_failure: bool = False):
     """Update repeat guard and failure counter when a turn ends in a step problem.
 
     Returns (failed, nudge, oscillation_warned, stop_reason).
@@ -60,7 +61,7 @@ def handle_problem(goal_controls: bool, guard: "RepeatGuard", turn_actions: list
     else:
         trip = None
         guard.scroll_streak = 0
-    stuck = not turn_actions or trip is not None
+    stuck = count_failure or not turn_actions or trip is not None
     if not goal_controls:
         failed, nudge = recover(failed, problem, not stuck)
         return failed, nudge, oscillation_warned, None

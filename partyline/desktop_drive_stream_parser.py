@@ -36,7 +36,7 @@ def _parse_args(raw) -> dict:
         raise PlannerStreamError("tool call arguments too large", reason="bad_tool_args_size")
     try:
         parsed = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise PlannerStreamError("invalid tool call arguments", reason="bad_tool_args_json") from exc
     if not isinstance(parsed, dict):
         raise PlannerStreamError("invalid tool call arguments", reason="bad_tool_args_type")
@@ -44,11 +44,14 @@ def _parse_args(raw) -> dict:
 
 
 def _append_chunk(entry: dict, part) -> None:
-    if isinstance(part, str) and part:
-        entry["size"] += len(part)
-        if entry["size"] > MAX_TOOL_ARG_CHARS:
-            raise PlannerStreamError("tool call arguments too large", reason="bad_tool_args_size")
-        entry["chunks"].append(part)
+    if part is None or part == "":
+        return
+    if not isinstance(part, str):
+        raise PlannerStreamError("invalid tool call arguments", reason="bad_tool_args_type")
+    entry["size"] += len(part)
+    if entry["size"] > MAX_TOOL_ARG_CHARS:
+        raise PlannerStreamError("tool call arguments too large", reason="bad_tool_args_size")
+    entry["chunks"].append(part)
 
 
 class StreamParser:
@@ -114,7 +117,7 @@ class StreamParser:
         return ToolCall(str(item.get("name") or ""), _parse_args(item.get("arguments", "{}")))
 
     def feed(self, event: dict, event_name: str | None = None) -> tuple[list[str | ToolCall], bool]:
-        if event.get("error"):
+        if event.get("error") or event.get("type") == "error" or event_name == "error":
             raise PlannerStreamError("planner stream failed", reason="stream_error")
         self.usage.update(extract_provider_usage(self.vendor, event))
         if self.vendor == "openai":

@@ -6,10 +6,9 @@ from unittest.mock import patch
 
 import httpx
 
-from partyline.desktop_drive_providers import PlannerStreamError, chat_completions_url, stream_plan
+from partyline.desktop_drive_providers import chat_completions_url, stream_plan
 from partyline.desktop_drive_realtime_grammar import REALTIME_GRAMMAR
 from partyline.desktop_drive_settings import DriveSettings
-from partyline.desktop_drive_stream_parser import MAX_TOOL_ARG_CHARS, StreamParser
 from partyline.desktop_drive_tools import ToolCall, realtime_tools_for_vendor
 
 
@@ -487,119 +486,3 @@ class ChatCompletionsUrlTests(unittest.TestCase):
             (" http://127.0.0.1:8125/v1/chat/completions/ ", "http://127.0.0.1:8125/v1/chat/completions"),
         ):
             self.assertEqual(chat_completions_url(base), expected, base)
-
-
-class StreamParserReasonTests(unittest.IsolatedAsyncioTestCase):
-    def test_stream_parser_classifies_reasons_and_handles_null_fields(self):
-        # Null error field and null tool_calls[].index are tolerated on valid chunks.
-        parser = StreamParser("openai-compatible")
-        items, done = parser.feed({"error": None, "choices": [{"delta": {"tool_calls": [
-            {"index": None, "function": {"name": "click", "arguments": '{"x": 5, "y": 6}'}},
-        ]}}]})
-        self.assertEqual((items, done), ([], False))
-        items, _ = parser.feed({"error": None, "choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
-        self.assertEqual(items, [ToolCall("click", {"x": 5, "y": 6})])
-
-        # Truthy error fails with stream_error.
-        with self.assertRaises(PlannerStreamError) as cm:
-            StreamParser("openai-compatible").feed({"error": {"message": "SECRET"}})
-        self.assertEqual(cm.exception.reason, "stream_error")
-
-        # Malformed JSON, non-dict args, non-string raw args, oversized args, and oversized text.
-        bad_arg_cases = (
-            ("bad_tool_args_json", '{"x": 1'),
-            ("bad_tool_args_type", "[1, 2]"),
-            ("bad_tool_args_size", "a" * (MAX_TOOL_ARG_CHARS + 1)),
-        )
-        for expected_reason, raw_args in bad_arg_cases:
-            with self.subTest(reason=expected_reason):
-                init_args = "" if expected_reason == "bad_tool_args_size" else raw_args
-                p = StreamParser("openai-compatible")
-                p.feed({"choices": [{"delta": {"tool_calls": [
-                    {"index": 0, "function": {"name": "click", "arguments": init_args}},
-                ]}}]})
-                with self.assertRaises(PlannerStreamError) as cm:
-                    if expected_reason == "bad_tool_args_size":
-                        p.feed({"choices": [{"delta": {"tool_calls": [
-                            {"index": 0, "function": {"arguments": raw_args}},
-                        ]}}]})
-                    else:
-                        p.feed({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
-                self.assertEqual(cm.exception.reason, expected_reason)
-
-        # Non-string raw args (OpenAI function_call item) and non-dict / invalid-index chat tool call.
-        with self.assertRaises(PlannerStreamError) as cm:
-            StreamParser("openai").feed({"type": "response.output_item.done", "item": {
-                "id": "fc_1", "type": "function_call", "name": "click", "arguments": 123,
-            }})
-        self.assertEqual(cm.exception.reason, "bad_tool_args_type")
-        for bad_tc in ("not-a-dict", {"index": "oops", "function": {}}, {"index": 0, "function": []}):
-            with self.subTest(bad_tc=bad_tc), self.assertRaises(PlannerStreamError) as cm:
-                StreamParser("openai-compatible").feed({"choices": [{"delta": {"tool_calls": [bad_tc]}}]})
-            self.assertEqual(cm.exception.reason, "bad_tool_args_type")
-
-        # Oversized buffered text.
-        with self.assertRaises(PlannerStreamError) as cm:
-            StreamParser("openai-compatible").feed(
-                {"choices": [{"delta": {"content": "x" * (MAX_TOOL_ARG_CHARS + 1)}}]})
-        self.assertEqual(cm.exception.reason, "turn_too_large")
-
-        # Finish/stop reasons across vendors.
-        finish_cases = (
-            ("openai-compatible", {"choices": [{"delta": {}, "finish_reason": "length"}]},
-             "bad_finish_length"),
-            ("openai-compatible", {"choices": [{"delta": {}, "finish_reason": "content_filter"}]},
-             "bad_finish_filter"),
-            ("anthropic", {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}},
-             "bad_finish_length"),
-            ("anthropic", {"type": "message_delta", "delta": {"stop_reason": "refusal"}},
-             "bad_finish_filter"),
-            ("gemini", {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": []}}]},
-             "bad_finish_length"),
-            ("gemini", {"candidates": [{"finishReason": "SAFETY", "content": {"parts": []}}]},
-             "bad_finish_filter"),
-            ("gemini", {"candidates": [{"finishReason": "RECITATION", "content": {"parts": []}}]},
-             "bad_finish_filter"),
-            ("gemini", {"candidates": [{"finishReason": "MALFORMED_FUNCTION_CALL",
-                                        "content": {"parts": []}}]},
-             "bad_finish_other"),
-        )
-        for vendor, ev, expected_reason in finish_cases:
-            with self.subTest(vendor=vendor, reason=expected_reason), \
-                    self.assertRaises(PlannerStreamError) as cm:
-                StreamParser(vendor).feed(ev)
-            self.assertEqual(cm.exception.reason, expected_reason)
-
-        # Unrecognized chat finish_reason with pending tools -> bad_finish_other.
-        p = StreamParser("openai-compatible")
-        p.feed({"choices": [{"delta": {"tool_calls": [
-            {"index": 0, "function": {"name": "click", "arguments": '{"x": 1, "y": 2}'}},
-        ]}}]})
-        with self.assertRaises(PlannerStreamError) as cm:
-            p.feed({"choices": [{"delta": {}, "finish_reason": "weird_stop"}]})
-        self.assertEqual(cm.exception.reason, "bad_finish_other")
-
-    async def test_stream_plan_classifies_bad_sse_json_and_truncated_stream(self):
-        settings = DriveSettings(
-            planner_model="openai-compatible:local",
-            planner_base_url="https://local.example.test/v1",
-        )
-        for sse in ("data: {not-json}\n\n", "data: [1, 2, 3]\n\n"):
-            with self.subTest(sse=sse):
-                async with httpx.AsyncClient(
-                    transport=httpx.MockTransport(lambda _r, text=sse: httpx.Response(200, text=text))
-                ) as client:
-                    with self.assertRaises(PlannerStreamError) as cm:
-                        _ = [item async for item in stream_plan(client, settings, "prompt", b"jpeg")]
-                self.assertEqual(cm.exception.reason, "bad_sse_json")
-
-        trunc_sse = (
-            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
-            '"function":{"name":"click","arguments":"{\\"x\\":1"}}]}}]}\n\n'
-        )
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=trunc_sse))
-        ) as client:
-            with self.assertRaises(PlannerStreamError) as cm:
-                _ = [item async for item in stream_plan(client, settings, "prompt", b"jpeg")]
-        self.assertEqual(cm.exception.reason, "stream_truncated")

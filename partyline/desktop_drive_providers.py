@@ -181,7 +181,7 @@ async def stream_plan(
                                 break
                             try:
                                 event = json.loads(data)
-                            except json.JSONDecodeError as exc:
+                            except ValueError as exc:
                                 raise PlannerStreamError(
                                     "invalid planner stream event", reason="bad_sse_json") from exc
                             if not isinstance(event, dict):

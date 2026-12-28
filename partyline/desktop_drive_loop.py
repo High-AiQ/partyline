@@ -76,7 +76,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                                    screen_changed, extra=extra)
         plan_jpeg = _goal.planner_jpeg(goal, extra, active_zoom, nudge, jpeg)
         done_summary = ask_prompt = last_overlay_text = last_said = nudge = problem = None
-        meta_steps, overlay_used, overlay_cmd, used_tools = 0, False, False, False
+        meta_steps, overlay_used, overlay_cmd, used_tools, stream_err = 0, False, False, False, False
         said_before, plain_lines, turn_verbs, turn_actions = len(result.said), [], [], []
         try:
             async with aclosing(_tools.open_plan_stream(
@@ -165,7 +165,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         except Exception as exc:
             if goal.controls and (reason := _problems.stream_error_reason(exc)):
                 logger.warning("desktop drive stream error reason=%s", reason)
-                problem = _problems.stream_error_problem(reason) if problem is None else problem
+                if problem is None:
+                    problem, stream_err = _problems.stream_error_problem(reason), True
             else:
                 problem = _goal.exc_problem(exc) if problem is None else problem
                 raise
@@ -175,8 +176,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         if problem:
             recent_errors = [*recent_errors[-3:], str(problem)[:200]] if goal.controls else recent_errors
             failed, nudge, oscillation_warned, stop = handle_problem(
-                goal.controls, guard, turn_actions, screen_changed, failed, problem,
-                oscillation_warned, _goal.recover)
+                goal.controls, guard, turn_actions, screen_changed, failed, problem, oscillation_warned,
+                _goal.recover, count_failure=stream_err)
             if stop:
                 raise _SafeFailure(stop)
             idle_turns, say_nudged, wait_frame = 0, False, prev_had_actions
@@ -287,11 +288,10 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False,
     except _SafeFailure as exc:
         result.status, result.summary = "error", str(exc)
     except MissingProviderKeyError as exc:
-        result.status = "error"
-        result.summary = f"Missing API key for {exc.vendor} on the server. Check Settings → Desktop Drive."
+        result.status, result.summary = (
+            "error", f"Missing API key for {exc.vendor} on the server. Check Settings → Desktop Drive.")
     except Exception as exc:
-        result.status = "error"
-        result.summary = _problems.execute_error(exc, planner_vendor, failure, logger)
+        result.status, result.summary = "error", _problems.execute_error(exc, planner_vendor, failure, logger)
     finally:
         result.user_clicks = session.breadcrumbs()
         await session.release_keys()

@@ -1,9 +1,12 @@
 """Invalid planner tool calls: tolerated spellings, privacy-safe reasons and bounded recovery."""
 
+import contextlib
 import json
 import logging
 import unittest
 from unittest.mock import AsyncMock, patch
+
+import httpx
 
 from partyline.desktop_drive_problems import PlannerStreamError
 from partyline.desktop_drive_subgoal import SubGoal
@@ -211,3 +214,64 @@ class InvalidToolCallRecoveryTests(EngineTestCase):
         joined = "\n".join(logs.output)
         self.assertIn("desktop drive error type=PlannerStreamError reason=bad_finish_length", joined)
         self.assertNotIn("SECRET_VOICE_STREAM", joined)
+
+    async def test_stream_errors_after_distinct_clicks_still_stop_on_third_turn(self):
+        turn = 0
+
+        async def click_then_fail(*_args, **_options):
+            nonlocal turn
+            turn += 1
+            yield ToolCall("click", {"x": turn * 10, "y": turn * 10})
+            raise PlannerStreamError("SECRET_PARTIAL", reason="bad_tool_args_json")
+
+        with patch("partyline.desktop_drive_loop.stream_plan", click_then_fail), \
+                self.assertLogs("partyline.desktop_drive_loop", "INFO") as logs:
+            result = await self.session.run(text="inspect the list", goal=AGENT)
+        self.assertEqual((result.ok, result.status, turn), (False, "error", 3))
+        self.assertIn("malformed or truncated tool call output", result.summary)
+        self.assertEqual(sum("actions=1 problem=invalid" in line for line in logs.output), 3)
+        self.assertNotIn("SECRET_PARTIAL", "\n".join(logs.output))
+
+    async def test_execute_logs_privacy_safe_transport_and_unexpected_errors(self):
+        @contextlib.asynccontextmanager
+        async def no_lease(*_args, **_kw):
+            yield
+
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai-compatible:local",
+            "planner_base_url": "https://secret.example.test/v1",
+            "decision_model": "local",
+        })
+        with patch("partyline.desktop_drive_loop.supervisor_lease", no_lease):
+            for exc in (httpx.ConnectError("SECRET_HOST"), httpx.RemoteProtocolError("SECRET_PROTO")):
+                with self.subTest(exc=type(exc).__name__):
+                    async def fail_transport(*_a, _exc=exc, **_kw):
+                        raise _exc
+                        yield  # pragma: no cover
+
+                    with patch("partyline.desktop_drive_loop.stream_plan", fail_transport), \
+                            self.assertLogs("partyline.desktop_drive_loop", "WARNING") as cm:
+                        res = await self.session.run(text="check")
+                    self.assertEqual((res.ok, res.status), (False, "error"))
+                    self.assertEqual(
+                        res.summary, f"Planner openai-compatible connection failed ({type(exc).__name__}).")
+                    out = "\n".join(cm.output)
+                    self.assertIn(f"desktop drive error type={type(exc).__name__} reason=transport", out)
+                    self.assertNotIn("SECRET_", out)
+
+            for exc, expected in (
+                (RuntimeError("SECRET_RUNTIME"), "type=RuntimeError reason=unexpected"),
+                (PlannerStreamError("SECRET_SSE", reason="bad_sse_json"),
+                 "type=PlannerStreamError reason=bad_sse_json"),
+            ):
+                with self.subTest(exc=type(exc).__name__):
+                    async def fail_any(*_a, _exc=exc, **_kw):
+                        raise _exc
+                        yield  # pragma: no cover
+
+                    with patch("partyline.desktop_drive_loop.stream_plan", fail_any), \
+                            self.assertLogs("partyline.desktop_drive_loop", "WARNING") as cm:
+                        res = await self.session.run(text="check")
+                    self.assertEqual((res.ok, res.status), (False, "error"))
+                    self.assertIn(f"desktop drive error {expected}", "\n".join(cm.output))
+                    self.assertNotIn("SECRET_", "\n".join(cm.output))
