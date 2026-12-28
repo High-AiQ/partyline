@@ -10,6 +10,7 @@ import base64
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
+from .desktop_drive_act_guard import ActBatchGuard
 from .desktop_drive_loop import Result
 from .desktop_drive_motor import clip_overlay
 from .desktop_drive_session import SOCKET_ERRORS
@@ -61,6 +62,7 @@ class ActIn(BaseModel):
     max_image_bytes: int | None = Field(default=None, gt=0)
     compact: bool = False
     timeout_s: float = Field(default=60, gt=0, le=300)
+    guard_divergence: bool = True  # stop between steps when an unexpected screen appears
 
 
 async def current_frame(session, turn=0):
@@ -191,21 +193,25 @@ async def _step(session, result, verb, args):
     result.actions.append({"verb": verb, "args": args})
 
 
-async def _run(session, steps, result, timeout):
+async def _run(session, steps, result, timeout, guard_divergence, before, before_jpeg):
     from .desktop_drive_semantic import SemanticActionError
 
     failure = "Desktop action failed"
     had_overlay_op = any(verb in ("overlay", "say", "clear") for verb, _ in steps)
     try:
-        async with asyncio.timeout(timeout):
-            for verb, args in steps:
+        async with asyncio.timeout(timeout), ActBatchGuard(
+                session, steps, result, enabled=guard_divergence, seq=before, jpeg=before_jpeg) as guard:
+            for index, (verb, args) in enumerate(steps):
                 await _step(session, result, verb, args)
-        if (not had_overlay_op and isinstance(session.active_overlay, dict)
-                and session.active_overlay.get("color") == "amber"):
-            await session.clear_overlay()
-        await session.hud("idle", (session.active_overlay or {}).get("text") or "Ready")
-        result.ok, result.status = True, "done"
-        result.summary = f"Executed {len(steps)} action{'s' if len(steps) != 1 else ''}"
+                if await guard.diverged(index):
+                    break
+        if result.status != "diverged":
+            if (not had_overlay_op and isinstance(session.active_overlay, dict)
+                    and session.active_overlay.get("color") == "amber"):
+                await session.clear_overlay()
+            await session.hud("idle", (session.active_overlay or {}).get("text") or "Ready")
+            result.ok, result.status = True, "done"
+            result.summary = f"Executed {len(steps)} action{'s' if len(steps) != 1 else ''}"
     except SemanticActionError as exc:
         result.status, result.summary = "error", str(exc)
     except TimeoutError:
@@ -233,12 +239,13 @@ async def act(session, store, body, receive=None):
 async def _act(session, store, body, receive):
     refuse_if_busy(session)
     owner = session.owner
-    frame, _ = await current_frame(session)
+    frame, before_jpeg = await current_frame(session)
     steps, before = validate_batch(session, frame, body.actions), frame.seq
     refuse_if_busy(session)  # the frame wait yielded: a person may have taken over
     session.queued = None
     session.result = result = Result()
-    session.task = task = asyncio.create_task(_run(session, steps, result, body.timeout_s))
+    session.task = task = asyncio.create_task(
+        _run(session, steps, result, body.timeout_s, body.guard_divergence, before, before_jpeg))
     task.add_done_callback(session._finished)
     watcher = asyncio.create_task(session._watch_disconnect(task, receive)) if receive else None
     try:
@@ -263,7 +270,9 @@ async def _act(session, store, body, receive):
     out = {"ok": result.ok, "status": result.status, "summary": result.summary,
            "paused_by_user": result.paused_by_user, "executed": result.actions,
            "user_clicks": result.user_clicks, "held": sorted(session.held)}
-    if body.look_after and result.ok and not session.stopped and session.owner is owner:
+    if diverged := result.status == "diverged":
+        out["aborted_mid_batch"] = True
+    if body.look_after and (result.ok or diverged) and not session.stopped and session.owner is owner:
         try:
             after, jpeg = await current_frame(session, 1)
             seen = await snapshot(session, store, after, jpeg, crop=body.crop,

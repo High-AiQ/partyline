@@ -16,8 +16,10 @@ activation ends the grant. Pending requests and frames live in memory.
   `pending`. Changes to requests also send `desktop_approval`.
 * A process calls `desktop_request(reason, device_id?)`. The person decides with
   `POST /api/desktop/requests/{req_id}/approve` or `DELETE /api/desktop/requests/{req_id}`.
-  After private approval, `desktop_drive(instruction, timeout_s?, max_turns?, read_only?,
-  include_final_elements?)` executes directly (see [Delegated sub-goals](#delegated-sub-goals-desktop_drive)).
+  After private approval, prefer `desktop_look(include_image=false)` + `desktop_act` batches for
+  standard UIA-backed work (see [Direct eyes and hands](#direct-eyes-and-hands-desktop_look-desktop_act-desktop_find)),
+  or call `desktop_drive(instruction, timeout_s?, max_turns?, read_only?,
+  include_final_elements?)` for non-UIA/canvas visual tasks (see [Delegated sub-goals](#delegated-sub-goals-desktop_drive)).
   Call `desktop_release()` when finished. These specialist MCP operations are also
   available through `extras`. Their HTTP equivalents are POSTs to
   `/api/conversations/{conv_id}/desktop/{request|drive|look|act|find|release}`.
@@ -41,9 +43,11 @@ stops the microphone and discards queued takes.
 
 ## Delegated sub-goals (`desktop_drive`)
 
-A process hands the planner one bounded goal: navigating, scrolling, reading a table, routine extraction or
-form filling. It keeps `desktop_look` / `desktop_act` for precision pixel checks, ambiguous layouts and
-high-stakes actions.
+For coding and orchestrator agents, `desktop_look(include_image=false)` + `desktop_act` batches are
+the **primary fast path** for standard UIA-backed workflows (up to 12 deterministic steps per call,
+guarded by `guard_divergence`). Use `desktop_drive` as the **secondary visual/delegated path** for
+voice mode (`/utterance`), non-UIA/canvas screens, or messy visual steps where UIA controls alone
+are not enough—as well as bounded planner sub-goals when visual reasoning helps.
 
 Instructions must be a single short line (`<=280` chars, no newlines) describing one atomic step—split
 multi-step or multi-screen workflows into sequential `desktop_drive` calls:
@@ -88,8 +92,10 @@ For pure-navigation `read_only=true` steps where the caller reads the returned `
 
 ## Direct eyes and hands (`desktop_look`, `desktop_act`, `desktop_find`)
 
-A process holding the approved grant can inspect, search, and act without the planner. All use the
-same exclusive grant check as `desktop_drive` (HTTP 403/409 for anyone else).
+`desktop_look(include_image=false)` + `desktop_act` is the **primary fast path** for standard
+UIA-backed desktop work: deterministic, token-lean control queries and batched actions without a
+planner round-trip. A process holding the approved grant can inspect, search, and act directly. All
+use the same exclusive grant check as `desktop_drive` (HTTP 403/409 for anyone else).
 
 **`desktop_look(crop?, include_image?)`** is read-only: it works while the session is idle and never
 changes who owns it. It waits for the latest helper frame (HTTP 504 if none has arrived) and returns
@@ -105,8 +111,11 @@ changes who owns it. It waits for the latest helper frame (HTTP 504 if none has 
   reply budget may send `max_image_bytes`; MCP sends 1.3 MB because its client caps a response at 2 MiB, and a larger
   JPEG is replaced by `image_omitted` (use `crop` or fetch `file`).
 
-**`desktop_act(actions, look_after?, include_image?, crop?, timeout_s?)`** runs 1 to 12 steps
-(`{name, args}`; `timeout_s` above 0 up to 300, default 60). Names are the planner's tool names (`double`, `type`,
+**`desktop_act(actions, look_after?, include_image?, crop?, timeout_s?, guard_divergence?)`** runs 1 to 12 steps
+(`{name, args}`; `timeout_s` above 0 up to 300, default 60). `guard_divergence` (default `true`) runs
+mid-batch visual checks so an unexpected modal or major screen shift aborts the remaining queued steps
+early and returns `status="diverged"`, `aborted_mid_batch=true`, and fresh landed controls; pass
+`guard_divergence=false` to run without mid-batch visual checks. Names are the planner's tool names (`double`, `type`,
 `press`, `hold`, `release` and `clear` are accepted for `double_click`, `type_text`, `press_key`, `hold_key`,
 `release_key` and `clear_overlay`): `click_element`, `wait_for`, `click`, `double_click`, `move`, `drag`, `scroll`, `type_text`,
 `press_key`, `hold_key`, `release_key`, `wait`, `key_burst`, `set_keys`, `move_relative`, `overlay`,
