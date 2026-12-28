@@ -47,7 +47,9 @@ class Drive(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _resolve_skip_step_eval(self) -> "Drive":
+    def _resolve_defaults(self) -> "Drive":
+        if self.max_turns is None:
+            self.max_turns = 6
         if self.skip_step_eval is None:
             self.skip_step_eval = self.read_only
         return self

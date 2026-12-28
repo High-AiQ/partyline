@@ -216,6 +216,7 @@ class Routes(DesktopFixture):
         with patch.object(self.hub.drive, "session", return_value=SimpleNamespace(run=run)):
             cases = (
                 ({}, (6, False, False, True)),
+                ({"max_turns": None}, (6, False, False, True)),
                 ({"mid_batch_replan": False}, (6, False, False, False)),
                 ({"read_only": True}, (6, True, True, True)),
                 ({"read_only": True, "skip_step_eval": False}, (6, True, False, True)),

@@ -279,6 +279,7 @@ class SubGoalTests(EngineTestCase):
                          (6, False, False, True))
         self.assertTrue(body.mid_batch_replan)
         self.assertFalse(SubGoal().mid_batch_replan)
+        self.assertEqual(Drive(instruction="click save", max_turns=None).max_turns, 6)
         self.assertIs(Drive(instruction="read total", read_only=True).skip_step_eval, True)
         self.assertIs(Drive(instruction="click save", skip_step_eval=True).skip_step_eval, True)
         self.assertIs(Drive(instruction="read total", read_only=True, skip_step_eval=False).skip_step_eval,
