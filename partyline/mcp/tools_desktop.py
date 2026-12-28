@@ -52,7 +52,11 @@ def tool_list():
              "Instructions MUST be a single short line (<=280 chars, no newlines): break multi-screen "
              "workflows, markdown specs, or multi-tab checklists into short, sequential desktop_drive "
              "calls—one dialog, tab action, or form section per call, waiting for each step to "
-             "complete before issuing the next—rather than sending mega-drives. Action/write steps "
+             "complete before issuing the next—rather than sending mega-drives. "
+             "Good (one action per call): \"Switch to the Reports tab\", \"Click Settings\", "
+             "\"Type 'draft' into the Search box\", \"Scroll down to the Billing section\". "
+             "Bad (compound — split into sequential calls): \"Open Settings, scroll to Billing, and "
+             "click Export\". Action/write steps "
              "(read_only=false, default) run the Decision Model for both step_done and "
              "mid_batch_replan by default (skip_step_eval=false) so short steps finish quickly once "
              "the screen confirms completion; read_only=true defaults to skip_step_eval=true so the "
@@ -64,7 +68,9 @@ def tool_list():
              "person can interrupt.", {
                  "instruction": {"type": "string", "minLength": 1, "maxLength": 280, "description":
                      "One short single-line step (<=280 chars, no newlines); split multi-step specs "
-                     "into sequential desktop_drive calls."},
+                     "into sequential desktop_drive calls. Good: \"Click Settings\" / \"Type 'draft' "
+                     "into the Search box\"; Bad (compound): \"Open Settings, scroll to Billing, "
+                     "and click Export\"."},
                  "timeout_s": {"type": "integer", "minimum": 1, "maximum": 600},
                  "max_turns": {"type": "integer", "minimum": 1, "maximum": 12, "default": DRIVE_MAX_TURNS,
                                "description": "Planner turns before the sub-goal is cut off."},

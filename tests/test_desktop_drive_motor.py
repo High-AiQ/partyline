@@ -140,7 +140,9 @@ class RealtimeMotorTests(MotorTestCase):
         self.assertFalse(self.session.realtime_active)
         configs = [(m["max_long_edge"], m["jpeg_quality"], m["min_change"], m["max_fps"])
                    for m in self.wire("drive_capture_config")]
-        self.assertEqual(configs, [(640, 55, 0.0, 15), (1280, 75, 0.0002, 12)])
+        self.assertEqual(configs, [(640, 55, 0.0, 15), (1280, 75, 0.00002, 12)])
+        self.assertEqual((motor.RT_PROFILE["min_change"], motor.PRECISION_PROFILE["min_change"]),
+                         (0.0, 0.00002))
         self.assertEqual(self.wire("drive_capture_config")[0]["session_id"], self.session.id)
 
     async def test_profile_is_restored_when_the_run_fails(self):

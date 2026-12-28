@@ -54,8 +54,21 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
                        "<=280 chars, no newlines", "sequential desktop_drive calls",
                        "one dialog, tab action, or form section per call",
                        "mega-drives", "step_done", "mid_batch_replan", "skip_step_eval=false",
-                       "skip_step_eval=true", "desktop_look / desktop_act", "ignore clicks"):
+                       "skip_step_eval=true", "desktop_look / desktop_act", "ignore clicks",
+                       "Good (one action per call)",
+                       '"Switch to the Reports tab"',
+                       '"Click Settings"',
+                       '"Type \'draft\' into the Search box"',
+                       '"Scroll down to the Billing section"',
+                       "Bad (compound — split into sequential calls)",
+                       '"Open Settings, scroll to Billing, and click Export"'):
             self.assertIn(phrase, drive["description"])
+        instr_desc = properties["instruction"]["description"]
+        self.assertIn("Good:", instr_desc)
+        self.assertIn('"Click Settings"', instr_desc)
+        self.assertIn('"Type \'draft\' into the Search box"', instr_desc)
+        self.assertIn("Bad (compound):", instr_desc)
+        self.assertIn('"Open Settings, scroll to Billing, and click Export"', instr_desc)
 
         client = StubDesktopClient(lambda *_: {"ok": True})
         args = {"instruction": "read the table"}

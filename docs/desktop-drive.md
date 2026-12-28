@@ -45,6 +45,13 @@ A process hands the planner one bounded goal: navigating, scrolling, reading a t
 form filling. It keeps `desktop_look` / `desktop_act` for precision pixel checks, ambiguous layouts and
 high-stakes actions.
 
+Instructions must be a single short line (`<=280` chars, no newlines) describing one atomic step—split
+multi-step or multi-screen workflows into sequential `desktop_drive` calls:
+
+* **Good (one concrete action per call):** `"Switch to the Reports tab"`, `"Click Settings"`,
+  `"Type 'draft' into the Search box"`, `"Scroll down to the Billing section"`.
+* **Bad (compound — split into sequential calls):** `"Open Settings, scroll to Billing, and click Export"`.
+
 On a helper with UI Automation, every `desktop_drive` planner turn gets the foreground `window` and compact
 `elements` beside the screenshot, and may use `click_element` and `wait_for`. A semantic step that fails
 stops the rest of that turn's batch and tells the planner why; three failed turns in a row end the directive.

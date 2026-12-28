@@ -22,6 +22,10 @@ META_TURN_NUDGE = (
     "You took 2 consecutive note/meta turns without acting or finishing. Execute the next desktop action "
     "now, or call done(text=...) with all extracted facts from your notes."
 )
+ZOOM_TURN_NUDGE = (
+    "You already have a zoomed crop of this screen. Read the visible values from the crop or elements "
+    "and call done(text=...) or execute the next desktop action now. Do NOT call zoom again."
+)
 FINAL_TURN_NUDGE = (
     "This is your LAST turn. If the requested target view or state is already visible on screen or in "
     "elements, call done(text=...) now instead of clicking or waiting again."
@@ -101,9 +105,13 @@ def record_note(notes: list, timeline: list, text: str) -> None:
     del timeline[:-MAX_TIMELINE]
 
 
-def meta_turn_nudge(goal, turns_left: int) -> str | None:
-    """Warn a bounded sub-goal once, on the last turn before note/meta turns end the directive."""
-    return META_TURN_NUDGE if goal.controls and turns_left == 1 else None
+def meta_turn_nudge(goal, turns_left: int, *, zoomed: bool = False) -> str | None:
+    """Warn a bounded sub-goal right after a zoom-only turn, or before note/meta turns end it."""
+    if not goal.controls:
+        return None
+    if zoomed:
+        return ZOOM_TURN_NUDGE
+    return META_TURN_NUDGE if turns_left == 1 else None
 
 
 def final_turn_nudge(goal, turn: int, turns_left: int, nudge: str | None) -> str | None:

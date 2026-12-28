@@ -68,7 +68,7 @@ class Start(SessionMessage):
     type: Literal["drive_start"] = "drive_start"
     max_long_edge: int = 1280
     jpeg_quality: int = 75
-    min_change: float = 0.0002
+    min_change: float = 0.00002
     max_fps: int = 12
     audio_cancel: bool = True
     live_audio: bool = False
@@ -78,7 +78,7 @@ class CaptureConfig(SessionMessage):
     type: Literal["drive_capture_config"] = "drive_capture_config"
     max_long_edge: int = 1280
     jpeg_quality: int = 75
-    min_change: float = 0.0002
+    min_change: float = 0.00002
     max_fps: int = 12
 
 
