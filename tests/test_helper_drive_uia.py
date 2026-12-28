@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 import threading
 
-from partyline_helper import drive_uia, drive_uia_com
+from partyline_helper import drive_uia, drive_uia_com, drive_uia_jobs
 from partyline_helper.drive_capture import Geometry
 from partyline_helper.drive_session import MESSAGES, Drive
 from partyline_helper.drive_uia import NOT_WINDOWS, READ_FAILED, Node, read_foreground_elements
@@ -608,6 +608,45 @@ class ConvertTests(unittest.TestCase):
                              (CHECK, {toggle, expand}), (50003, {value, expand}), (50019, {selected, expand}),
                              (50007, {value, toggle, selected, expand})):
             self.assertEqual(asked(kind), idents, kind)
+
+
+class MessageQueueTests(unittest.TestCase):
+    """The Windows wait, with the two DLLs replaced."""
+    def setUp(self):
+        self.user, self.kernel = Mock(), Mock()
+        self.kernel.CreateEventW.return_value = 5
+        self.queue = drive_uia_jobs.MessageQueue(self.user, self.kernel)
+
+    def test_an_idle_thread_dispatches_messages_until_a_read_arrives(self):
+        waits = []
+
+        def wait(*args):
+            waits.append(args[2:])
+            if len(waits) == 3:
+                self.queue.put("read")
+            return 1 if len(waits) < 3 else 0
+
+        self.user.MsgWaitForMultipleObjectsEx.side_effect = wait
+        self.user.PeekMessageW.side_effect = [1, 1, 0]
+        self.assertEqual(self.queue.get(), "read")
+        self.assertEqual(self.user.DispatchMessageW.call_count, 2)
+        self.assertEqual(waits, [(0xFFFFFFFF, 0x4FF, 4)] * 3)  # no timeout: it never polls
+        self.kernel.SetEvent.assert_called_once_with(self.queue.ready)
+
+    def test_a_queued_read_is_taken_without_waiting(self):
+        self.queue.put("read")
+        self.assertEqual(self.queue.get(), "read")
+        self.user.MsgWaitForMultipleObjectsEx.assert_not_called()
+
+    def test_a_failed_wait_still_serves_the_next_read(self):
+        self.user.MsgWaitForMultipleObjectsEx.side_effect = lambda *_: (self.queue.put("read"), 0xFFFFFFFF)[1]
+        self.assertEqual(self.queue.get(), "read")
+        self.user.PeekMessageW.assert_not_called()
+
+    def test_a_missing_event_is_an_error(self):
+        self.kernel.CreateEventW.return_value = None
+        with self.assertRaises(OSError):
+            drive_uia_jobs.MessageQueue(self.user, self.kernel)
 
 
 class WorkerTests(unittest.TestCase):

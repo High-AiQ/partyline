@@ -10,6 +10,7 @@ from PIL import Image
 from partyline import desktop_drive_motor as motor
 from partyline.desktop_drive_loop import Result
 from partyline.desktop_drive_protocol import decode_binary
+from partyline.desktop_drive_uia import landed_context
 from tests.test_desktop_drive_engine import EngineTestCase, packet
 from tests.test_desktop_drive_openai_ws import FakeSocket, event
 
@@ -203,6 +204,16 @@ class RealtimeMotorTests(MotorTestCase):
         self.assertEqual(summary, ("ok", False))
         self.assertEqual(planner.calls[1]["prompt"]["last"], [["key_burst", {"key": "a", "ms": 50}]])
         self.assertEqual([a["verb"] for a in result.actions], ["key_burst"])
+
+    async def test_a_handoff_outdates_the_planners_reading_even_when_the_action_count_is_unchanged(self):
+        self.planner('click 3 4\ndone "Finished"\n')
+        result = Result(ok=True, actions=[{"verb": "move", "args": {"x": 1, "y": 1}}] * 200)
+        self.session.changed.clear()
+        result._landing = self.session.latest[0].seq, 200, {"window": {"title": "Before"}, "elements": []}
+        self.assertIsNotNone(landed_context(self.session, result))
+        await motor.run_realtime_motor(Mock(), self.session, self.settings, "play", result)
+        self.assertEqual((len(result.actions), result.actions[-1]["verb"]), (200, "click"))
+        self.assertIsNone(landed_context(self.session, result))
 
     async def test_ask_pauses_for_the_user(self):
         self.planner('ask "Which level?"')

@@ -10,7 +10,8 @@ import time
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass
-from queue import SimpleQueue
+
+from .drive_uia_jobs import job_queue
 
 NOT_WINDOWS = "UI Automation is only available on Windows"
 READ_FAILED = "Could not read UI elements"
@@ -131,14 +132,13 @@ def collect(root, geometry, crop, deadline):
         seen += 1
         if seen > MAX_NODES or (deadline is not None and time.monotonic() > deadline):
             return found, document, True
-        truncated = truncated or node.cut
         role = TYPES.get(node.control_type)
         window = role == "Window" and node is not root
         inner, rect = clip, node.rect
         # A wrapper with an empty rect must not hide children that do have real rects.
         if (role in CLIP_CONTAINERS or window) and rect[2] > rect[0] and rect[3] > rect[1]:
             inner = intersect(clip, rect)
-        document = document or role == "Document"
+        document, truncated = document or role == "Document", truncated or node.cut
         dialog, page = dialog or window, page or role == "Document"
         queue.extend((child, inner, dialog, page) for child in node.children)
         if role and (item := element(node, role, geometry, crop, clip)):
@@ -254,7 +254,7 @@ class Worker:
             return None
         self.job = None  # stays free if the thread cannot start
         if self.jobs is None:
-            jobs = SimpleQueue()
+            jobs = job_queue()
             threading.Thread(target=self.run, args=(jobs,), daemon=True, name="uia-read").start()
             self.jobs = jobs
         self.job = Future()

@@ -236,7 +236,7 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
 
     `on_action(verb, args, frame)` hears each executed action, in order, with the frame it was planned on.
     """
-    session.realtime_active = True
+    session.realtime_active, result._landing = True, None  # the planner's reading is stale
     ticks, last_seq, last, spent, bad = 0, -1, [], 0.0, 0
     started = hud_at = time.monotonic()
     settings = resolve_motor_settings(settings)
