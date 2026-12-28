@@ -129,6 +129,10 @@ class RecoveryNudgeTests(unittest.TestCase):
         truncated = nudge("truncated")
         self.assertTrue(all(p in truncated for p in (
             "click_element(name=..., index=0)", "narrow crop", "call click(x, y)", "(cx, cy)")))
+        truncated_missing = nudge("truncated_no_match")
+        self.assertTrue(all(p in truncated_missing for p in (
+            "Do NOT retry click_element with index=0", "call click(x, y)", "narrow crop",
+            "scroll/zoom")))
         for code in ("ambiguous", "invalid", "timeout"):
             self.assertIn("Do not retry the exact same failed call unchanged", nudge(code))
         self.assertIn("Do not retry the exact same", recover(0, "Refused in a read-only sub-goal.", False)[1])

@@ -124,6 +124,22 @@ def invalid_tool_problem(
                        f"Retry with valid arguments{other}.", code="invalid")
 
 
+def truncated_match_error(name: str, matches: list, compact_fn) -> tuple[str, str]:
+    """Return (message, code) for an unresolved click_element on a truncated UIA snapshot."""
+    if not matches:
+        return (
+            f"No clickable element matching {name!r} appeared in the truncated UI elements list; "
+            "use click(x, y) or a narrow crop.",
+            "truncated_no_match",
+        )
+    candidates = "; ".join(compact_fn(matches[:5]))
+    return (
+        f"UI elements truncated ({len(matches)} matches for {name!r}): {candidates}. "
+        "Pass index, role, a narrow crop, or click(x, y).",
+        "truncated",
+    )
+
+
 def recovery_nudge(problem: str) -> str:
     """Word the next turn's nudge after a failed step; name exact tools, as small models copy them."""
     code = problem.code if isinstance(problem, StepProblem) else None
@@ -134,9 +150,13 @@ def recovery_nudge(problem: str) -> str:
     elif code == "out_of_range":
         advice = ("index is 0-based and counts only the controls matching that exact name; it is NOT a row "
                   "or position in a menu or list. Retry click_element without index (or with index=0).")
+    elif code == "truncated_no_match":
+        advice = ("That label did NOT appear in the truncated UI elements list. Do NOT retry "
+                  "click_element with index=0 for that label: locate it visually on the screenshot and "
+                  "call click(x, y), or pass a narrow crop around the target (or scroll/zoom if off-screen).")
     elif code == "truncated":
-        advice = ("Pass index=0 (e.g. click_element(name=..., index=0)), narrow crop, or call click(x, y) "
-                  "using the control's (cx, cy) coordinates listed in elements.")
+        advice = ("Pass index=0 (e.g. click_element(name=..., index=0)), role, a narrow crop, or call "
+                  "click(x, y) using a candidate's (cx, cy) coordinates listed above.")
     else:
         advice = ("Do not retry the exact same failed call unchanged — check elements/window and adapt: "
                   "another control, role/index/crop, pixel coordinates, or done/ask.")

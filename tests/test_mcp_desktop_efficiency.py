@@ -46,6 +46,8 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
         self.assertNotIn("default", properties["skip_step_eval"])
         self.assertIn("Decision Model", properties["skip_step_eval"]["description"])
         self.assertIn("step_done", properties["skip_step_eval"]["description"])
+        self.assertIn("pure-navigation read_only=true", properties["skip_step_eval"]["description"])
+        self.assertIn("skip_step_eval=false", properties["skip_step_eval"]["description"])
         self.assertIs(properties["include_final_elements"]["default"], True)
         self.assertEqual(drive["inputSchema"]["required"], ["instruction"])
         for phrase in ("single-purpose", "single-step or single-screen", "max_turns=6, max 12",
