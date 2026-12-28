@@ -72,6 +72,22 @@ def invalid_tool_problem(name: str, specs) -> StepProblem:
                        f"Retry with valid arguments{other}.", code="invalid")
 
 
+def recovery_nudge(problem: str) -> str:
+    """Word the next turn's nudge after a failed step; name exact tools, as small models copy them."""
+    code = problem.code if isinstance(problem, StepProblem) else None
+    if code == "no_match":
+        advice = ("That control is NOT in the UIA elements list. Do NOT call click_element for that label "
+                  "again: locate it visually on the screenshot and call click(x, y) at its center. If it is "
+                  "off-screen or too small to see, call scroll or zoom first.")
+    elif code == "out_of_range":
+        advice = ("index is 0-based and counts only the controls matching that exact name; it is NOT a row "
+                  "or position in a menu or list. Retry click_element without index (or with index=0).")
+    else:
+        advice = ("Do not retry the exact same failed call unchanged — check elements/window and adapt: "
+                  "another control, role/index/crop, pixel coordinates, or done/ask.")
+    return f"{problem} The rest of that batch did not run. {advice}"
+
+
 def stream_error_reason(exc: Exception) -> str | None:
     """Return an allowlisted stream error reason, or None for other exceptions."""
     if isinstance(exc, PlannerStreamError):

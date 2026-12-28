@@ -187,8 +187,10 @@ class RepeatGuard:
         self.detect_oscillation = detect_oscillation
         self.reset()
 
-    def reset(self):
-        self.last, self.stagnant, self.repeats, self.scroll_streak, self.history = None, 0, 0, 0, []
+    def reset(self, *, keep_history: bool = False):
+        """Forget consecutive repeats; `keep_history` still sees a cycle that spans a note or zoom turn."""
+        self.last, self.stagnant, self.repeats, self.scroll_streak = None, 0, 0, 0
+        self.history = self.history if keep_history else []
 
     def _oscillating(self) -> bool:
         for period in (2, 3):

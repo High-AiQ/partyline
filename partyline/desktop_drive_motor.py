@@ -93,6 +93,15 @@ async def pause_for_input(session, prompt: str, shown: str | None = None):
     await session.hud("needs_input", prompt)
     return prompt, True
 
+def crop_zoom(session, args: dict, frame, jpeg: bytes) -> tuple[bytes, dict]:
+    """The planner's requested zoom, cropped from the latest full-resolution frame."""
+    src = session.latest[1] if session.latest is not None else jpeg
+    try:
+        return _tools.crop_roi_jpeg(src, args["x"], args["y"], args["width"], args["height"],
+                                    frame.width, frame.height)
+    except ValueError as exc:
+        raise SafeFailure("Could not zoom into the current screen frame.") from exc
+
 class RealtimeMixin:
     """DriveSession's realtime surface: raw sends, capture profile and live steering."""
 

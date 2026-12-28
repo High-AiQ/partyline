@@ -7,13 +7,14 @@ from contextlib import aclosing
 import httpx
 
 from . import (desktop_drive_coords as _coords, desktop_drive_problems as _problems,
-               desktop_drive_stt as _stt, desktop_drive_subgoal as _goal, desktop_drive_tools as _tools)
-from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt
+               desktop_drive_stt as _stt, desktop_drive_subgoal as _goal, desktop_drive_timeline as _timeline,
+               desktop_drive_tools as _tools)
+from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_TURNS, build_turn_prompt
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
 from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, check_mid_batch, guard_action,
                                   handle_problem, log_turn, resolve_post_turn)
 from .desktop_drive_instant import instant
-from .desktop_drive_motor import (SafeFailure as _SafeFailure, clip_overlay as _clip_overlay,
+from .desktop_drive_motor import (SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, crop_zoom,
                                   finish_step as _finish_step, idle_said as _idle_said, pause_for_input,
                                   run_realtime_motor, same_reply as _same_reply, supervisor_lease)
 from .desktop_drive_providers import MissingProviderKeyError, stream_plan
@@ -41,7 +42,7 @@ async def _act(session, result, verb, args, frame=None, cached_uia=None, *, norm
 
 async def _plan(client, session, settings, instruction, result, goal=VOICE):
     checked_seq, prev_seq, prev_jpeg, pending_zoom = -1, -1, None, None
-    notes = result.notes if goal.include_final_elements else []
+    notes, timeline = (result.notes if goal.include_final_elements else []), []
     limit, failed, evaluate = goal.max_turns or MAX_TURNS, 0, not goal.skip_step_eval
     norm = _coords.uses_normalized_coords(settings.planner_model)
     planner = _goal.stream_options(settings, goal, goal.controls and _goal.uia_available(session))
@@ -71,10 +72,11 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         screen_changed = None if turn == 0 else frame.seq > prev_seq
         checked_seq, prev_seq, prev_jpeg = max(checked_seq, frame.seq), frame.seq, jpeg
         extra = await _goal.turn_extra(session, goal, limit - turn, recent_errors, raw_uia := {},
-                                       frame if norm else None)
-        prompt = build_turn_prompt(session, frame, instruction, result.actions, notes, active_zoom, nudge,
+                                       frame if norm else None, timeline)
+        shown_actions = _timeline.prompt_actions(goal, norm, timeline, result.actions)
+        prompt = build_turn_prompt(session, frame, instruction, shown_actions, notes, active_zoom, nudge,
                                    screen_changed, extra=extra)
-        plan_jpeg = _goal.planner_jpeg(goal, extra, active_zoom, nudge, jpeg)
+        plan_jpeg = _goal.planner_jpeg(goal, extra, active_zoom, nudge, jpeg, normalized=norm)
         done_summary = ask_prompt = last_overlay_text = last_said = nudge = problem = None
         meta_steps, overlay_used, overlay_cmd, used_tools, stream_err = 0, False, False, False, False
         said_before, plain_lines, turn_verbs, turn_actions = len(result.said), [], [], []
@@ -134,16 +136,10 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         overlay_used, overlay_cmd, last_overlay_text = True, True, None
                         await session.clear_overlay()
                     elif verb == "note":
-                        notes.append(args["text"].strip())
-                        del notes[:-MAX_NOTES]
+                        _timeline.record_note(notes, timeline, args["text"])
                         meta_steps += 1
                     elif verb == "zoom":
-                        src = session.latest[1] if session.latest is not None else jpeg
-                        try:
-                            args_z = (args["x"], args["y"], args["width"], args["height"])
-                            pending_zoom = _tools.crop_roi_jpeg(src, *args_z, frame.width, frame.height)
-                        except ValueError as exc:
-                            raise _SafeFailure("Could not zoom into the current screen frame.") from exc
+                        pending_zoom = crop_zoom(session, args, frame, jpeg)
                         meta_steps += 1
                         await session.hud("thinking", "Zooming")
                     elif verb == "say":
@@ -161,6 +157,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         cached_uia = None if turn_actions else raw_uia
                         if problem := await _act(session, result, verb, args, frame, cached_uia, norm=norm):
                             break
+                        _timeline.record_action(timeline, verb, args, frame, normalized=norm)
                         turn_actions.append(guard_action(verb, args, result.actions))
         except Exception as exc:
             if goal.controls and (reason := _problems.stream_error_reason(exc)):
@@ -189,6 +186,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                 show_overlay=not goal.controls)
             if summary or needs_input:
                 return summary, needs_input
+            _timeline.record_action(timeline, "realtime_mode", {"enabled": True}, frame)
             guard.reset()
             idle_turns, say_nudged, wait_frame, handoff, prev_had_actions = 0, False, False, None, False
             continue
@@ -208,9 +206,10 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
             return await _finish_step(session, done_summary, overlay_used=overlay_used, last_said=last_said,
                                       record=not _same_reply(result.said, done_summary, say_nudged),
                                       show_overlay=not goal.controls or last_overlay_text is not None)
-        guard.reset()
+        meta_only = bool(meta_steps) and not say_nudged and not overlay_cmd
+        guard.reset(keep_history=goal.controls and meta_only)
         wait_frame, idle_turns = False, idle_turns + 1
-        if not say_nudged and not overlay_cmd and meta_steps:
+        if meta_only:
             if idle_turns < _MAX_IDLE_META_TURNS:
                 continue
             if len(result.said) > said_before:

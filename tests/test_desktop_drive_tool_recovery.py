@@ -8,8 +8,8 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from partyline.desktop_drive_problems import PlannerStreamError
-from partyline.desktop_drive_subgoal import SubGoal
+from partyline.desktop_drive_problems import PlannerStreamError, StepProblem
+from partyline.desktop_drive_subgoal import SubGoal, recover
 from partyline.desktop_drive_tools import ToolCall, decode_plan_item
 from tests.test_desktop_drive_engine import EngineTestCase
 
@@ -84,6 +84,26 @@ class ToolCallDecodingTests(unittest.TestCase):
                 shown = "<unknown>" if name == secret else name
                 self.assertEqual([r.getMessage() for r in logs.records],
                                  [f"desktop drive invalid tool call name={shown} reason={reason}"])
+
+
+class RecoveryNudgeTests(unittest.TestCase):
+    def test_nudges_are_decisive_for_missing_controls_and_bad_indexes(self):
+        def nudge(code):
+            failed, text = recover(0, StepProblem("It failed.", code=code), False)
+            self.assertEqual(failed, 1)
+            self.assertTrue(text.startswith("It failed. The rest of that batch did not run."), text)
+            return text
+
+        missing, index = nudge("no_match"), nudge("out_of_range")
+        for phrase in ("NOT in the UIA elements list", "Do NOT call click_element for that label again",
+                       "call click(x, y)", "scroll or zoom"):
+            self.assertIn(phrase, missing)
+        self.assertNotIn("pixel", missing)
+        for phrase in ("0-based", "matching that exact name", "without index (or with index=0)"):
+            self.assertIn(phrase, index)
+        for code in ("ambiguous", "invalid", "timeout"):
+            self.assertIn("Do not retry the exact same failed call unchanged", nudge(code))
+        self.assertIn("Do not retry the exact same", recover(0, "Refused in a read-only sub-goal.", False)[1])
 
 
 class InvalidToolCallRecoveryTests(EngineTestCase):

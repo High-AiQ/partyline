@@ -21,7 +21,7 @@ from partyline.desktop_drive_settings import (
     PLANNERS,
     DriveSettings,
 )
-from partyline.desktop_drive_subgoal import SubGoal, stream_options
+from partyline.desktop_drive_subgoal import SubGoal, planner_jpeg, stream_options
 from partyline.desktop_drive_tools import ToolCall, decode_plan_item, shrink_planner_jpeg
 from partyline.desktop_drive_uia import resolve_uia
 from tests.test_desktop_drive_engine import EngineTestCase, frame
@@ -70,6 +70,28 @@ class NormalizedCoordsAndGuidanceTests(unittest.TestCase):
         for model in ("openai:gpt-6-luna", "gemini:gemini-4-hydrogen", "anthropic:claude-sonnet-5-5",
                       "fake:test", "openai-compatible:local", "qwen3-vl:other", ""):
             self.assertFalse(uses_normalized_coords(model), model)
+
+    def test_planner_jpeg_caps_unzoomed_frames_of_normalized_models(self):
+        def jpeg(width, height):
+            Image.new("RGB", (width, height), "navy").save(buf := io.BytesIO(), "JPEG")
+            return buf.getvalue()
+
+        large, small = jpeg(3840, 2160), jpeg(1280, 720)
+        rich, zoom = {"elements": ["x"] * 10}, (b"crop", {})
+        goal = SubGoal(controls=True)
+        for name, bound, extra, active_zoom, nudge, normalized, size in (
+            ("rich", goal, rich, None, None, True, (1024, 576)),
+            ("rich native", goal, rich, None, None, False, (1024, 576)),
+            ("nudge", goal, rich, None, "retry", True, (1280, 720)),
+            ("few controls", goal, {}, None, None, True, (1280, 720)),
+            ("voice", SubGoal(), {}, None, None, True, (1280, 720)),
+            ("zoom", goal, rich, zoom, None, True, (3840, 2160)),
+            ("nudge native", goal, rich, None, "retry", False, (3840, 2160)),
+        ):
+            with self.subTest(name):
+                out = planner_jpeg(bound, extra, active_zoom, nudge, large, normalized=normalized)
+                self.assertEqual(Image.open(io.BytesIO(out)).size, size)
+        self.assertIs(planner_jpeg(goal, {}, None, None, small, normalized=True), small)
 
     def test_scaling_before_clamping_and_crop_bounds(self):
         log = logging.getLogger("test.qwen3_vl")
@@ -139,6 +161,7 @@ class NormalizedCoordsAndGuidanceTests(unittest.TestCase):
             if semantic:
                 self.assertIn("pass the listed (cx, cy), already\n  0..1000", opts["system_prompt"])
                 self.assertIn("elements list is already in this same 0..1000", opts["system_prompt"])
+                self.assertIn("so is every point in completed_so_far", opts["system_prompt"])
                 self.assertNotIn("do NOT copy raw", opts["system_prompt"])
                 self.assertNotIn("in full-screen pixels", tools_json)
             o_opts = stream_options(other, goal, semantic)
@@ -279,3 +302,41 @@ class EndToEndQwen3VLLoopTests(EngineTestCase):
         cmds = [(m["verb"], m["args"]) for m in self.sent if m["type"] == "drive_cmd"]
         self.assertEqual(cmds[0], ("click", {"x": 799, "y": 500, "button": "left"}))
         self.assertEqual(seen_crops, [{"x": 400, "y": 300, "width": 200, "height": 150}])
+
+    async def test_timeline_is_normalized_and_replaces_native_actions_in_the_prompt(self):
+        from partyline.desktop_drive_protocol import decode_binary
+
+        meta, jpeg = decode_binary(frame(self.session.id, 1))
+        self.session.latest = (SimpleNamespace(**{**vars(meta), "width": 1920, "height": 1080}), jpeg)
+        self.session.hub.realtime_supervisor = None
+        prompts = []
+
+        async def plan(_c, _s, prompt, _j, **_kw):
+            prompts.append(json.loads(prompt))
+            if len(prompts) > 1:
+                yield 'done "ok"\n'
+                return
+            yield ToolCall("click", {"x": 950, "y": 28})
+            yield ToolCall("note", {"text": "menu open"})
+            yield ToolCall("drag", {"x1": 101, "y1": 203, "x2": 951, "y2": 807})
+            yield ToolCall("double_click", {"x": 333, "y": 667})
+
+        ran = ["1. click(950,28)", "2. note: menu open", "3. drag(101,203,951,807)",
+               "4. double_click(333,667)"]
+        for goal in (SubGoal(controls=True, skip_step_eval=True), SubGoal(skip_step_eval=True)):
+            with self.subTest(controls=goal.controls):
+                prompts.clear()
+                self.session.db.get_setting.return_value = json.dumps(
+                    {"planner_model": LOCAL_PLANNER_VLM_8B_MODEL, "decision_model": "local"})
+                still = AsyncMock(return_value=self.session.latest)
+                with patch.object(self.session, "frame_for_turn", still), \
+                        patch("partyline.desktop_drive_loop.stream_plan", plan):
+                    res = await self.session.run(text="go", goal=goal)
+                self.assertTrue(res.ok, res.summary)
+                self.assertEqual(res.actions[0]["args"], {"x": 1824, "y": 30, "button": "left"})
+                self.assertEqual(len(res.actions), 3)
+                if goal.controls:
+                    self.assertEqual((prompts[1]["actions"], prompts[1]["completed_so_far"]), ([], ran))
+                else:
+                    self.assertEqual(prompts[1]["actions"], res.actions)
+                    self.assertNotIn("completed_so_far", prompts[1])
