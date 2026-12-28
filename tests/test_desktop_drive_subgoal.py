@@ -924,32 +924,27 @@ class SubGoalTests(EngineTestCase):
         self.assertEqual(self.prompts[1]["turns_left"], 1)
         judge.assert_awaited_once()
 
-    async def test_controls_are_left_out_when_the_screen_keeps_changing_visibly(self):
+    async def test_controls_are_left_out_when_the_second_read_is_overtaken_too(self):
         import io
-        from PIL import Image
+        from PIL import Image, ImageDraw
 
-        def jpeg(gray):
-            Image.new("RGB", (64, 36), (gray,) * 3).save(buf := io.BytesIO(), "JPEG")
+        def jpeg(button):
+            image = Image.new("RGB", (1280, 720), "white")
+            if button:
+                ImageDraw.Draw(image).rectangle((600, 340, 659, 367), fill="navy")
+            image.save(buf := io.BytesIO(), "JPEG")
             return buf.getvalue()
 
-        first, same, other = jpeg(200), jpeg(200) + b"\0", jpeg(40)
-        for name, last, listed in (("same view", same, True), ("other view", other, False),
-                                   ("undecodable", b"noise", False)):
-            with self.subTest(name):
-                self.prompts.clear()
-                self.sent.clear()
-                self.session.latest = None
-                self.session.frame(*decode_binary(frame(self.session.id, 1)))
-                self.views(("Middle", first), ("Middle", last))
-                _, _, seen = await self.judged_drive(
-                    [ToolCall("click_element", {"name": "Middle"})], ['done "ok"\n'],
-                    step_done=False, goal=bounded(skip_step_eval=True, max_turns=3))
-                self.assertEqual(seen[0], last)
-                self.assertEqual("elements" in self.prompts[0], listed)
-                self.assertEqual("window" in self.prompts[0], listed)
-                self.assertEqual(self.prompts[0]["turns_left"], 3)
-                # One re-read only; the click then locates its target on the live screen.
-                self.assertEqual(self.uia_requests()[:3], [120, 120, 250])
+        shown, gone = jpeg(True), jpeg(False)  # a small control disappears from an otherwise equal screen
+        self.views(("Retry", shown), ("Retry", gone))
+        _, _, seen = await self.judged_drive(
+            [ToolCall("click_element", {"name": "Retry"})], ['done "ok"\n'],
+            step_done=False, goal=bounded(skip_step_eval=True, max_turns=3))
+        self.assertEqual(seen[0], gone)
+        self.assertFalse({"window", "elements"} & set(self.prompts[0]))
+        self.assertEqual(self.prompts[0]["turns_left"], 3)
+        # One re-read only; the click then locates its target on the live screen.
+        self.assertEqual(self.uia_requests()[:3], [120, 120, 250])
 
     async def test_frame_that_lands_during_the_check_is_the_one_controls_are_read_for(self):
         self.views(("Before", None), ("Before", b"after"), ("After", None))

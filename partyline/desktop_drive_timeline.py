@@ -6,8 +6,6 @@ from functools import partial
 
 from .desktop_drive_commands import MAX_NOTES
 from .desktop_drive_coords import normalize_axis
-from .desktop_drive_decision_local import frame_divergence
-from .desktop_drive_guard import REPLAN_VISUAL_GATE
 from .desktop_drive_tools import TOOL_TO_VERB
 
 MAX_TIMELINE = 16
@@ -128,7 +126,7 @@ async def read_controls(session, goal, turns_left, result, frame, jpeg, recent_e
 
     Returns (frame, jpeg, extra, raw_uia, done_summary). When the screen of a bounded sub-goal moves on,
     `judge` checks the newer frame, once, and controls read before that frame are read once more. If it
-    moves on again, controls of a visibly different screen are left out, and a click locates its target anew.
+    moves on again, no controls are listed, and a click locates its target on the live screen.
     """
     from .desktop_drive_subgoal import turn_extra  # that module imports this one
 
@@ -164,9 +162,6 @@ async def read_controls(session, goal, turns_left, result, frame, jpeg, recent_e
     if not raw or raw.get("elements_error"):
         return frame, jpeg, extra, None, None  # nothing was listed, so nothing is out of date
     extra, raw = await read()
-    read_on = jpeg
-    if catch_up():
-        raw, moved = None, frame_divergence(read_on, jpeg)
-        if moved is None or moved >= REPLAN_VISUAL_GATE:
-            extra = {key: value for key, value in extra.items() if key not in _CONTROL_FIELDS}
+    if catch_up():  # however small the change, a listed control may be gone
+        raw, extra = None, {key: value for key, value in extra.items() if key not in _CONTROL_FIELDS}
     return frame, jpeg, extra, raw, None
