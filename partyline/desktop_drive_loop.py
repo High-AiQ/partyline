@@ -134,7 +134,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         _timeline.record_note(notes, timeline, args["text"])
                         meta_steps += 1
                     elif verb == "zoom":
-                        pending_zoom = crop_zoom(session, args, frame, jpeg)
+                        pending_zoom = pending_zoom or crop_zoom(session, args, frame, jpeg)
                         meta_steps += 1
                         await session.hud("thinking", "Zooming")
                     elif verb == "say":
@@ -206,7 +206,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         wait_frame, idle_turns = False, idle_turns + 1
         if meta_only:
             if idle_turns < _MAX_IDLE_META_TURNS:
-                nudge = _timeline.meta_turn_nudge(goal, _MAX_IDLE_META_TURNS - idle_turns)
+                nudge = _timeline.meta_turn_nudge(
+                    goal, _MAX_IDLE_META_TURNS - idle_turns, zoomed=pending_zoom is not None)
                 continue
             if len(result.said) > said_before:
                 return await _idle_said(session, result)

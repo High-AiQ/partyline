@@ -12,7 +12,8 @@ from partyline.desktop_drive_guard import REPEAT_TARGET_NUDGE, STEP_LIMIT, STEP_
 from partyline.desktop_drive_protocol import decode_binary
 from partyline.desktop_drive_settings import LOCAL_PLANNER_VLM_8B_MODEL
 from partyline.desktop_drive_subgoal import SubGoal, planner_jpeg, stream_options
-from partyline.desktop_drive_timeline import FINAL_TURN_NUDGE, META_TURN_NUDGE
+from partyline.desktop_drive_timeline import (
+    FINAL_TURN_NUDGE, META_TURN_NUDGE, ZOOM_TURN_NUDGE, meta_turn_nudge)
 from partyline.desktop_drive_tools import ToolCall
 from tests.test_desktop_drive_engine import EngineTestCase, frame
 
@@ -74,6 +75,43 @@ class MetaTurnTests(EngineTestCase):
             with self.subTest(turns=[t.name for t in turns], controls=goal.controls):
                 result, seen = await self.drive(*turns, goal=goal)
                 self.assertEqual((result.ok, result.summary, seen), (ok, summary, nudges))
+
+    async def test_zoom_only_turn_nudges_immediately_on_bounded_goals(self):
+        zoom, done = ToolCall("zoom", {"x": 50, "y": 25}), ToolCall("done", {"text": "42"})
+        bounded, voice = SubGoal(controls=True, skip_step_eval=True), SubGoal(skip_step_eval=True)
+        self.assertIsNone(meta_turn_nudge(bounded, 2))
+        self.assertEqual(meta_turn_nudge(bounded, 1), META_TURN_NUDGE)
+        self.assertEqual(meta_turn_nudge(bounded, 2, zoomed=True), ZOOM_TURN_NUDGE)
+        self.assertIsNone(meta_turn_nudge(voice, 2, zoomed=True))
+        crop = (b"crop", {"x": 0, "y": 0, "width": 9, "height": 9})
+        with patch("partyline.desktop_drive_tools.crop_roi_jpeg", return_value=crop) as crop_spy:
+            for turns, goal, ok, summary, nudges in (
+                ((zoom, done), bounded, True, "42", [None, ZOOM_TURN_NUDGE]),
+                ((zoom, zoom, zoom), bounded, False, STEP_LIMIT_AGENT,
+                 [None, ZOOM_TURN_NUDGE, ZOOM_TURN_NUDGE]),
+                ((zoom, zoom, zoom), voice, False, STEP_LIMIT, [None, None, None]),
+            ):
+                with self.subTest(turns=[t.name for t in turns], controls=goal.controls):
+                    result, seen = await self.drive(*turns, goal=goal)
+                    self.assertEqual((result.ok, result.summary, seen), (ok, summary, nudges))
+            crop_spy.reset_mock()
+            prompts = []
+
+            async def plan(_c, _s, prompt, _j, **_kw):
+                prompts.append(json.loads(prompt))
+                if len(prompts) == 1:
+                    yield ToolCall("zoom", {"x": 10, "y": 10})
+                    yield ToolCall("zoom", {"x": 80, "y": 40})
+                else:
+                    yield done
+
+            still = AsyncMock(return_value=self.session.latest)
+            with patch.object(self.session, "frame_for_turn", still), \
+                    patch("partyline.desktop_drive_loop.stream_plan", plan):
+                result = await self.session.run(text="read the value", goal=bounded)
+            self.assertTrue(result.ok, result.summary)
+            self.assertEqual(crop_spy.call_count, 1)
+            self.assertEqual(prompts[1].get("continuation_nudge"), ZOOM_TURN_NUDGE)
 
     async def test_last_turn_asks_a_bounded_goal_to_finish_unless_it_has_another_nudge(self):
         click, other = ToolCall("click", {"x": 5, "y": 5}), ToolCall("click", {"x": 90, "y": 45})

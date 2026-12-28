@@ -11,7 +11,7 @@ from partyline.desktop_drive_commands import (
     GRAMMAR, OVERLAY_COLORS, STAGNANT_NUDGE, build_turn_prompt, parse_command)
 from partyline.desktop_drive_events import Owner
 from partyline.desktop_drive_instant import instant
-from partyline.desktop_drive_protocol import Ack, Frame, Start, decode_binary
+from partyline.desktop_drive_protocol import Ack, CaptureConfig, Frame, Start, decode_binary
 from partyline.desktop_drive_session import DriveSession
 from partyline.desktop_drive_stt import as_wav
 
@@ -39,7 +39,9 @@ class ProtocolTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 decode_binary(bad)
         start = Start(session_id="one")
-        self.assertEqual((start.min_change, start.max_fps), (0.0002, 12))
+        config = CaptureConfig(session_id="one")
+        self.assertEqual((start.min_change, start.max_fps), (0.00002, 12))
+        self.assertEqual((config.min_change, config.max_fps), (0.00002, 12))
 
     def test_instant(self):
         for phrase, key in (("previous tab", "ctrl+shift+tab"), ("Next tab.", "ctrl+tab"),
