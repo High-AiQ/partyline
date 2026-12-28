@@ -10,8 +10,9 @@ from .desktop_drive_commands import NUM
 NORMALIZED_COORD_GUIDANCE = (
     "\nCOORDINATES: Pixel tools (click, double_click, move, scroll, drag, zoom, overlay) and "
     "click_element.crop use 0..1000 normalized coordinates (top-left 0,0 to bottom-right 1000,1000). "
-    "Prefer click_element(name=...) when listed; listed (cx, cy) values in elements are native screen "
-    "pixels (width×height), so do NOT copy them raw into pixel tools."
+    "Prefer click_element(name=...) when listed. Every (cx, cy) in the elements list is already in this "
+    "same 0..1000 space, so it can be passed straight to click(x, y). Coordinates anywhere else (actions, "
+    "human_input, active_overlay, zoom_region, error messages) are native screen pixels: do NOT copy those."
 )
 _NORM_PIXEL_TOOLS = frozenset({"click", "double_click", "move", "drag", "scroll", "zoom", "overlay"})
 _NORM_TOOL_DESC = {
@@ -24,6 +25,9 @@ _NORM_TOOL_DESC = {
     "zoom": "Request a sharp high-res cropped view centered at 0..1000 normalized (x, y) on the next turn.",
 }
 _NORM_CROP_DESC = "Search only this region, centred on (x, y) with width/height in 0..1000 normalized coords."
+
+_POINTER_TOOLS = frozenset({"click", "double_click", "move", "scroll"})
+_POINT_KEYS, _LABEL_KEYS = ("coordinate", "point"), frozenset({"name", "label", "description"})
 
 _TOOL_AXES: dict[str, tuple[tuple[str, str], ...]] = {
     "click": (("x", "x"), ("y", "y")),
@@ -54,12 +58,13 @@ def uses_normalized_coords(planner_model: str) -> bool:
     return "qwen3-vl" in lowered or "qwen3_vl" in lowered
 
 
+def is_finite_num(raw) -> bool:
+    return (not isinstance(raw, bool) and isinstance(raw, (int, float))
+            and (not isinstance(raw, float) or math.isfinite(raw)))
+
+
 def _scale_axis(raw, bound: int):
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return raw
-    if isinstance(raw, float) and not math.isfinite(raw):
-        return raw
-    if bound <= 0:
+    if not is_finite_num(raw) or bound <= 0:
         return raw
     if raw <= 0:
         return 0
@@ -69,11 +74,7 @@ def _scale_axis(raw, bound: int):
 
 
 def _scale_dim(raw, bound: int):
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return raw
-    if isinstance(raw, float) and not math.isfinite(raw):
-        return raw
-    if bound <= 0 or raw <= 0:
+    if not is_finite_num(raw) or bound <= 0 or raw <= 0:
         return raw
     if raw >= 1000:
         return bound
@@ -81,11 +82,7 @@ def _scale_dim(raw, bound: int):
 
 
 def _scale_crop_dim(raw, bound: int):
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        return raw
-    if isinstance(raw, float) and not math.isfinite(raw):
-        return raw
-    if bound <= 0:
+    if not is_finite_num(raw) or bound <= 0:
         return raw
     if raw <= 0:
         return 1
@@ -108,15 +105,54 @@ def _scale_value(raw, kind: str, width: int, height: int):
     return _scale_dim(raw, height)
 
 
+def _plain_pointer_args(name: str, args: dict) -> dict:
+    """Rewrite the ways vision models spell a pointer target to plain x and y; unclear ones are kept."""
+    out = dict(args)
+    if name in _POINTER_TOOLS and out.get("x") is None and out.get("y") is None:
+        for key in _POINT_KEYS:
+            pair = out.get(key)
+            if isinstance(pair, (list, tuple)) and len(pair) == 2 and all(map(is_finite_num, pair)):
+                del out[key]
+                out["x"], out["y"] = pair
+                break
+    if (name in _POINTER_TOOLS or name == "zoom") and all(is_finite_num(out.get(k)) for k in ("x", "y")):
+        out = {k: v for k, v in out.items()
+               if v is not None and not (k in _LABEL_KEYS and isinstance(v, str))}
+        if name == "click" and out.get("double") is False:
+            del out["double"]
+    return out
+
+
 def scale_tool_args(name: str, args: dict | None, width: int, height: int) -> dict | None:
     """Scale normalized 0..1000 pixel fields in a tool argument dict to native screen pixels."""
     if not isinstance(args, dict) or not (fields := _TOOL_AXES.get(name)):
         return args
-    scaled = dict(args)
+    scaled = _plain_pointer_args(name, args)
     for key, kind in fields:
         if key in scaled and scaled[key] is not None:
             scaled[key] = _scale_value(scaled[key], kind, width, height)
     return scaled
+
+
+def scale_tool_call(name: str, args: dict | None, width: int, height: int) -> tuple[str, dict | None]:
+    """`scale_tool_args`, also turning click(double=true) into the double_click tool.
+
+    double_click only has a left button, so any other button is kept for validation to reject.
+    """
+    scaled = scale_tool_args(name, args, width, height)
+    if name != "click" or not isinstance(scaled, dict) or scaled.get("double") is not True:
+        return name, scaled
+    left = str(scaled.get("button", "left")).strip().lower() == "left"
+    return "double_click", {k: v for k, v in scaled.items() if k != "double" and not (k == "button" and left)}
+
+
+def normalize_elements(elements: list, width: int, height: int) -> list:
+    """Copy UIA controls with (cx, cy) in 0..1000 of the frame; the originals stay in native pixels."""
+    def norm(raw, bound):
+        return max(0, min(round(raw * 1000 / bound), 1000)) if is_finite_num(raw) and bound > 0 else raw
+
+    return [{**e, "cx": norm(e.get("cx"), width), "cy": norm(e.get("cy"), height)}
+            if isinstance(e, dict) else e for e in elements]
 
 
 def scale_semantic_args(name: str, args: dict, width: int, height: int) -> dict:
@@ -137,8 +173,7 @@ def normalize_guidance(prompt: str) -> str:
         "always click full-screen 0..1000 normalized coords;",
     ).replace(
         "or use the listed (cx, cy) pixel coordinates\n  directly.",
-        "or convert the listed native (cx, cy)\n  pixels to 0..1000 normalized coordinates "
-        "(do NOT copy raw (cx, cy) into pixel tools).",
+        "or pass the listed (cx, cy), already\n  0..1000 normalized, to click(x, y).",
     )
     return updated + NORMALIZED_COORD_GUIDANCE
 

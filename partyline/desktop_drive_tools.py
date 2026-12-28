@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import inspect
 import io
-import math
 from contextlib import suppress
 from dataclasses import dataclass
 
@@ -14,7 +13,8 @@ from .desktop_drive_commands import (
     DEFAULT_ZOOM_H, DEFAULT_ZOOM_W, MAX_NOTE_TEXT, MIN_ZOOM_H, MIN_ZOOM_W, OVERLAY_SIZES, OVERLAY_THEMES,
     _is_fence, clamp_coord, clamp_zoom_dim, diagnostic_verb, is_plain_text_line, parse_command, validate_key,
     validate_overlay_payload)
-from .desktop_drive_coords import scale_command_line, scale_tool_args
+from .desktop_drive_coords import is_finite_num as _is_finite_num, scale_command_line, scale_tool_call
+from .desktop_drive_problems import tool_error_reason
 from .desktop_drive_realtime_grammar import (
     REALTIME_MOTOR_TOOL_SPECS, REALTIME_TOOL_NAMES, REALTIME_TOOL_SPECS, REALTIME_TOOL_TO_VERB,
     format_tools_for_vendor, realtime_dispatch_ready, validate_realtime_tool)
@@ -38,7 +38,7 @@ _PX = {"type": "integer", "description": "Full-screen X pixel coordinate (origin
 _PY = {"type": "integer", "description": "Full-screen Y pixel coordinate (origin top left)."}
 _NOTCH = {"type": "integer", "minimum": -100, "maximum": 100}
 _S = {"type": "string"}
-_TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
+TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
     ("click", "Click the mouse at full-screen coordinates (x, y).",
      {"x": _PX, "y": _PY, "button": {"type": "string", "enum": ["left", "right", "middle"]}}, ["x", "y"]),
     ("double_click", "Double-click the left button at full-screen (x, y).", {"x": _PX, "y": _PY}, ["x", "y"]),
@@ -73,8 +73,8 @@ _TOOL_SPECS: tuple[tuple[str, str, dict, list[str]], ...] = (
      {"text": _S}, ["text"]),
     *REALTIME_TOOL_SPECS,
 )
-_CORE_SPECS = tuple(spec for spec in _TOOL_SPECS if spec[0] not in REALTIME_TOOL_TO_VERB)
-_REALTIME_SPECS = (*[s for s in _TOOL_SPECS if s[0] in REALTIME_TOOL_NAMES], *REALTIME_MOTOR_TOOL_SPECS)
+_CORE_SPECS = tuple(spec for spec in TOOL_SPECS if spec[0] not in REALTIME_TOOL_TO_VERB)
+_REALTIME_SPECS = (*[s for s in TOOL_SPECS if s[0] in REALTIME_TOOL_NAMES], *REALTIME_MOTOR_TOOL_SPECS)
 
 
 def openai_tools(*, include_realtime: bool = True) -> list[dict]:
@@ -95,7 +95,7 @@ def chat_completions_tools(*, include_realtime: bool = True) -> list[dict]:
 
 def tools_for_vendor(vendor: str, *, include_realtime: bool | None = None, adjust=None) -> list[dict]:
     enabled = realtime_dispatch_ready() if include_realtime is None else include_realtime
-    specs = _TOOL_SPECS if enabled else _CORE_SPECS
+    specs = TOOL_SPECS if enabled else _CORE_SPECS
     return format_tools_for_vendor(vendor, adjust(specs) if adjust else specs)
 
 
@@ -107,11 +107,6 @@ def _check_keys(args: dict, required: set[str], optional: set[str] = frozenset()
                 msg: str = "invalid tool arguments") -> None:
     if not required.issubset(args) or not set(args).issubset(required | optional):
         raise ValueError(msg)
-
-
-def _is_finite_num(raw) -> bool:
-    return (not isinstance(raw, bool) and isinstance(raw, (int, float))
-            and (not isinstance(raw, float) or math.isfinite(raw)))
 
 
 def _finite_number(raw) -> float:
@@ -256,12 +251,15 @@ def decode_plan_item(kind, item, width, height, active_overlay, *,
                      used_tools, has_output, plain_lines, logger, normalized_coords=False):
     if kind == "tool":
         plain_lines.clear()
+        name, args = item.name, item.args
         try:
-            args = scale_tool_args(item.name, item.args, width, height) if normalized_coords else item.args
-            return validate_tool_call(item.name, args, width, height, active_overlay=active_overlay)
-        except ValueError:
+            if normalized_coords:
+                name, args = scale_tool_call(name, args, width, height)
+            return validate_tool_call(name, args, width, height, active_overlay=active_overlay)
+        except ValueError as exc:
             safe = item.name if isinstance(item.name, str) and item.name in TOOL_TO_VERB else "<unknown>"
-            logger.warning("desktop drive invalid tool call name=%s", safe)
+            logger.warning("desktop drive invalid tool call name=%s reason=%s", safe,
+                           tool_error_reason(exc, args))
             raise
     if used_tools:
         return None
