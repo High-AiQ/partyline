@@ -33,6 +33,7 @@ def overlay_jpeg(gray: int, size=(640, 360)) -> bytes:
 class MidBatchVisualGateTests(EngineTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
+        self._orig_send = self.session.device["socket"].send_json
         self.base = solid_jpeg(240)
         self.step1 = solid_jpeg(239)
         self.step2 = solid_jpeg(238)
@@ -48,10 +49,12 @@ class MidBatchVisualGateTests(EngineTestCase):
     def _set_frames(self, frames: list[bytes]):
         meta, _ = decode_binary(frame(self.session.id, 1))
         meta = SimpleNamespace(**{**vars(meta), "width": 640, "height": 360})
+        self.session.ack_seq = -1
+        self.session.changed.clear()
         self.session.latest = (meta, frames[0])
         self.session.frame_for_turn = AsyncMock(side_effect=lambda _turn: self.session.latest)
         socket = self.session.device["socket"]
-        orig_send = socket.send_json
+        orig_send = self._orig_send
         idx = 0
 
         async def send_json(message):
@@ -126,9 +129,46 @@ class MidBatchVisualGateTests(EngineTestCase):
         self.assertIs(evaluate.await_args.kwargs["include_step_done"], False)
         self.assertIs(evaluate.await_args.kwargs["include_replan"], True)
 
-    async def test_skip_step_eval_false_and_local_or_fake_keep_existing_behavior(self):
-        # When skip_step_eval=False, cloud still evaluates both questions even on tiny edits.
-        self._set_frames([self.base, self.step1])
+    async def test_skip_step_eval_false_gates_mid_batch_but_runs_post_turn_step_done(self):
+        # Small mid-batch typing delta skips the mid-batch cloud call even when evaluate=True,
+        # while the post-turn step_done check still fires and completes the directive in 1 turn —
+        # even when the final action emits no new frame and ack_seq advances to the skipped frame.
+        goal_eval = SubGoal(controls=True, skip_step_eval=False, mid_batch_replan=True)
+        verdict = SimpleNamespace(step_done=True, replan=False, summary="Done", replan_checked=True)
+        for name, frames, batch in (
+            ("with trailing frame", [self.base, self.step1, self.step1], ["move 1 1\n", "move 2 2\n"]),
+            ("final action emits no frame", [self.base, self.step1], ['type "a"\n', "move 2 2\n"]),
+        ):
+            with self.subTest(name):
+                self._set_frames(frames)
+                result, evaluate, prompts = await self._run(
+                    (batch, ['done "fallback"\n']), goal_eval, verdict=verdict)
+                self.assertTrue(result.ok, result.summary)
+                self.assertEqual(len(prompts), 1)
+                self.assertEqual(len(result.actions), 2)
+                evaluate.assert_awaited_once()
+                asked = evaluate.await_args.kwargs
+                self.assertIs(asked["include_replan"], False)
+                self.assertEqual(asked["remaining"], [])
+                self.assertEqual(asked["jpeg"], self.step1)
+
+    async def test_skip_step_eval_false_large_shift_evaluates_both_and_replans(self):
+        self._set_frames([self.base, self.modal, self.modal])
+        goal_eval = SubGoal(controls=True, skip_step_eval=False, mid_batch_replan=True)
+        verdict = SimpleNamespace(step_done=False, replan=True, summary="Done", replan_checked=True)
+        result, evaluate, prompts = await self._run(
+            (["click 10 10\n", "click 20 20\n", "click 30 30\n"], ['done "handled"\n']),
+            goal_eval, verdict=verdict)
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual(result.summary, "handled")
+        self.assertEqual(len(prompts), 2)
+        self.assertEqual(len(result.actions), 1)
+        self.assertIs(evaluate.await_args_list[0].kwargs["include_step_done"], True)
+        self.assertIs(evaluate.await_args_list[0].kwargs["include_replan"], True)
+
+    async def test_skip_step_eval_false_non_jpeg_and_local_or_fake_keep_existing_behavior(self):
+        # When skip_step_eval=False and frames are non-JPEG (div is None), cloud still evaluates both.
+        self._set_frames([b"mock-a", b"mock-b"])
         goal_eval = SubGoal(controls=True, skip_step_eval=False, mid_batch_replan=True)
         result, evaluate, _ = await self._run((["move 1 1\n", "move 2 2\n"], ['done "ok"\n']), goal_eval)
         self.assertTrue(result.ok, result.summary)

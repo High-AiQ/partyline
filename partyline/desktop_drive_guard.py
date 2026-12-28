@@ -108,36 +108,38 @@ META_VERBS = frozenset({"done", "ask", "realtime_mode", "overlay", "clear", "not
 
 
 async def check_mid_batch(evaluate_step, client, settings, session, goal, *, instruction, actions, step,
-                          jpeg, turn_actions, checked_seq, checked_jpeg=None):
+                          jpeg, turn_actions, checked_seq, checked_jpeg=None, deferred_seq=-1):
     """Judge the next queued step once per frame that arrived after this turn's last action.
 
-    Returns (checked_seq, checked_jpeg, done_summary, replan). Step evaluation judges desktop actions
-    only. A goal that skips it only ever replans, but for every queued step: a note or "done" written
-    before the screen diverged is as stale as a click, while a judged completion never cuts off the
-    planner's own notes.
+    Returns (checked_seq, checked_jpeg, deferred_seq, done_summary, replan). Step evaluation judges
+    desktop actions only. A goal that skips it only ever replans, but for every queued step: a note
+    or "done" written before the screen diverged is as stale as a click, while a judged completion
+    never cuts off the planner's own notes.
     """
     ref_jpeg = jpeg if checked_jpeg is None else checked_jpeg
     evaluate = not goal.skip_step_eval
     applies = step[0] not in META_VERBS if evaluate else goal.mid_batch_replan
     if not applies or not turn_actions or not session.changed.is_set() or session.latest is None:
-        return checked_seq, ref_jpeg, None, False
+        return checked_seq, ref_jpeg, deferred_seq, None, False
     latest_frame, latest_jpeg = session.latest
     if latest_frame.seq <= max(checked_seq, session.ack_seq):
-        return checked_seq, ref_jpeg, None, False
+        return checked_seq, ref_jpeg, deferred_seq, None, False
     model = settings.decision_model
-    cloud_replan = not evaluate and model != "local" and not model.startswith("fake")
-    if cloud_replan:
+    cloud_gate = model != "local" and not model.startswith("fake")
+    if cloud_gate:
         div = frame_divergence(ref_jpeg, latest_jpeg)
         if div is not None and div < REPLAN_VISUAL_GATE:
-            return latest_frame.seq, ref_jpeg, None, False
+            if evaluate:
+                return checked_seq, ref_jpeg, max(deferred_seq, latest_frame.seq), None, False
+            return latest_frame.seq, ref_jpeg, deferred_seq, None, False
     verb, args = step
     verdict = await evaluate_step(
         client, settings, instruction=instruction, actions=actions[-12:],
         remaining=[{"verb": verb, "args": args}], jpeg=latest_jpeg, prev_jpeg=jpeg,
         include_step_done=evaluate, include_replan=True, on_usage=session.record_usage)
     done = verdict.summary if evaluate and verdict.step_done else None
-    next_jpeg = latest_jpeg if cloud_replan and getattr(verdict, "replan_checked", True) else ref_jpeg
-    return latest_frame.seq, next_jpeg, done, bool(verdict.replan)
+    next_jpeg = latest_jpeg if cloud_gate and getattr(verdict, "replan_checked", True) else ref_jpeg
+    return latest_frame.seq, next_jpeg, -1, done, bool(verdict.replan)
 
 
 def log_turn(logger, turn: int, turn_verbs: list, action_count: int, category: str | None):
