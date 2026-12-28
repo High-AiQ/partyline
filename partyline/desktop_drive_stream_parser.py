@@ -11,8 +11,10 @@ from .desktop_drive_usage import extract_provider_usage
 __all__ = ["MAX_TOOL_ARG_CHARS", "OPENAI_RESPONSE_ERRORS", "PlannerStreamError", "StreamParser"]
 
 OPENAI_RESPONSE_ERRORS = {"error", "response.failed", "response.incomplete", "response.refusal.done"}
+_BAD_FINISH_LENGTH = frozenset({"length", "max_tokens", "MAX_TOKENS"})
+_BAD_FINISH_FILTER = frozenset({"content_filter", "refusal", "SAFETY", "RECITATION"})
 _CHAT_TOOL_FINISH = frozenset({"tool_calls", "stop", "function_call"})
-_CHAT_BAD_FINISH = frozenset({"length", "content_filter"})
+_CHAT_BAD_FINISH = _BAD_FINISH_LENGTH | _BAD_FINISH_FILTER
 _ANTHROPIC_GOOD_STOP = frozenset({"tool_use", "end_turn", "stop_sequence"})
 _ANTHROPIC_BAD_STOP = frozenset({"max_tokens", "refusal"})
 _GEMINI_BAD_FINISH = frozenset({"MAX_TOKENS", "SAFETY", "RECITATION", "MALFORMED_FUNCTION_CALL"})
@@ -20,16 +22,22 @@ MAX_TOOL_ARG_CHARS = 32768
 
 
 def _finish_error_reason(reason) -> str:
-    if reason in ("length", "max_tokens", "MAX_TOKENS"):
+    if reason in _BAD_FINISH_LENGTH:
         return "bad_finish_length"
-    if reason in ("content_filter", "refusal", "SAFETY", "RECITATION"):
+    if reason in _BAD_FINISH_FILTER:
         return "bad_finish_filter"
     return "bad_finish_other"
 
 
+def _parse_object_args(raw) -> dict:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise PlannerStreamError("invalid tool call arguments", reason="bad_tool_args_type")
+    return raw
+
+
 def _parse_args(raw) -> dict:
-    if isinstance(raw, dict):
-        return raw
     if not isinstance(raw, str):
         raise PlannerStreamError("invalid tool call arguments", reason="bad_tool_args_type")
     if len(raw) > MAX_TOOL_ARG_CHARS:
@@ -172,7 +180,7 @@ class StreamParser:
         elif kind == "content_block_stop":
             if block := self.blocks.pop(int(event.get("index", 0)), None):
                 raw = "".join(block["chunks"])
-                arg = _parse_args(raw if raw.strip() else (block["initial"] or {}))
+                arg = _parse_args(raw) if raw.strip() else _parse_object_args(block["initial"])
                 self.ready.append(ToolCall(block["name"], arg))
         else:
             delta = event.get("delta") or {}
@@ -193,7 +201,7 @@ class StreamParser:
                     continue
                 if isinstance(fc := part.get("functionCall"), dict):
                     self._mark_tool()
-                    items.append(ToolCall(str(fc.get("name") or ""), _parse_args(fc.get("args") or {})))
+                    items.append(ToolCall(str(fc.get("name") or ""), _parse_object_args(fc.get("args"))))
                 else:
                     self._add_text(part.get("text"), items)
         return items, False
@@ -209,7 +217,7 @@ class StreamParser:
                 raw_idx = tc.get("index")
                 try:
                     idx = int(raw_idx) if raw_idx is not None else 0
-                except (TypeError, ValueError) as exc:
+                except (TypeError, ValueError, OverflowError) as exc:
                     raise PlannerStreamError("invalid tool call arguments",
                                              reason="bad_tool_args_type") from exc
                 entry = self.chat_tools.setdefault(idx, {"name": "", "chunks": [], "size": 0})

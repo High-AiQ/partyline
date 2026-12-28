@@ -75,13 +75,44 @@ class StreamParserReasonTests(unittest.IsolatedAsyncioTestCase):
             }})
         self.assertEqual(cm.exception.reason, "bad_tool_args_type")
 
-        with self.assertRaises(PlannerStreamError) as cm:
-            StreamParser("openai").feed({"type": "response.output_item.done", "item": {
-                "id": "fc_1", "type": "function_call", "name": "click", "arguments": 123,
-            }})
-        self.assertEqual(cm.exception.reason, "bad_tool_args_type")
+        for bad_args in (123, {"x": 1}):
+            with self.subTest(openai_args=bad_args), self.assertRaises(PlannerStreamError) as cm:
+                StreamParser("openai").feed({"type": "response.output_item.done", "item": {
+                    "id": "fc_1", "type": "function_call", "name": "click", "arguments": bad_args,
+                }})
+            self.assertEqual(cm.exception.reason, "bad_tool_args_type")
 
-        for bad_tc in ("not-a-dict", {"index": "oops", "function": {}}, {"index": 0, "function": []}):
+        for bad_obj in ([], False, 0, ""):
+            with self.subTest(anthropic_input=bad_obj):
+                an_bad = StreamParser("anthropic")
+                an_bad.feed({"type": "content_block_start", "index": 0, "content_block": {
+                    "type": "tool_use", "name": "clear_overlay", "input": bad_obj,
+                }})
+                with self.assertRaises(PlannerStreamError) as cm:
+                    an_bad.feed({"type": "content_block_stop", "index": 0})
+                self.assertEqual(cm.exception.reason, "bad_tool_args_type")
+            with self.subTest(gemini_args=bad_obj), self.assertRaises(PlannerStreamError) as cm:
+                StreamParser("gemini").feed({"candidates": [{"content": {"parts": [
+                    {"functionCall": {"name": "clear_overlay", "args": bad_obj}},
+                ]}}]})
+            self.assertEqual(cm.exception.reason, "bad_tool_args_type")
+
+        # Missing Anthropic input and missing Gemini args still yield {}.
+        an_ok = StreamParser("anthropic")
+        an_ok.feed({"type": "content_block_start", "index": 0, "content_block": {
+            "type": "tool_use", "name": "clear_overlay",
+        }})
+        an_ok.feed({"type": "content_block_stop", "index": 0})
+        items, _ = an_ok.feed({"type": "message_delta", "delta": {"stop_reason": "tool_use"}})
+        self.assertEqual(items, [ToolCall("clear_overlay", {})])
+        gm_items, _ = StreamParser("gemini").feed({"candidates": [{"content": {"parts": [
+            {"functionCall": {"name": "clear_overlay"}},
+        ]}}]})
+        self.assertEqual(gm_items, [ToolCall("clear_overlay", {})])
+
+        for bad_tc in ("not-a-dict", {"index": "oops", "function": {}},
+                       {"index": float("inf"), "function": {}}, {"index": 1e400, "function": {}},
+                       {"index": 0, "function": []}):
             with self.subTest(bad_tc=bad_tc), self.assertRaises(PlannerStreamError) as cm:
                 StreamParser("openai-compatible").feed({"choices": [{"delta": {"tool_calls": [bad_tc]}}]})
             self.assertEqual(cm.exception.reason, "bad_tool_args_type")
@@ -95,7 +126,17 @@ class StreamParserReasonTests(unittest.IsolatedAsyncioTestCase):
         finish_cases = (
             ("openai-compatible", {"choices": [{"delta": {}, "finish_reason": "length"}]},
              "bad_finish_length"),
+            ("openai-compatible", {"choices": [{"delta": {}, "finish_reason": "max_tokens"}]},
+             "bad_finish_length"),
+            ("openai-compatible", {"choices": [{"delta": {}, "finish_reason": "MAX_TOKENS"}]},
+             "bad_finish_length"),
             ("openai-compatible", {"choices": [{"delta": {}, "finish_reason": "content_filter"}]},
+             "bad_finish_filter"),
+            ("openai-compatible", {"choices": [{"delta": {}, "finish_reason": "refusal"}]},
+             "bad_finish_filter"),
+            ("openai-compatible", {"choices": [{"delta": {}, "finish_reason": "SAFETY"}]},
+             "bad_finish_filter"),
+            ("openai-compatible", {"choices": [{"delta": {}, "finish_reason": "RECITATION"}]},
              "bad_finish_filter"),
             ("anthropic", {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}},
              "bad_finish_length"),
