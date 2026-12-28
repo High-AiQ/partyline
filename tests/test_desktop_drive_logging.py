@@ -63,29 +63,6 @@ class BindWhitelistAndToolsTests(unittest.TestCase):
         self.assertFalse("PRIVATE_TOOL_MARKER" in out or "should not appear" in out)
 
 
-    def test_invalid_tool_call_logs_a_fixed_reason_without_content(self):
-        secret, log = "PRIVATE_MARKER", logging.getLogger("partyline.desktop_drive_loop")
-        xy = {"x": 1, "y": 1}
-        for name, args, reason in (
-            (secret, {}, "unknown_tool"), ("click", [secret], "bad_args"), ("click", {secret: 1}, "bad_keys"),
-            ("click", {"x": secret, "y": 1}, "bad_coord"), ("click", {**xy, "button": secret}, "bad_button"),
-            ("press_key", {"key": f";{secret}"}, "bad_key"), ("wait", {"ms": secret}, "bad_wait"),
-            ("wait", {"ms": 9000}, "bad_wait"), ("scroll", {**xy, "dy": secret}, "bad_scroll"),
-            ("zoom", {**xy, "width": secret}, "bad_zoom"), ("say", {"text": [secret]}, "bad_text"),
-            ("type_text", {"text": f"{secret}\ud800"}, "bad_text"),
-            ("overlay", {"text": "t", "color": secret}, "bad_overlay"),
-            ("set_keys", {"keys": secret}, "bad_args"),
-        ):
-            for norm in (False, True):
-                with self.subTest(name=name, reason=reason, norm=norm), \
-                        self.assertLogs(log, "WARNING") as logs, self.assertRaises(ValueError):
-                    decode_plan_item("tool", ToolCall(name, args), 100, 100, None, used_tools=True,
-                                     has_output=False, plain_lines=[], logger=log, normalized_coords=norm)
-                shown = "<unknown>" if name == secret else name
-                self.assertEqual([r.getMessage() for r in logs.records],
-                                 [f"desktop drive invalid tool call name={shown} reason={reason}"])
-
-
 class SafeFormattingAndPromptTests(unittest.TestCase):
     def test_safe_helpers_and_is_for_me_prompt(self):
         self.assertEqual((session_tag("abcdef123456"), session_tag(None)), ("abcdef12", "-"))

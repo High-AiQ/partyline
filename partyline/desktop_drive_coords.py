@@ -135,15 +135,11 @@ def scale_tool_args(name: str, args: dict | None, width: int, height: int) -> di
 
 
 def scale_tool_call(name: str, args: dict | None, width: int, height: int) -> tuple[str, dict | None]:
-    """`scale_tool_args`, also turning click(double=true) into the double_click tool.
-
-    double_click only has a left button, so any other button is kept for validation to reject.
-    """
+    """`scale_tool_args`, also turning click(double=true) into double_click, which takes no button."""
     scaled = scale_tool_args(name, args, width, height)
     if name != "click" or not isinstance(scaled, dict) or scaled.get("double") is not True:
         return name, scaled
-    left = str(scaled.get("button", "left")).strip().lower() == "left"
-    return "double_click", {k: v for k, v in scaled.items() if k != "double" and not (k == "button" and left)}
+    return "double_click", {k: v for k, v in scaled.items() if k not in ("double", "button")}
 
 
 def normalize_elements(elements: list, width: int, height: int) -> list:

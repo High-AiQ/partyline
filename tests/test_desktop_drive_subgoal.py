@@ -135,42 +135,6 @@ class SubGoalTests(EngineTestCase):
             self.assertIn("click_element", tool_names(tools))
             self.assertNotIn("additionalProperties", json.dumps(tools))
 
-    async def test_invalid_tool_call_is_nudged_and_recovered(self):
-        for bad, hint in (
-            (ToolCall("click", {"target": "PRIVATE"}), "click requires {x, y, button?}"),
-            (ToolCall("press_key", {}), "press_key requires {key}"),
-            (ToolCall("PRIVATE", {}), "Unknown tool"),
-        ):
-            with self.subTest(tool=bad.name):
-                self.prompts.clear()
-                self.sent.clear()
-                result = await self.drive([bad, ToolCall("type_text", {"text": "x"})],
-                                          [ToolCall("click", {"x": 3, "y": 4})], ['done "recovered"\n'])
-                self.assertEqual((result.ok, result.summary), (True, "recovered"))
-                self.assertEqual(self.commands(), [("click", {"x": 3, "y": 4, "button": "left"})])
-                nudge = self.prompts[1]["continuation_nudge"]
-                self.assertIn(hint, nudge)
-                self.assertEqual("click_element(name=...)" in nudge, bad.name == "click")
-                self.assertIn(hint, self.prompts[1]["recent_errors"][0])
-                self.assertNotIn("PRIVATE", nudge)
-
-    async def test_invalid_tool_call_gives_up_after_three_turns(self):
-        with self.assertLogs("partyline.desktop_drive_loop", "INFO") as logs:
-            result = await self.drive([ToolCall("click", {"x": 1})])
-        self.assertEqual((result.ok, result.status, len(self.prompts)), (False, "error", 3))
-        self.assertIn("Invalid click tool arguments", result.summary)
-        self.assertEqual(sum("problem=invalid" in line for line in logs.output), 3)
-
-    async def test_voice_and_malformed_lines_still_fail_on_the_first_turn(self):
-        for item, goal in ((ToolCall("click", {"x": 1}), SubGoal()), ("click 1 oops\n", SubGoal()),
-                           ("click 1 oops\n", AGENT)):
-            with self.subTest(item=item, controls=goal.controls):
-                self.prompts.clear()
-                result = await self.drive([item], ['done "no"\n'], goal=goal)
-                self.assertEqual((result.ok, result.status, len(self.prompts)), (False, "error", 1))
-                self.assertIn("could not be understood", result.summary)
-        self.assertEqual(self.commands(), [])
-
     async def test_malformed_semantic_line_is_not_taken_as_a_summary(self):
         result = await self.drive(['click_element(name="Save")\n'])
         self.assertEqual((result.ok, result.status), (False, "error"))

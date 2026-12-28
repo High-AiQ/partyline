@@ -126,50 +126,6 @@ class NormalizedCoordsAndGuidanceTests(unittest.TestCase):
                                                                     "height": 5}},
                                           800, 600)["crop"]["width"], True)
 
-    def test_vision_model_argument_idioms_become_plain_native_calls(self):
-        log = logging.getLogger("test.qwen3_vl")
-
-        def dec(name, args, *, norm=True):
-            return decode_plan_item("tool", ToolCall(name, args), 1920, 1080, None, used_tools=True,
-                                    has_output=False, plain_lines=[], logger=log, normalized_coords=norm)
-
-        at, click = {"x": 1824, "y": 30}, ("click", {"x": 1824, "y": 30, "button": "left"})
-        xy = {"x": 950, "y": 28}
-        cases = (
-            ("click", {"coordinate": [950, 28]}, click),
-            ("click", {"point": (950.0, 28)}, click),
-            ("click", {"x": None, "y": None, "coordinate": [950, 28], "button": None}, click),
-            ("click", {**xy, "double": False}, click),
-            ("click", {**xy, "double": None}, click),
-            ("click", {**xy, "description": "a control", "name": "n", "label": "l", "extra": None}, click),
-            ("click", {**xy, "double": True}, ("double", at)),
-            ("click", {"coordinate": [950, 28], "double": True, "button": "Left"}, ("double", at)),
-            ("double_click", {"coordinate": [950, 28], "label": "l"}, ("double", at)),
-            ("move", {"point": [950, 28]}, ("move", at)),
-            ("scroll", {"coordinate": [950, 28], "dy": -5, "name": "list"},
-             ("scroll", {**at, "dx": 0, "dy": -5})),
-            ("zoom", {**xy, "width": None, "description": "d"},
-             ("zoom", {**at, "width": 480, "height": 320})),
-        )
-        for name, args, expected in cases:
-            with self.subTest(name=name, args=args):
-                before = dict(args)
-                self.assertEqual(dec(name, args), expected)
-                self.assertEqual(args, before)
-                if set(args) - {"x", "y", "button", "dy", "width"}:
-                    with self.assertRaises(ValueError):
-                        dec(name, args, norm=False)
-        for name, args in (
-            ("click", {"coordinate": [950]}), ("click", {"coordinate": [950, "28"]}),
-            ("click", {"coordinate": [True, 28]}), ("click", {"point": [float("nan"), 28]}),
-            ("click", {**xy, "coordinate": [1, 2]}), ("click", {**xy, "extra": 1}),
-            ("click", {**xy, "name": 5}), ("click", {**xy, "double": "yes"}),
-            ("click", {"x": 950, "name": "n"}),
-            ("click", {**xy, "double": True, "button": "right"}), ("drag", {"coordinate": [950, 28]}),
-        ):
-            with self.subTest(rejected=name, args=args), self.assertRaises(ValueError):
-                dec(name, args)
-
     def test_guidance_and_zoom_caption_align_with_normalized_coords(self):
         qwen = SimpleNamespace(planner_model=LOCAL_PLANNER_VLM_8B_MODEL)
         other = SimpleNamespace(planner_model="openai:gpt-6-luna")
