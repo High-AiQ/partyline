@@ -8,9 +8,11 @@ from unittest.mock import AsyncMock, patch
 
 from PIL import Image
 
+from partyline.desktop_drive_guard import STEP_LIMIT, STEP_LIMIT_AGENT
 from partyline.desktop_drive_protocol import decode_binary
 from partyline.desktop_drive_settings import LOCAL_PLANNER_VLM_8B_MODEL
-from partyline.desktop_drive_subgoal import SubGoal, planner_jpeg
+from partyline.desktop_drive_subgoal import SubGoal, planner_jpeg, stream_options
+from partyline.desktop_drive_timeline import META_TURN_NUDGE
 from partyline.desktop_drive_tools import ToolCall
 from tests.test_desktop_drive_engine import EngineTestCase, frame
 
@@ -37,6 +39,45 @@ class PlannerJpegTests(unittest.TestCase):
                 out = planner_jpeg(bound, extra, active_zoom, nudge, large, normalized=normalized)
                 self.assertEqual(Image.open(io.BytesIO(out)).size, size)
         self.assertIs(planner_jpeg(goal, {}, None, None, small, normalized=True), small)
+
+
+class MetaTurnTests(EngineTestCase):
+    async def drive(self, *turns, goal):
+        """Run one directive; each turn is one planner item, the last one repeating."""
+        prompts = []
+
+        async def plan(_c, _s, prompt, _j, **_kw):
+            prompts.append(json.loads(prompt))
+            yield turns[min(len(prompts), len(turns)) - 1]
+
+        still = AsyncMock(return_value=self.session.latest)
+        with patch.object(self.session, "frame_for_turn", still), \
+                patch("partyline.desktop_drive_loop.stream_plan", plan):
+            result = await self.session.run(text="read the table", goal=goal)
+        return result, [p.get("continuation_nudge") for p in prompts]
+
+    async def test_two_note_turns_warn_before_the_third_ends_the_directive(self):
+        note, done = ToolCall("note", {"text": "row"}), ToolCall("done", {"text": "all rows"})
+        click = ToolCall("click", {"x": 5, "y": 5})
+        bounded, voice = SubGoal(controls=True, skip_step_eval=True), SubGoal(skip_step_eval=True)
+        for turns, goal, ok, summary, nudges in (
+            ((note, note, done), bounded, True, "all rows", [None, None, META_TURN_NUDGE]),
+            ((note, note, note), bounded, False, STEP_LIMIT_AGENT, [None, None, META_TURN_NUDGE]),
+            ((note, note, click, note, done), bounded, True, "all rows",
+             [None, None, META_TURN_NUDGE, None, None]),
+            ((note, note, note), voice, False, STEP_LIMIT, [None, None, None]),
+        ):
+            with self.subTest(turns=[t.name for t in turns], controls=goal.controls):
+                result, seen = await self.drive(*turns, goal=goal)
+                self.assertEqual((result.ok, result.summary, seen), (ok, summary, nudges))
+
+    def test_guidance_asks_for_one_note_per_screen_and_a_prompt_finish(self):
+        settings = SimpleNamespace(planner_model="openai:any")
+        prompt = " ".join(stream_options(settings, SubGoal(controls=True), False)["system_prompt"].split())
+        for phrase in ("all needed values from one screen in a single note(...)", "one note per table row",
+                       "as soon as the final click or step is in completed_so_far",
+                       "batched with that final click in one turn"):
+            self.assertIn(phrase, prompt)
 
 
 class NormalizedTimelineTests(EngineTestCase):

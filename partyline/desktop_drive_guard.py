@@ -30,6 +30,7 @@ SCROLL_NUDGE = (
     'You scrolled 3 turns in a row. Use press_key("pagedown") or a larger scroll (e.g. dy=-15) '
     "instead of small increments, or call done if the target is not on the page."
 )
+STEP_LIMIT = "Reached the step limit before finishing — let me know how you want to continue."
 STEP_LIMIT_AGENT = (
     "Reached the step limit before calling done; check actions, notes, window and "
     "elements for current state."

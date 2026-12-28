@@ -11,8 +11,8 @@ from . import (desktop_drive_coords as _coords, desktop_drive_problems as _probl
                desktop_drive_tools as _tools)
 from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_TURNS, build_turn_prompt
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
-from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, check_mid_batch, guard_action,
-                                  handle_problem, log_turn, resolve_post_turn)
+from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT, STEP_LIMIT_AGENT, check_mid_batch,
+                                  guard_action, handle_problem, log_turn, resolve_post_turn)
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, crop_zoom,
                                   finish_step as _finish_step, idle_said as _idle_said, pause_for_input,
@@ -24,7 +24,6 @@ from .desktop_drive_subgoal import VOICE, Result as Result  # re-exported
 
 logger = logging.getLogger(__name__)
 _UNPARSED = "Planner reply could not be understood as desktop commands."
-_STEP_LIMIT = "Reached the step limit before finishing — let me know how you want to continue."
 _STAGNANT_ASK = "I tried that action a few times and the screen didn't change — want me to try another way?"
 _MAX_IDLE_META_TURNS = 3
 
@@ -51,7 +50,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
     idle_turns, say_nudged, stagnant_nudged, wait_frame, nudge = 0, False, False, False, None
     guard, on_usage = RepeatGuard(detect_oscillation=goal.controls), _tools.usage_hook(session, settings)
     prev_had_actions, handoff, oscillation_warned, recent_errors = False, None, False, []
-    step_limit = STEP_LIMIT_AGENT if goal.controls else _STEP_LIMIT
+    step_limit = STEP_LIMIT_AGENT if goal.controls else STEP_LIMIT
     for turn in range(limit):
         result._turns = turn + 1
         if turn == 0:
@@ -212,6 +211,7 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         wait_frame, idle_turns = False, idle_turns + 1
         if meta_only:
             if idle_turns < _MAX_IDLE_META_TURNS:
+                nudge = _timeline.meta_turn_nudge(goal, _MAX_IDLE_META_TURNS - idle_turns)
                 continue
             if len(result.said) > said_before:
                 return await _idle_said(session, result)
