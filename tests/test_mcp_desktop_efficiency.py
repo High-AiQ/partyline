@@ -310,6 +310,18 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
             self.assertIn("(x, y) ", tool["description"])
             self.assertIn("CENTER of the box (NOT", tool["description"])
 
+    def test_tool_list_steers_truncated_uia_to_desktop_find_or_max_elements(self):
+        tools = {tool["name"]: tool for tool in tools_desktop.tool_list()}
+        for name in ("desktop_look", "desktop_act", "desktop_find"):
+            desc = tools[name]["description"]
+            with self.subTest(tool=name):
+                self.assertIn("elements_truncated", desc)
+                self.assertIn("desktop_find(query=...)", desc)
+                self.assertIn("max_elements=250", desc)
+                self.assertIn("250", desc)
+                self.assertIn("zero image tokens", desc)
+                self.assertIn("cropped screenshot", desc)
+
 
 def _browser_payload():
     """A realistic verbose browser UIA snapshot: 68 controls plus echo/empty boilerplate."""

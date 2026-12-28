@@ -91,7 +91,9 @@ def tool_list():
              "the top-left corner), around the window, form, table or region you are inspecting instead of "
              "a full-screen screenshot: fewer image tokens and sharper small text. Pass "
              "include_image=false when the UIA elements already give the text and (cx, cy) click "
-             "coordinates you need. Read-only.", {
+             "coordinates you need. If elements_truncated is true and a target control is missing from "
+             "elements, call desktop_find(query=...) (searches up to 250 controls with zero image "
+             "tokens) or pass max_elements=250 before taking a cropped screenshot. Read-only.", {
                  "crop": crop,
                  "include_image": {"type": "boolean", "default": True, "description":
                      "Attach a screenshot (default true). Pass false once you know the layout and only "
@@ -111,6 +113,9 @@ def tool_list():
              "look_after=false between chained batches. For a small visual check, pass "
              "crop={x,y,width,height} or desktop_look(crop={x,y,width,height}) over a full-screen "
              "screenshot, with (x, y) the CENTER of the box (NOT top-left corner). "
+             "If elements_truncated is true and a target control is missing from elements, call "
+             "desktop_find(query=...) (searches up to 250 controls with zero image tokens) or pass "
+             "max_elements=250 before taking a cropped screenshot. "
              "Use desktop_drive for non-UIA/canvas screens or messy visual steps. "
              "Names: click_element, wait_for, click, double_click, move, drag, scroll, type_text, "
              "press_key, hold_key, release_key, wait, key_burst, set_keys, move_relative, overlay, "
@@ -136,9 +141,10 @@ def tool_list():
                  "crop": crop,
                  "timeout_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 300},
                  **elements}, ["actions"]),
-        tool("desktop_find", "Search visible accessibility controls by text/role without taking a "
-             "screenshot or dumping all controls. Returns matching compact controls with exact "
-             "(cx, cy) coordinates.", {
+        tool("desktop_find", "Search up to 250 visible accessibility controls by text/role with zero "
+             "image tokens: when elements_truncated is true and a target control is missing from "
+             "elements, call desktop_find(query=...) or pass max_elements=250 before taking a "
+             "cropped screenshot. Returns matching compact controls with exact (cx, cy) coordinates.", {
                  "query": {"type": "string", "minLength": 1, "maxLength": 200, "description":
                      "Text to match against control name or value."},
                  "role": {"type": "string", "maxLength": 64, "description":
