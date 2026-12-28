@@ -11,8 +11,9 @@ NORMALIZED_COORD_GUIDANCE = (
     "\nCOORDINATES: Pixel tools (click, double_click, move, scroll, drag, zoom, overlay) and "
     "click_element.crop use 0..1000 normalized coordinates (top-left 0,0 to bottom-right 1000,1000). "
     "Prefer click_element(name=...) when listed. Every (cx, cy) in the elements list is already in this "
-    "same 0..1000 space, so it can be passed straight to click(x, y). Coordinates anywhere else (actions, "
-    "human_input, active_overlay, zoom_region, error messages) are native screen pixels: do NOT copy those."
+    "same 0..1000 space, so it can be passed straight to click(x, y); so is every point in completed_so_far. "
+    "Coordinates anywhere else (actions, human_input, active_overlay, zoom_region, error messages) are "
+    "native screen pixels: do NOT copy those."
 )
 _NORM_PIXEL_TOOLS = frozenset({"click", "double_click", "move", "drag", "scroll", "zoom", "overlay"})
 _NORM_TOOL_DESC = {
@@ -142,12 +143,14 @@ def scale_tool_call(name: str, args: dict | None, width: int, height: int) -> tu
     return "double_click", {k: v for k, v in scaled.items() if k not in ("double", "button")}
 
 
+def normalize_axis(raw, bound: int):
+    """A native pixel coordinate in 0..1000 of the frame; a value that is not a number is kept."""
+    return max(0, min(round(raw * 1000 / bound), 1000)) if is_finite_num(raw) and bound > 0 else raw
+
+
 def normalize_elements(elements: list, width: int, height: int) -> list:
     """Copy UIA controls with (cx, cy) in 0..1000 of the frame; the originals stay in native pixels."""
-    def norm(raw, bound):
-        return max(0, min(round(raw * 1000 / bound), 1000)) if is_finite_num(raw) and bound > 0 else raw
-
-    return [{**e, "cx": norm(e.get("cx"), width), "cy": norm(e.get("cy"), height)}
+    return [{**e, "cx": normalize_axis(e.get("cx"), width), "cy": normalize_axis(e.get("cy"), height)}
             if isinstance(e, dict) else e for e in elements]
 
 

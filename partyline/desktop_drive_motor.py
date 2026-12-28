@@ -93,6 +93,15 @@ async def pause_for_input(session, prompt: str, shown: str | None = None):
     await session.hud("needs_input", prompt)
     return prompt, True
 
+def crop_zoom(session, args: dict, frame, jpeg: bytes) -> tuple[bytes, dict]:
+    """The planner's requested zoom, cropped from the latest full-resolution frame."""
+    src = session.latest[1] if session.latest is not None else jpeg
+    try:
+        return _tools.crop_roi_jpeg(src, args["x"], args["y"], args["width"], args["height"],
+                                    frame.width, frame.height)
+    except ValueError as exc:
+        raise SafeFailure("Could not zoom into the current screen frame.") from exc
+
 class RealtimeMixin:
     """DriveSession's realtime surface: raw sends, capture profile and live steering."""
 
@@ -221,8 +230,12 @@ async def _tick(client, session, settings, objective, result, frame, jpeg, steer
     return outcome, actions
 
 async def run_realtime_motor(client, session, settings, objective, result, *,
-                             on_usage=None, max_ticks=0, show_overlay=True) -> tuple[str, bool]:
-    """Plan and act every tick with no evaluation round-trip; held keys persist between ticks."""
+                             on_usage=None, max_ticks=0, show_overlay=True,
+                             on_action=None) -> tuple[str, bool]:
+    """Plan and act every tick with no evaluation round-trip; held keys persist between ticks.
+
+    `on_action(verb, args, frame)` hears each executed action, in order, with the frame it was planned on.
+    """
     session.realtime_active = True
     ticks, last_seq, last, spent, bad = 0, -1, [], 0.0, 0
     started = hud_at = time.monotonic()
@@ -252,6 +265,8 @@ async def run_realtime_motor(client, session, settings, objective, result, *,
                     continue
                 bad, last = 0, [[a["verb"], a["args"]] for a in actions]
                 result.actions.extend(actions)
+                for action in actions if on_action else ():
+                    on_action(action["verb"], action["args"], frame)
                 del result.actions[:-200]
                 ticks, now = ticks + 1, time.monotonic()
                 spent += now - began

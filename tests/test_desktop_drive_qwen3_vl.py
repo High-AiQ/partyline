@@ -139,6 +139,7 @@ class NormalizedCoordsAndGuidanceTests(unittest.TestCase):
             if semantic:
                 self.assertIn("pass the listed (cx, cy), already\n  0..1000", opts["system_prompt"])
                 self.assertIn("elements list is already in this same 0..1000", opts["system_prompt"])
+                self.assertIn("so is every point in completed_so_far", opts["system_prompt"])
                 self.assertNotIn("do NOT copy raw", opts["system_prompt"])
                 self.assertNotIn("in full-screen pixels", tools_json)
             o_opts = stream_options(other, goal, semantic)

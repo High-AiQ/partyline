@@ -675,3 +675,84 @@ class SubGoalTests(EngineTestCase):
         self.assertTrue(result.ok, result.summary)
         self.assertIn("oscillating", self.prompts[4]["continuation_nudge"])
         self.assertFalse(any("_x" in a["args"] or "_y" in a["args"] for a in result.actions))
+
+    async def test_completed_steps_and_notes_are_listed_in_the_order_they_ran(self):
+        result = await self.drive(
+            [ToolCall("click_element", {"name": "Save", "role": None}),
+             ToolCall("note", {"text": " first view " + "x" * 300}),
+             ToolCall("click", {"x": 30, "y": 40, "button": "right"}),
+             ToolCall("scroll", {"x": 1, "y": 1, "dy": -5})],
+            [ToolCall("type_text", {"text": "y" * 100}), ToolCall("press_key", {"key": "enter"}),
+             ToolCall("click_element", {"name": "Missing"})],
+            [ToolCall("note", {"text": "second view"})],
+            ['done "ok"\n'])
+        self.assertTrue(result.ok, result.summary)
+        self.assertNotIn("completed_so_far", self.prompts[0])
+        self.assertEqual(list(self.prompts[1])[-1], "completed_so_far")
+        ran = ["1. click_element('Save')", "2. note: first view " + "x" * 149,
+               "3. click(30,40,button='right')", "4. scroll(dy=-5)"]
+        self.assertEqual(self.prompts[1]["completed_so_far"], ran)
+        self.assertEqual(self.prompts[3]["completed_so_far"],
+                         [*ran, f"5. type_text('{'y' * 59}…')", "6. press_key('enter')",
+                          "7. note: second view"])
+        # A planner that works in native pixels keeps the raw actions beside the timeline.
+        self.assertEqual(self.prompts[3]["actions"], result.actions)
+
+    async def test_timeline_keeps_the_last_sixteen_entries_and_stays_out_of_voice(self):
+        turns = [[ToolCall("note", {"text": f"n{t}-{i}"}) for i in range(5)]
+                 + [ToolCall("move", {"x": t * 30, "y": 1})]
+                 for t in range(3)]
+        await self.drive(*turns, ['done "ok"\n'])
+        listed = self.prompts[3]["completed_so_far"]
+        self.assertEqual((len(listed), listed[0], listed[-1]), (16, "1. note: n0-2", "16. move(60,1)"))
+        self.prompts.clear()
+        await self.drive(*turns, ['done "ok"\n'], goal=SubGoal())
+        self.assertFalse(any("completed_so_far" in p for p in self.prompts))
+
+    async def test_realtime_handoff_is_recorded_as_a_completed_step(self):
+        with patch("partyline.desktop_drive_loop.run_realtime_motor", AsyncMock(return_value=("", False))):
+            await self.drive([ToolCall("realtime_mode", {"enabled": True})], ['done "ok"\n'])
+        self.assertEqual(self.prompts[1]["completed_so_far"], ["1. realtime_mode(enabled=True)"])
+
+    def test_guidance_covers_the_timeline_notes_and_completion(self):
+        settings = SimpleNamespace(planner_model="openai:any")
+        prompt = stream_options(settings, AGENT, True)["system_prompt"]
+        for phrase in ("Read completed_so_far FIRST", "NEVER repeat a step already executed",
+                       "reuse the same click(x, y)", "save a brief note(...)",
+                       "Call done(text=...) immediately", "Do NOT call say()"):
+            self.assertIn(phrase, prompt)
+        self.assertNotIn("pixel click", prompt)
+        self.assertNotIn("completed_so_far", stream_options(settings, SubGoal(), True)["system_prompt"])
+
+    def fresh_frames(self):
+        """Every turn sees a repainted screen, so only the actions themselves can look repetitive."""
+        seq = 1
+
+        async def fresh_frame(_turn):
+            nonlocal seq
+            seq += 1
+            self.session.frame(*decode_binary(frame(self.session.id, seq)))
+            return self.session.latest
+
+        return patch.object(self.session, "frame_for_turn", side_effect=fresh_frame)
+
+    async def test_oscillation_is_caught_across_note_and_zoom_turns(self):
+        a, b, note = ["click 10 10\n"], ["click 80 40\n"], [ToolCall("note", {"text": "seen"})]
+        zoom = [ToolCall("zoom", {"x": 50, "y": 50})]
+        # The stand-in frame is not a decodable image, so the crop itself is replaced.
+        with self.fresh_frames(), patch("partyline.desktop_drive_tools.crop_roi_jpeg",
+                                        return_value=(b"crop", {"x": 0, "y": 0, "width": 9, "height": 9})):
+            result = await self.drive(a, note, b, zoom, a, note, b, note, a, goal=bounded(
+                max_turns=12, skip_step_eval=True))
+        self.assertFalse(result.ok)
+        self.assertIn("cycle", result.summary)
+        self.assertEqual(len(self.prompts), 9)
+        self.assertIn("oscillating", self.prompts[7]["continuation_nudge"])
+
+    async def test_same_scroll_between_note_turns_is_not_a_repeat(self):
+        scroll, note = ["scroll 1 1 0 -5\n"], [ToolCall("note", {"text": "seen"})]
+        with self.fresh_frames():
+            result = await self.drive(*[scroll, note] * 5, ['done "read it"\n'], goal=bounded(
+                max_turns=12, skip_step_eval=True))
+        self.assertEqual((result.ok, result.summary), (True, "read it"))
+        self.assertFalse(any("continuation_nudge" in p for p in self.prompts))

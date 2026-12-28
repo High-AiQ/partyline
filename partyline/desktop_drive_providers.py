@@ -11,10 +11,10 @@ from urllib.parse import quote, urlsplit, urlunsplit
 from .desktop_drive_coords import uses_normalized_coords
 from .desktop_drive_realtime_grammar import planner_grammar, realtime_dispatch_ready
 from .desktop_drive_settings import key_for
-from .desktop_drive_stream_parser import OPENAI_RESPONSE_ERRORS, StreamParser
+from .desktop_drive_stream_parser import OPENAI_RESPONSE_ERRORS, PlannerStreamError, StreamParser
 from .desktop_drive_tools import tools_for_vendor
 
-__all__ = ["MissingProviderKeyError", "OPENAI_RESPONSE_ERRORS", "stream_plan"]
+__all__ = ["MissingProviderKeyError", "OPENAI_RESPONSE_ERRORS", "PlannerStreamError", "stream_plan"]
 
 
 class MissingProviderKeyError(ValueError):
@@ -114,7 +114,8 @@ def chat_completions_url(base: str) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
 
 
-def _request_attempts(vendor: str, body: dict, *, fast: bool) -> tuple[dict, ...]:
+def _request_attempts(vendor: str, body: dict, *, fast: bool,
+                      require_tools: bool = False) -> tuple[dict, ...]:
     if vendor == "openai":
         efforts = ("none", "low") if fast else ("low",)
         return (*({**body, "reasoning": {"effort": effort}} for effort in efforts), body)
@@ -124,7 +125,7 @@ def _request_attempts(vendor: str, body: dict, *, fast: bool) -> tuple[dict, ...
         return (fast_body, body)
     if vendor == "openai-compatible":
         fallback = {k: v for k, v in body.items() if k not in ("tools", "tool_choice", "stream_options")}
-        if fast:
+        if fast or require_tools:  # local vision models drift into prose when tools are optional
             body = {**body, "temperature": 0.1}
             fallback = {**fallback, "temperature": 0.1}
             return ({**body, "tool_choice": "required"}, {**body, "tool_choice": "auto"}, fallback)
@@ -157,7 +158,8 @@ async def stream_plan(
         settings, vendor, model, prompt, image, zoom_b64, zoom_region,
         system_prompt=system_prompt, max_output_tokens=max_output_tokens, tools_override=tools_override,
     )
-    attempts = _request_attempts(vendor, body, fast=fast)
+    attempts = _request_attempts(
+        vendor, body, fast=fast, require_tools=uses_normalized_coords(settings.planner_model))
     for idx, attempt in enumerate(attempts):
         has_fallback = idx + 1 < len(attempts)
         parser = StreamParser(vendor, tools_enabled=bool(attempt.get("tools")))
@@ -179,7 +181,15 @@ async def stream_plan(
                             if data == "[DONE]":
                                 completed = True
                                 break
-                            items, done = parser.feed(json.loads(data), event_name)
+                            try:
+                                event = json.loads(data)
+                            except ValueError as exc:
+                                raise PlannerStreamError(
+                                    "invalid planner stream event", reason="bad_sse_json") from exc
+                            if not isinstance(event, dict):
+                                raise PlannerStreamError(
+                                    "invalid planner stream event", reason="bad_sse_json")
+                            items, done = parser.feed(event, event_name)
                             if done:
                                 _emit_usage(on_usage, parser.usage_dict() or {})
                                 usage_pending = False
@@ -206,7 +216,7 @@ async def stream_plan(
                                             break
                     raise
             if parser.has_pending_tools() or (vendor == "openai" and not completed):
-                raise ValueError("planner stream truncated")
+                raise PlannerStreamError("planner stream truncated", reason="stream_truncated")
             if usage_pending:
                 _emit_usage(on_usage, parser.usage_dict() or {})
                 usage_pending = False

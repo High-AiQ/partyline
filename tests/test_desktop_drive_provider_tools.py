@@ -182,6 +182,28 @@ class ProviderToolStreamingTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(httpx.HTTPStatusError):
                 _ = [item async for item in stream_plan(client, settings, "prompt", b"jpeg")]
 
+    async def test_normalized_local_planner_requires_tools_then_relaxes(self):
+        seen, supported = [], []
+
+        def respond(request):
+            body = json.loads(request.content)
+            seen.append((body.get("tool_choice"), "tools" in body, body.get("temperature")))
+            if body.get("tool_choice") not in supported:
+                return httpx.Response(400, json={"error": "unsupported"})
+            ev = {"choices": [{"delta": {"content": 'done "OK"\n'}}]}
+            return httpx.Response(200, text=f"data: {json.dumps(ev)}\n\ndata: [DONE]\n\n")
+
+        settings = DriveSettings(planner_model="openai-compatible:org/qwen3-vl-test",
+                                 planner_base_url="https://local.example.test/v1")
+        order = [("required", True, 0.1), ("auto", True, 0.1), (None, False, 0.1)]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            for attempts, choice in enumerate(("required", "auto", None), 1):
+                seen.clear()
+                supported[:] = [choice]
+                tokens = [item async for item in stream_plan(client, settings, "prompt", b"jpeg")]
+                self.assertEqual("".join(tokens), 'done "OK"\n')
+                self.assertEqual(seen, order[:attempts])
+
     @patch.dict(os.environ, {"OPENAI_API_KEY": "oa-k", "OPENROUTER_API_KEY": "or-k",
                              "ANTHROPIC_API_KEY": "an-k", "GEMINI_API_KEY": "gm-k"})
     async def test_incomplete_or_filtered_tool_calls_are_never_dispatched(self):

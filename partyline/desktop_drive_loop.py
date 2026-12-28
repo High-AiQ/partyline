@@ -6,16 +6,17 @@ from contextlib import aclosing
 
 import httpx
 
-from . import (desktop_drive_coords as _coords, desktop_drive_stt as _stt,
-               desktop_drive_subgoal as _goal, desktop_drive_tools as _tools)
-from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_NOTES, MAX_TURNS, build_turn_prompt
+from . import (desktop_drive_coords as _coords, desktop_drive_problems as _problems,
+               desktop_drive_stt as _stt, desktop_drive_subgoal as _goal, desktop_drive_timeline as _timeline,
+               desktop_drive_tools as _tools)
+from .desktop_drive_commands import CONTINUATION_NUDGE, MAX_ACTIONS, MAX_TURNS, build_turn_prompt
 from .desktop_drive_decisions import evaluate_addressed, evaluate_step
-from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, check_mid_batch, guard_action,
-                                  handle_problem, log_turn, resolve_post_turn)
+from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT, STEP_LIMIT_AGENT, check_mid_batch,
+                                  guard_action, handle_problem, log_turn, resolve_post_turn)
 from .desktop_drive_instant import instant
-from .desktop_drive_motor import (
-    SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
-    idle_said as _idle_said, pause_for_input, run_realtime_motor, same_reply as _same_reply, supervisor_lease)
+from .desktop_drive_motor import (SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, crop_zoom,
+                                  finish_step as _finish_step, idle_said as _idle_said, pause_for_input,
+                                  run_realtime_motor, same_reply as _same_reply, supervisor_lease)
 from .desktop_drive_providers import MissingProviderKeyError, stream_plan
 from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import transcribe
@@ -23,7 +24,6 @@ from .desktop_drive_subgoal import VOICE, Result as Result  # re-exported
 
 logger = logging.getLogger(__name__)
 _UNPARSED = "Planner reply could not be understood as desktop commands."
-_STEP_LIMIT = "Reached the step limit before finishing — let me know how you want to continue."
 _STAGNANT_ASK = "I tried that action a few times and the screen didn't change — want me to try another way?"
 _MAX_IDLE_META_TURNS = 3
 
@@ -41,15 +41,16 @@ async def _act(session, result, verb, args, frame=None, cached_uia=None, *, norm
 
 async def _plan(client, session, settings, instruction, result, goal=VOICE):
     checked_seq, prev_seq, prev_jpeg, pending_zoom = -1, -1, None, None
-    notes = result.notes if goal.include_final_elements else []
+    notes, timeline = (result.notes if goal.include_final_elements else []), []
     limit, failed, evaluate = goal.max_turns or MAX_TURNS, 0, not goal.skip_step_eval
     norm = _coords.uses_normalized_coords(settings.planner_model)
+    record = _timeline.recorder(timeline, norm)
     planner = _goal.stream_options(settings, goal, goal.controls and _goal.uia_available(session))
     decode = _goal.decode_plan_item if goal.controls else _tools.decode_plan_item
     idle_turns, say_nudged, stagnant_nudged, wait_frame, nudge = 0, False, False, False, None
     guard, on_usage = RepeatGuard(detect_oscillation=goal.controls), _tools.usage_hook(session, settings)
     prev_had_actions, handoff, oscillation_warned, recent_errors = False, None, False, []
-    step_limit = STEP_LIMIT_AGENT if goal.controls else _STEP_LIMIT
+    step_limit = STEP_LIMIT_AGENT if goal.controls else STEP_LIMIT
     for turn in range(limit):
         result._turns = turn + 1
         if turn == 0:
@@ -71,12 +72,13 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
         screen_changed = None if turn == 0 else frame.seq > prev_seq
         checked_seq, prev_seq, prev_jpeg = max(checked_seq, frame.seq), frame.seq, jpeg
         extra = await _goal.turn_extra(session, goal, limit - turn, recent_errors, raw_uia := {},
-                                       frame if norm else None)
-        prompt = build_turn_prompt(session, frame, instruction, result.actions, notes, active_zoom, nudge,
+                                       frame if norm else None, timeline)
+        shown_actions = _timeline.prompt_actions(goal, norm, timeline, result.actions)
+        prompt = build_turn_prompt(session, frame, instruction, shown_actions, notes, active_zoom, nudge,
                                    screen_changed, extra=extra)
-        plan_jpeg = _goal.planner_jpeg(goal, extra, active_zoom, nudge, jpeg)
+        plan_jpeg = _goal.planner_jpeg(goal, extra, active_zoom, nudge, jpeg, normalized=norm)
         done_summary = ask_prompt = last_overlay_text = last_said = nudge = problem = None
-        meta_steps, overlay_used, overlay_cmd, used_tools = 0, False, False, False
+        meta_steps, overlay_used, overlay_cmd, used_tools, stream_err = 0, False, False, False, False
         said_before, plain_lines, turn_verbs, turn_actions = len(result.said), [], [], []
         try:
             async with aclosing(_tools.open_plan_stream(
@@ -134,16 +136,10 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         overlay_used, overlay_cmd, last_overlay_text = True, True, None
                         await session.clear_overlay()
                     elif verb == "note":
-                        notes.append(args["text"].strip())
-                        del notes[:-MAX_NOTES]
+                        _timeline.record_note(notes, timeline, args["text"])
                         meta_steps += 1
                     elif verb == "zoom":
-                        src = session.latest[1] if session.latest is not None else jpeg
-                        try:
-                            pending_zoom = _tools.crop_roi_jpeg(src, args["x"], args["y"], args["width"],
-                                                                args["height"], frame.width, frame.height)
-                        except ValueError as exc:
-                            raise _SafeFailure("Could not zoom into the current screen frame.") from exc
+                        pending_zoom = crop_zoom(session, args, frame, jpeg)
                         meta_steps += 1
                         await session.hud("thinking", "Zooming")
                     elif verb == "say":
@@ -161,27 +157,34 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         cached_uia = None if turn_actions else raw_uia
                         if problem := await _act(session, result, verb, args, frame, cached_uia, norm=norm):
                             break
+                        record(verb, args, frame)
                         turn_actions.append(guard_action(verb, args, result.actions))
         except Exception as exc:
-            problem = _goal.exc_problem(exc) if problem is None else problem
-            raise
+            if goal.controls and (reason := _problems.stream_error_reason(exc)):
+                logger.warning("desktop drive stream error reason=%s", reason)
+                if problem is None:
+                    problem, stream_err = _problems.stream_error_problem(reason), True
+            else:
+                problem = _goal.exc_problem(exc) if problem is None else problem
+                raise
         finally:
             log_turn(logger, turn, turn_verbs, len(turn_actions), _goal.problem_code(problem))
         prev_had_actions = bool(turn_actions)
         if problem:
             recent_errors = [*recent_errors[-3:], str(problem)[:200]] if goal.controls else recent_errors
             failed, nudge, oscillation_warned, stop = handle_problem(
-                goal.controls, guard, turn_actions, screen_changed, failed, problem,
-                oscillation_warned, _goal.recover)
+                goal.controls, guard, turn_actions, screen_changed, failed, problem, oscillation_warned,
+                _goal.recover, count_failure=stream_err)
             if stop:
                 raise _SafeFailure(stop)
             idle_turns, say_nudged, wait_frame = 0, False, prev_had_actions
             continue
         failed = 0 if turn_actions else failed
         if handoff and done_summary is None and ask_prompt is None:
+            record("realtime_mode", {"enabled": True}, frame)
             summary, needs_input = await run_realtime_motor(
                 client, session, settings, handoff_obj, result, on_usage=on_usage,
-                show_overlay=not goal.controls)
+                show_overlay=not goal.controls, on_action=record)
             if summary or needs_input:
                 return summary, needs_input
             guard.reset()
@@ -203,10 +206,12 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
             return await _finish_step(session, done_summary, overlay_used=overlay_used, last_said=last_said,
                                       record=not _same_reply(result.said, done_summary, say_nudged),
                                       show_overlay=not goal.controls or last_overlay_text is not None)
-        guard.reset()
+        meta_only = bool(meta_steps) and not say_nudged and not overlay_cmd
+        guard.reset(keep_history=goal.controls and meta_only)
         wait_frame, idle_turns = False, idle_turns + 1
-        if not say_nudged and not overlay_cmd and meta_steps:
+        if meta_only:
             if idle_turns < _MAX_IDLE_META_TURNS:
+                nudge = _timeline.meta_turn_nudge(goal, _MAX_IDLE_META_TURNS - idle_turns)
                 continue
             if len(result.said) > said_before:
                 return await _idle_said(session, result)
@@ -283,14 +288,10 @@ async def execute(session, text, audio, timeout, result, mime, hands_free=False,
     except _SafeFailure as exc:
         result.status, result.summary = "error", str(exc)
     except MissingProviderKeyError as exc:
-        result.status = "error"
-        result.summary = f"Missing API key for {exc.vendor} on the server. Check Settings → Desktop Drive."
-    except httpx.HTTPStatusError as exc:
-        result.status = "error"
-        result.summary = (f"Planner {planner_vendor} returned HTTP {exc.response.status_code}. "
-                          "Check the model ID and provider account." if planner_vendor else failure)
-    except Exception:
-        result.status, result.summary = "error", failure
+        result.status, result.summary = (
+            "error", f"Missing API key for {exc.vendor} on the server. Check Settings → Desktop Drive.")
+    except Exception as exc:
+        result.status, result.summary = "error", _problems.execute_error(exc, planner_vendor, failure, logger)
     finally:
         result.user_clicks = session.breadcrumbs()
         await session.release_keys()

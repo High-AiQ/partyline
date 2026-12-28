@@ -1,11 +1,15 @@
 """Invalid planner tool calls: tolerated spellings, privacy-safe reasons and bounded recovery."""
 
+import contextlib
 import json
 import logging
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from partyline.desktop_drive_subgoal import SubGoal
+import httpx
+
+from partyline.desktop_drive_problems import PlannerStreamError, StepProblem
+from partyline.desktop_drive_subgoal import SubGoal, recover
 from partyline.desktop_drive_tools import ToolCall, decode_plan_item
 from tests.test_desktop_drive_engine import EngineTestCase
 
@@ -82,6 +86,26 @@ class ToolCallDecodingTests(unittest.TestCase):
                                  [f"desktop drive invalid tool call name={shown} reason={reason}"])
 
 
+class RecoveryNudgeTests(unittest.TestCase):
+    def test_nudges_are_decisive_for_missing_controls_and_bad_indexes(self):
+        def nudge(code):
+            failed, text = recover(0, StepProblem("It failed.", code=code), False)
+            self.assertEqual(failed, 1)
+            self.assertTrue(text.startswith("It failed. The rest of that batch did not run."), text)
+            return text
+
+        missing, index = nudge("no_match"), nudge("out_of_range")
+        for phrase in ("NOT in the UIA elements list", "Do NOT call click_element for that label again",
+                       "call click(x, y)", "scroll or zoom"):
+            self.assertIn(phrase, missing)
+        self.assertNotIn("pixel", missing)
+        for phrase in ("0-based", "matching that exact name", "without index (or with index=0)"):
+            self.assertIn(phrase, index)
+        for code in ("ambiguous", "invalid", "timeout"):
+            self.assertIn("Do not retry the exact same failed call unchanged", nudge(code))
+        self.assertIn("Do not retry the exact same", recover(0, "Refused in a read-only sub-goal.", False)[1])
+
+
 class InvalidToolCallRecoveryTests(EngineTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -138,3 +162,136 @@ class InvalidToolCallRecoveryTests(EngineTestCase):
                 self.assertEqual((result.ok, result.status, len(self.prompts)), (False, "error", 1))
                 self.assertIn("could not be understood", result.summary)
         self.assertEqual(self.commands(), [])
+
+    async def test_bounded_subgoal_recovers_from_stream_errors_and_stops_after_three(self):
+        for exc, expected_reason in (
+            (PlannerStreamError("SECRET_RAW_MODEL_OUTPUT", reason="bad_tool_args_json"),
+             "bad_tool_args_json"),
+            (PlannerStreamError("SECRET_RAW_MODEL_OUTPUT", reason="bad_finish_length"),
+             "bad_finish_length"),
+            (ValueError("planner turn too large"), "turn_too_large"),
+        ):
+            with self.subTest(reason=expected_reason):
+                self.prompts.clear()
+                self.sent.clear()
+                turn = 0
+
+                async def plan(_client, _settings, prompt, _jpeg, _exc=exc, **_options):
+                    nonlocal turn
+                    turn += 1
+                    self.prompts.append(json.loads(prompt))
+                    if turn == 1:
+                        raise _exc
+                    yield ToolCall("click", {"x": 3, "y": 4})
+                    yield ToolCall("done", {"text": "recovered"})
+
+                with patch("partyline.desktop_drive_loop.stream_plan", plan), \
+                        self.assertLogs("partyline.desktop_drive_loop", "INFO") as logs:
+                    result = await self.session.run(text="inspect the list", goal=AGENT)
+                self.assertEqual((result.ok, result.summary, len(self.prompts)), (True, "recovered", 2))
+                joined = "\n".join(logs.output)
+                self.assertIn(f"desktop drive stream error reason={expected_reason}", joined)
+                self.assertIn("desktop drive turn=0 tools=[] actions=0 problem=invalid", joined)
+                self.assertNotIn("SECRET_RAW_MODEL_OUTPUT", joined)
+                self.assertIn("malformed or truncated tool call output",
+                              self.prompts[1]["continuation_nudge"])
+
+        # Three consecutive stream errors stop cleanly with the actionable non-settings message.
+        calls = 0
+
+        async def always_bad(*_args, **_options):
+            nonlocal calls
+            calls += 1
+            raise PlannerStreamError("SECRET_PAYLOAD", reason="bad_tool_args_json")
+            yield  # pragma: no cover
+
+        with patch("partyline.desktop_drive_loop.stream_plan", always_bad), \
+                self.assertLogs("partyline.desktop_drive_loop", "INFO") as logs:
+            result = await self.session.run(text="inspect the list", goal=AGENT)
+        self.assertEqual((result.ok, result.status, calls), (False, "error", 3))
+        self.assertIn("malformed or truncated tool call output", result.summary)
+        self.assertNotIn("Check the screen and planner settings.", result.summary)
+        self.assertEqual(sum("problem=invalid" in line for line in logs.output), 3)
+        self.assertNotIn("SECRET_PAYLOAD", "\n".join(logs.output))
+
+    async def test_voice_mode_fails_on_turn_zero_stream_error_with_safe_warning(self):
+        calls = 0
+
+        async def bad_stream(*_args, **_options):
+            nonlocal calls
+            calls += 1
+            raise PlannerStreamError("SECRET_VOICE_STREAM", reason="bad_finish_length")
+            yield  # pragma: no cover
+
+        with patch("partyline.desktop_drive_loop.stream_plan", bad_stream), \
+                self.assertLogs("partyline.desktop_drive_loop", "WARNING") as logs:
+            result = await self.session.run(text="describe the screen", goal=SubGoal())
+        self.assertEqual((result.ok, result.status, calls), (False, "error", 1))
+        self.assertEqual(
+            result.summary,
+            "Could not complete the directive. Check the screen and planner settings.",
+        )
+        joined = "\n".join(logs.output)
+        self.assertIn("desktop drive error type=PlannerStreamError reason=bad_finish_length", joined)
+        self.assertNotIn("SECRET_VOICE_STREAM", joined)
+
+    async def test_stream_errors_after_distinct_clicks_still_stop_on_third_turn(self):
+        turn = 0
+
+        async def click_then_fail(*_args, **_options):
+            nonlocal turn
+            turn += 1
+            yield ToolCall("click", {"x": turn * 10, "y": turn * 10})
+            raise PlannerStreamError("SECRET_PARTIAL", reason="bad_tool_args_json")
+
+        with patch("partyline.desktop_drive_loop.stream_plan", click_then_fail), \
+                self.assertLogs("partyline.desktop_drive_loop", "INFO") as logs:
+            result = await self.session.run(text="inspect the list", goal=AGENT)
+        self.assertEqual((result.ok, result.status, turn), (False, "error", 3))
+        self.assertIn("malformed or truncated tool call output", result.summary)
+        self.assertEqual(sum("actions=1 problem=invalid" in line for line in logs.output), 3)
+        self.assertNotIn("SECRET_PARTIAL", "\n".join(logs.output))
+
+    async def test_execute_logs_privacy_safe_transport_and_unexpected_errors(self):
+        @contextlib.asynccontextmanager
+        async def no_lease(*_args, **_kw):
+            yield
+
+        self.hub.runtime.db.get_setting.return_value = json.dumps({
+            "planner_model": "openai-compatible:local",
+            "planner_base_url": "https://secret.example.test/v1",
+            "decision_model": "local",
+        })
+        with patch("partyline.desktop_drive_loop.supervisor_lease", no_lease):
+            for exc in (httpx.ConnectError("SECRET_HOST"), httpx.RemoteProtocolError("SECRET_PROTO")):
+                with self.subTest(exc=type(exc).__name__):
+                    async def fail_transport(*_a, _exc=exc, **_kw):
+                        raise _exc
+                        yield  # pragma: no cover
+
+                    with patch("partyline.desktop_drive_loop.stream_plan", fail_transport), \
+                            self.assertLogs("partyline.desktop_drive_loop", "WARNING") as cm:
+                        res = await self.session.run(text="check")
+                    self.assertEqual((res.ok, res.status), (False, "error"))
+                    self.assertEqual(
+                        res.summary, f"Planner openai-compatible connection failed ({type(exc).__name__}).")
+                    out = "\n".join(cm.output)
+                    self.assertIn(f"desktop drive error type={type(exc).__name__} reason=transport", out)
+                    self.assertNotIn("SECRET_", out)
+
+            for exc, expected in (
+                (RuntimeError("SECRET_RUNTIME"), "type=RuntimeError reason=unexpected"),
+                (PlannerStreamError("SECRET_SSE", reason="bad_sse_json"),
+                 "type=PlannerStreamError reason=bad_sse_json"),
+            ):
+                with self.subTest(exc=type(exc).__name__):
+                    async def fail_any(*_a, _exc=exc, **_kw):
+                        raise _exc
+                        yield  # pragma: no cover
+
+                    with patch("partyline.desktop_drive_loop.stream_plan", fail_any), \
+                            self.assertLogs("partyline.desktop_drive_loop", "WARNING") as cm:
+                        res = await self.session.run(text="check")
+                    self.assertEqual((res.ok, res.status), (False, "error"))
+                    self.assertIn(f"desktop drive error {expected}", "\n".join(cm.output))
+                    self.assertNotIn("SECRET_", "\n".join(cm.output))

@@ -48,6 +48,8 @@ high-stakes actions.
 On a helper with UI Automation, every `desktop_drive` planner turn gets the foreground `window` and compact
 `elements` beside the screenshot, and may use `click_element` and `wait_for`. A semantic step that fails
 stops the rest of that turn's batch and tells the planner why; three failed turns in a row end the directive.
+Each turn also lists the last 16 executed steps and notes in order as `completed_so_far`, so the planner does not
+repeat them.
 A turn's first `click_element` resolves against the controls already read for that turn while the frame is
 unchanged and the list is complete; later clicks, and any that do not resolve, read the controls again.
 The planner's `done` summary is returned to the caller and not drawn on screen, unless it used `overlay`;

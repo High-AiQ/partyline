@@ -30,6 +30,7 @@ SCROLL_NUDGE = (
     'You scrolled 3 turns in a row. Use press_key("pagedown") or a larger scroll (e.g. dy=-15) '
     "instead of small increments, or call done if the target is not on the page."
 )
+STEP_LIMIT = "Reached the step limit before finishing — let me know how you want to continue."
 STEP_LIMIT_AGENT = (
     "Reached the step limit before calling done; check actions, notes, window and "
     "elements for current state."
@@ -50,7 +51,8 @@ def bounded_loop_step(guard: "RepeatGuard", trip: str | None, oscillation_warned
 
 
 def handle_problem(goal_controls: bool, guard: "RepeatGuard", turn_actions: list, screen_changed,
-                   failed: int, problem: str, oscillation_warned: bool, recover):
+                   failed: int, problem: str, oscillation_warned: bool, recover, *,
+                   count_failure: bool = False):
     """Update repeat guard and failure counter when a turn ends in a step problem.
 
     Returns (failed, nudge, oscillation_warned, stop_reason).
@@ -60,7 +62,7 @@ def handle_problem(goal_controls: bool, guard: "RepeatGuard", turn_actions: list
     else:
         trip = None
         guard.scroll_streak = 0
-    stuck = not turn_actions or trip is not None
+    stuck = count_failure or not turn_actions or trip is not None
     if not goal_controls:
         failed, nudge = recover(failed, problem, not stuck)
         return failed, nudge, oscillation_warned, None
@@ -186,8 +188,10 @@ class RepeatGuard:
         self.detect_oscillation = detect_oscillation
         self.reset()
 
-    def reset(self):
-        self.last, self.stagnant, self.repeats, self.scroll_streak, self.history = None, 0, 0, 0, []
+    def reset(self, *, keep_history: bool = False):
+        """Forget consecutive repeats; `keep_history` still sees a cycle that spans a note or zoom turn."""
+        self.last, self.stagnant, self.repeats, self.scroll_streak = None, 0, 0, 0
+        self.history = self.history if keep_history else []
 
     def _oscillating(self) -> bool:
         for period in (2, 3):
