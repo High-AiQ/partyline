@@ -80,6 +80,10 @@ async def finish_step(session, summary: str, *, overlay_used=False, last_said=No
     await session.hud("idle", summary)
     return summary, False
 
+async def idle_said(session, result):
+    await session.hud("idle", result.said[-1])
+    return result.said[-1], False
+
 async def pause_for_input(session, prompt: str, shown: str | None = None):
     clipped = clip_overlay(prompt)
     if not (shown and clip_overlay(shown) == clipped):

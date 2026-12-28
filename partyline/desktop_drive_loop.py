@@ -15,7 +15,7 @@ from .desktop_drive_guard import (META_VERBS, RepeatGuard, STEP_LIMIT_AGENT, che
 from .desktop_drive_instant import instant
 from .desktop_drive_motor import (
     SafeFailure as _SafeFailure, clip_overlay as _clip_overlay, finish_step as _finish_step,
-    pause_for_input, run_realtime_motor, same_reply as _same_reply, supervisor_lease)
+    idle_said as _idle_said, pause_for_input, run_realtime_motor, same_reply as _same_reply, supervisor_lease)
 from .desktop_drive_providers import MissingProviderKeyError, stream_plan
 from .desktop_drive_settings import DriveSettings
 from .desktop_drive_stt import transcribe
@@ -37,11 +37,6 @@ async def _act(session, result, verb, args, frame=None, cached_uia=None, *, norm
         await session.hud("driving", verb.capitalize(), target)
     await session.command(verb, args)
     result.actions.append({"verb": verb, "args": args})
-
-
-async def _idle_said(session, result):
-    await session.hud("idle", result.said[-1])
-    return result.said[-1], False
 
 
 async def _plan(client, session, settings, instruction, result, goal=VOICE):
@@ -75,7 +70,8 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
             await session.hud("thinking", "Thinking")
         screen_changed = None if turn == 0 else frame.seq > prev_seq
         checked_seq, prev_seq, prev_jpeg = max(checked_seq, frame.seq), frame.seq, jpeg
-        extra = await _goal.turn_extra(session, goal, limit - turn, recent_errors, raw_uia := {})
+        extra = await _goal.turn_extra(session, goal, limit - turn, recent_errors, raw_uia := {},
+                                       frame if norm else None)
         prompt = build_turn_prompt(session, frame, instruction, result.actions, notes, active_zoom, nudge,
                                    screen_changed, extra=extra)
         plan_jpeg = _goal.planner_jpeg(goal, extra, active_zoom, nudge, jpeg)
@@ -100,6 +96,9 @@ async def _plan(client, session, settings, instruction, result, goal=VOICE):
                         raise _SafeFailure(_UNPARSED) from exc
                     if parsed is None:
                         continue
+                    if isinstance(parsed, _goal.StepProblem):
+                        problem = parsed
+                        break
                     verb, args = parsed
                     if verb not in META_VERBS and (len(turn_actions) >= MAX_ACTIONS
                                                    or (problem := _goal.refusal(goal, verb, args))):

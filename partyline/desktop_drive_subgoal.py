@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field, PrivateAttr
 
 from . import desktop_drive_coords as _coords, desktop_drive_tools as _tools
 from .desktop_drive_motor import SafeFailure, clip_overlay
+from .desktop_drive_problems import (
+    StepProblem, exc_problem as exc_problem, invalid_tool_problem, problem_code as problem_code)
 from .desktop_drive_realtime_grammar import planner_grammar, realtime_dispatch_ready
 
 MAX_ELEMENTS = 120
@@ -71,30 +73,12 @@ _NAVIGATION_CHORDS = frozenset(frozenset(c.split("+")) for c in (
 _KEY_ALIASES = {"esc": "escape", "control": "ctrl"}
 
 
-class StepProblem(str):
-    """Actionable failure message carrying a fixed privacy-safe category code."""
-
-    def __new__(cls, message: str, *, code: str = "error"):
-        obj = super().__new__(cls, message)
-        obj.code = code
-        return obj
-
-
 def _target_label(verb: str, args) -> str:
     if isinstance(args, dict):
         for key in ("name", "text", "gone", "url_contains"):
             if isinstance(args.get(key), str) and args[key].strip():
                 return f"{verb}({key}={args[key][:60]!r})"
     return verb
-
-
-def problem_code(problem: str | None) -> str | None:
-    return (None if not problem else problem.code if isinstance(problem, StepProblem) else (
-        "refused" if problem.startswith("Refused ") else "error"))
-
-
-def exc_problem(exc: Exception) -> StepProblem:
-    return StepProblem("error", code="timeout" if isinstance(exc, TimeoutError) else "error")
 
 
 async def settle_failure(session, result, goal):
@@ -153,10 +137,11 @@ def uia_available(session):
     return uia_supported(session)
 
 
-async def screen_context(session, notes=None, raw=None) -> dict:
+async def screen_context(session, notes=None, raw=None, norm_frame=None) -> dict:
     """Compact, size-budgeted window and controls; empty without UI Automation support.
 
-    `raw`, when given, is filled with the helper's structured reply before it is compacted.
+    `raw`, when given, is filled with the helper's structured reply before it is compacted. With
+    `norm_frame` the returned controls are placed in 0..1000 of that frame; `raw` stays in native pixels.
     """
     from .desktop_drive_uia import budget_snapshot, compact_snapshot, request_uia
 
@@ -165,6 +150,9 @@ async def screen_context(session, notes=None, raw=None) -> dict:
     context = await request_uia(session, max_elements=MAX_ELEMENTS) or {}
     if raw is not None:
         raw.update(context)
+    if norm_frame is not None and context.get("elements"):
+        context["elements"] = _coords.normalize_elements(
+            context["elements"], norm_frame.width, norm_frame.height)
     if notes:
         context["notes"] = notes  # they share the reply budget with the controls
     compact_snapshot(context)
@@ -172,8 +160,8 @@ async def screen_context(session, notes=None, raw=None) -> dict:
     return context
 
 
-async def turn_extra(session, goal, turns_left, recent_errors=None, raw=None) -> dict:
-    extra = await screen_context(session, raw=raw) if goal.controls else {}
+async def turn_extra(session, goal, turns_left, recent_errors=None, raw=None, norm_frame=None) -> dict:
+    extra = await screen_context(session, raw=raw, norm_frame=norm_frame) if goal.controls else {}
     if goal.max_turns:
         extra["turns_left"] = turns_left
     if goal.read_only:
@@ -236,7 +224,10 @@ def stream_options(settings, goal, semantic) -> dict:
 
 
 def decode_plan_item(kind, item, width, height, active_overlay, **options):
-    """`desktop_drive_tools.decode_plan_item`, plus the semantic verbs checked when they run."""
+    """`desktop_drive_tools.decode_plan_item`, plus the semantic verbs checked when they run.
+
+    An invalid tool call is returned as a StepProblem to recover from; an invalid line still raises.
+    """
     plain_lines = options["plain_lines"]
     if kind == "tool" and item.name in SEMANTIC_VERBS:
         plain_lines.clear()
@@ -245,7 +236,12 @@ def decode_plan_item(kind, item, width, height, active_overlay, **options):
         if plain_lines:
             raise ValueError("mixed prose and commands")
         return match[1], json.loads(match[2])
-    return _tools.decode_plan_item(kind, item, width, height, active_overlay, **options)
+    try:
+        return _tools.decode_plan_item(kind, item, width, height, active_overlay, **options)
+    except ValueError:
+        if kind != "tool":
+            raise
+        return invalid_tool_problem(item.name, _tools.TOOL_SPECS)
 
 
 async def run_semantic(session, result, verb, args, frame, cached_uia=None, *, normalized_coords=False):

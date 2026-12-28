@@ -137,7 +137,9 @@ class NormalizedCoordsAndGuidanceTests(unittest.TestCase):
             tools_json = json.dumps(opts["tools_override"])
             self.assertIn("0..1000 normalized", tools_json)
             if semantic:
-                self.assertIn("native screen pixels", opts["system_prompt"])
+                self.assertIn("pass the listed (cx, cy), already\n  0..1000", opts["system_prompt"])
+                self.assertIn("elements list is already in this same 0..1000", opts["system_prompt"])
+                self.assertNotIn("do NOT copy raw", opts["system_prompt"])
                 self.assertNotIn("in full-screen pixels", tools_json)
             o_opts = stream_options(other, goal, semantic)
             if not semantic:
@@ -151,6 +153,56 @@ class NormalizedCoordsAndGuidanceTests(unittest.TestCase):
 
 
 class EndToEndQwen3VLLoopTests(EngineTestCase):
+    async def test_prompt_elements_are_normalized_while_clicks_and_report_stay_native(self):
+        from partyline.desktop_drive_protocol import decode_binary
+
+        controls = [{"role": "Button", "name": "Save", "cx": 1824, "cy": 30},
+                    {"role": "Button", "name": "Edge", "cx": 5000, "cy": -4},
+                    {"role": "Text", "name": "Bare"}]
+        requests, prompts = [], []
+        socket = self.session.device["socket"]
+        orig_send = socket.send_json
+
+        async def send_json(message):
+            if message["type"] != "drive_uia_request":
+                return await orig_send(message)
+            requests.append(message["max_elements"])
+            resolve_uia(self.session, {"req_id": message["req_id"], "ok": True,
+                                       "window": {"title": "Ready"}, "elements": controls})
+
+        socket.send_json = send_json
+        self.session.device["capabilities"] = ["drive_uia"]
+        self.session.hub.realtime_supervisor = None
+        meta, jpeg = decode_binary(frame(self.session.id, 1))
+        self.session.latest = (SimpleNamespace(**{**vars(meta), "width": 1920, "height": 1080}), jpeg)
+
+        async def plan(_c, _s, prompt, _j, **_kw):
+            prompts.append(json.loads(prompt))
+            yield ToolCall("click_element", {"name": "Save"}) if len(prompts) == 1 else 'done "ok"\n'
+
+        native = ['Button "Save" (1824,30)', 'Button "Edge" (5000,-4)', 'Text "Bare"']
+        for model, shown in (
+            (LOCAL_PLANNER_VLM_8B_MODEL, ['Button "Save" (950,28)', 'Button "Edge" (1000,0)', 'Text "Bare"']),
+            ("openai:gpt-6-luna", native),
+        ):
+            with self.subTest(model=model):
+                for seen in (self.sent, requests, prompts):
+                    seen.clear()
+                self.session.db.get_setting.return_value = json.dumps(
+                    {"planner_model": model, "decision_model": "local"})
+                still = AsyncMock(return_value=self.session.latest)
+                with patch.object(self.session, "frame_for_turn", still), \
+                        patch("partyline.desktop_drive_loop.stream_plan", plan):
+                    res = await self.session.run(text="save it", goal=SubGoal(
+                        controls=True, skip_step_eval=True, include_final_elements=True))
+                self.assertTrue(res.ok, res.summary)
+                self.assertEqual([p["elements"] for p in prompts], [shown, shown])
+                self.assertEqual([m["args"] for m in self.sent if m["type"] == "drive_cmd"],
+                                 [{"x": 1824, "y": 30, "button": "left"}])
+                # Two turns and the landing report: the click itself used the turn's cached controls.
+                self.assertEqual(requests, [120, 120, 120])
+                self.assertEqual(res.elements, native)
+
     async def test_loop_scales_qwen3_vl_and_keeps_native_models_unscaled(self):
         from partyline.desktop_drive_protocol import decode_binary
         from partyline.desktop_drive_tools import crop_roi_jpeg
