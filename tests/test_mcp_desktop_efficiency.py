@@ -316,11 +316,15 @@ class DesktopMcpEfficiencyTests(unittest.TestCase):
             desc = tools[name]["description"]
             with self.subTest(tool=name):
                 self.assertIn("elements_truncated", desc)
-                self.assertIn("desktop_find(query=...)", desc)
-                self.assertIn("max_elements=250", desc)
+                self.assertIn("desktop_look(include_image=false, max_elements=250)", desc)
                 self.assertIn("250", desc)
                 self.assertIn("zero image tokens", desc)
                 self.assertIn("cropped screenshot", desc)
+        for name in ("desktop_look", "desktop_act"):
+            self.assertIn("desktop_find(query=...)", tools[name]["description"])
+        find_desc = tools["desktop_find"]["description"]
+        self.assertIn("desktop_look/desktop_act snapshot", find_desc)
+        self.assertIn("in matches", find_desc)
 
 
 def _browser_payload():
