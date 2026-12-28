@@ -6,8 +6,9 @@ from unittest.mock import Mock, patch
 import httpx
 from PIL import Image
 
-from partyline.desktop_drive_decisions import DecisionAnswer, DecisionError
+from partyline.desktop_drive_decisions import DecisionAnswer, DecisionError, evaluate_step
 from partyline.desktop_drive_protocol import Ack, decode_binary
+from partyline.desktop_drive_settings import DriveSettings
 from tests.test_desktop_drive_engine import EngineTestCase, frame
 
 
@@ -209,3 +210,55 @@ class EngineDecisionTests(EngineTestCase):
             self.assertTrue(result.ok)
             self.assertEqual(result.summary, "Fallback")
             self.assertEqual(calls[0], 2)
+
+    async def test_evaluate_step_replan_only_and_cloud_jpeg_shrink(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (1280, 720), (180, 190, 200)).save(buf, format="JPEG", quality=92)
+        large_jpeg = buf.getvalue()
+        seen = {}
+
+        async def fake_ask(client, model, prompt, jpeg, questions, *, base_url=None,
+                           prev_jpeg=None, timeout=10.0, on_usage=None):
+            seen["model"] = model
+            seen["jpeg"] = jpeg
+            seen["prev_jpeg"] = prev_jpeg
+            seen["questions"] = [q.name for q in questions]
+            # Even if a backend returns step_done=True, replan-only must ignore it.
+            return {"step_done": DecisionAnswer(True, 0.99), "replan": DecisionAnswer(True, 0.92)}
+
+        cloud = DriveSettings(decision_model="gemini:gemini-decision-2")
+        async with httpx.AsyncClient() as client:
+            with patch("partyline.desktop_drive_decisions.ask_decisions", fake_ask):
+                verdict = await evaluate_step(
+                    client, cloud, instruction="fill form fields", actions=[], remaining=[],
+                    jpeg=large_jpeg, prev_jpeg=large_jpeg, include_step_done=False, include_replan=True,
+                )
+        self.assertEqual((verdict.step_done, verdict.replan), (False, True))
+        self.assertEqual(seen["questions"], ["replan"])
+        self.assertEqual(seen["prev_jpeg"], large_jpeg)
+        self.assertLessEqual(max(Image.open(io.BytesIO(seen["jpeg"])).size), 640)
+        self.assertLess(len(seen["jpeg"]), len(large_jpeg))
+
+        # No questions requested: return default without calling backend.
+        boom = Mock(side_effect=AssertionError("ask_decisions must not run with no questions"))
+        async with httpx.AsyncClient() as client:
+            with patch("partyline.desktop_drive_decisions.ask_decisions", boom):
+                empty = await evaluate_step(
+                    client, cloud, instruction="fill form fields", actions=[], remaining=[],
+                    jpeg=large_jpeg, include_step_done=False, include_replan=False,
+                )
+        self.assertEqual((empty.step_done, empty.replan), (False, False))
+        boom.assert_not_called()
+
+        # Local and fake decision models keep the original JPEG untouched.
+        for model in ("local", "fake", "fake:replan"):
+            seen.clear()
+            async with httpx.AsyncClient() as client:
+                with patch("partyline.desktop_drive_decisions.ask_decisions", fake_ask):
+                    await evaluate_step(
+                        client, DriveSettings(decision_model=model), instruction="fill form",
+                        actions=[], remaining=[], jpeg=large_jpeg,
+                        include_step_done=False, include_replan=True,
+                    )
+            self.assertIs(seen["jpeg"], large_jpeg)
+            self.assertEqual(seen["questions"], ["replan"])
