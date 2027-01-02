@@ -86,7 +86,7 @@ def claim_due_jobs(db: Any, now: float) -> list[dict[str, Any]]:
         db.conn.execute("BEGIN IMMEDIATE")
         retries = db.conn.execute(
             """SELECT * FROM cron_runs
-               WHERE status IN ('timed_out','interrupted')
+               WHERE status IN ('timed_out','interrupted') AND dry_run=0
                  AND retry_after IS NOT NULL AND retry_after <= ?
                ORDER BY retry_after, id""",
             (now,),
@@ -94,7 +94,7 @@ def claim_due_jobs(db: Any, now: float) -> list[dict[str, Any]]:
         for run in retries:
             db.conn.execute("UPDATE cron_runs SET retry_after=NULL WHERE id=?", (run["id"],))
             job = db.conn.execute("SELECT * FROM cron_jobs WHERE id=?", (run["job_id"],)).fetchone()
-            if job is None or not (job["enabled"] and job["approved"]):
+            if job is None or not (job["enabled"] and job["approved"]) or run["attempt"] > job["max_retries"]:
                 continue
             if _has_active_run(db.conn, job["id"]):
                 _insert_run(
@@ -178,7 +178,7 @@ def complete_run(
     with db.lock, db.conn:
         db.conn.execute("BEGIN IMMEDIATE")
         run = db.conn.execute("SELECT * FROM cron_runs WHERE id=?", (run_id,)).fetchone()
-        if run is None:
+        if run is None or run["status"] not in _ACTIVE_STATUSES:
             return None
         job = db.conn.execute("SELECT * FROM cron_jobs WHERE id=?", (run["job_id"],)).fetchone()
         prev = run["previous_status"] if run["previous_status"] is not None else (
@@ -186,15 +186,17 @@ def complete_run(
         )
         retry_after = _retry_deadline(job, run, status, ts, retry_delay_seconds)
         notified_val = run["notified"] if notified is None else int(bool(notified))
-        db.conn.execute(
+        cur = db.conn.execute(
             """UPDATE cron_runs SET status=?, summary=?, report_path=?, data_json=?,
                findings_json=?, notified=?, finished_at=?, retry_after=?, error_reason=?
-               WHERE id=?""",
+               WHERE id=? AND status IN (?,?)""",
             (
                 status, summary, report_path, data_json, findings_json,
-                notified_val, ts, retry_after, error_reason, run_id,
+                notified_val, ts, retry_after, error_reason, run_id, *_ACTIVE_STATUSES,
             ),
         )
+        if cur.rowcount == 0:
+            return None
         if job is not None and not run["dry_run"] and status != "skipped_overlap":
             failures, last_success = job["consecutive_failures"], job["last_success_at"]
             if status == "success":
@@ -283,8 +285,11 @@ def next_wakeup_at(db: Any) -> float | None:
             "WHERE enabled=1 AND approved=1 AND next_run_at IS NOT NULL"
         ).fetchone()
         retry_row = db.conn.execute(
-            "SELECT MIN(retry_after) FROM cron_runs "
-            "WHERE status IN ('timed_out','interrupted') AND retry_after IS NOT NULL"
+            "SELECT MIN(r.retry_after) FROM cron_runs r "
+            "JOIN cron_jobs j ON j.id = r.job_id "
+            "WHERE r.status IN ('timed_out','interrupted') AND r.dry_run=0 "
+            "AND r.retry_after IS NOT NULL AND j.enabled=1 AND j.approved=1 "
+            "AND r.attempt <= j.max_retries"
         ).fetchone()
     candidates = [v for v in (job_row[0], retry_row[0]) if v is not None]
     return min(candidates) if candidates else None

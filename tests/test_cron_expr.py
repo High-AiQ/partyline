@@ -2,7 +2,9 @@
 
 from datetime import UTC, datetime
 import math
+import os
 import unittest
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from partyline.cron_expr import (
@@ -79,6 +81,12 @@ class CronExprTest(unittest.TestCase):
         self.assertEqual(tz.key, "America/New_York")
         default_tz = default_timezone_name()
         self.assertIsInstance(validate_timezone(default_tz), ZoneInfo)
+        with patch.dict(os.environ, {"TZ": "America/Los_Angeles"}):
+            self.assertEqual(default_timezone_name(), "America/Los_Angeles")
+        with patch.dict(os.environ, {"TZ": ":America/Chicago"}):
+            self.assertEqual(default_timezone_name(), "America/Chicago")
+        with patch.dict(os.environ, {"TZ": "Invalid/Not_A_Zone"}):
+            self.assertIsInstance(validate_timezone(default_timezone_name()), ZoneInfo)
         for bad in ("", "   ", "Invalid/Zone", None):
             with self.subTest(tz=bad):
                 with self.assertRaises(ValueError):

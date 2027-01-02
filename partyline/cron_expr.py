@@ -6,6 +6,7 @@ import calendar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 import math
+import os
 from pathlib import Path
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -169,6 +170,15 @@ def validate_timezone(tz_name: str) -> ZoneInfo:
 
 def default_timezone_name() -> str:
     """Return the host's local IANA timezone name, falling back to UTC."""
+    env_tz = os.environ.get("TZ", "").strip()
+    if env_tz.startswith(":"):
+        env_tz = env_tz[1:].strip()
+    if env_tz:
+        try:
+            validate_timezone(env_tz)
+            return env_tz
+        except ValueError:
+            pass
     local_tz = datetime.now().astimezone().tzinfo
     key = getattr(local_tz, "key", None)
     if isinstance(key, str) and key:

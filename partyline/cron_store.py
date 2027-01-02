@@ -190,7 +190,11 @@ def update_job(
         merged.update(updates)
         validated = CronJobIn.model_validate(merged)
         approved = bool(current["approved"])
-        schedule_changed = bool({"schedule", "timezone", "enabled"} & updates.keys())
+        schedule_changed = (
+            validated.schedule != current["schedule"]
+            or validated.timezone != current["timezone"]
+            or validated.enabled != current["enabled"]
+        )
         if not (validated.enabled and approved):
             next_at = None
         elif schedule_changed or current["next_run_at"] is None:

@@ -260,11 +260,20 @@ def import_job_config(raw: str, fmt: Literal["yaml", "json", "auto"] = "auto") -
         raise ValueError("config text must be a non-empty string")
     if fmt not in ("yaml", "json", "auto"):
         raise ValueError(f"unsupported import format {fmt!r} (expected 'yaml', 'json', or 'auto')")
-    mode = ("json" if raw.lstrip().startswith("{") else "yaml") if fmt == "auto" else fmt
     try:
-        parsed = json.loads(raw) if mode == "json" else yaml.safe_load(raw)
+        if fmt == "json":
+            parsed = json.loads(raw)
+        elif fmt == "yaml":
+            parsed = yaml.safe_load(raw)
+        elif raw.lstrip().startswith("{"):
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                parsed = yaml.safe_load(raw)
+        else:
+            parsed = yaml.safe_load(raw)
     except (json.JSONDecodeError, yaml.YAMLError) as exc:
-        raise ValueError(f"invalid {mode.upper()} config: {exc}") from exc
+        raise ValueError(f"invalid {fmt.upper()} config: {exc}") from exc
     if not isinstance(parsed, dict):
-        raise ValueError(f"{mode.upper()} config must decode to a mapping/object")
+        raise ValueError(f"{fmt.upper()} config must decode to a mapping/object")
     return CronJobIn.model_validate(parsed)

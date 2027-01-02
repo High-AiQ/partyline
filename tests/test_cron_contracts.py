@@ -202,9 +202,13 @@ class CronContractsTest(unittest.TestCase):
         imported_json = import_job_config(json_text, fmt="auto")
         self.assertEqual(imported_json, imported_yaml)
 
-        # Explicit format checks and bad inputs.
+        # Explicit format checks, YAML flow mapping in auto mode, and bad inputs.
         self.assertEqual(import_job_config(yaml_text, fmt="yaml"), imported_yaml)
         self.assertEqual(import_job_config(json_text, fmt="json"), imported_json)
+        flow_yaml = '{name: Backup, schedule: "@daily", timezone: UTC, preset: worker, instructions: Run}'
+        parsed_flow = import_job_config(flow_yaml, fmt="auto")
+        self.assertEqual(parsed_flow.name, "Backup")
+        self.assertEqual(parsed_flow, import_job_config(flow_yaml, fmt="yaml"))
         with self.assertRaises(ValueError):
             export_job_config(db_row, fmt="toml")  # type: ignore[arg-type]
         for bad in ("", "   ", "[1, 2, 3]", "{not valid json", "name: [unclosed"):
