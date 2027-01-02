@@ -11,10 +11,11 @@ from .contracts import MessageEvent, MessageResponse
 from .auth_guard import request_principal
 from .attachment_lifecycle import detach_lock, expire_unowned_attachment
 from .docker_workloads import announce_survivors
-from .line_process_selection import live_attachments, mid_turn_blocker as mid_turn_blocker
+from .line_process_selection import (
+    live_attachments, mid_turn_blocker as mid_turn_blocker, stoppable_by_captain)
 from .memory_requests import expire_memory_requests
 from .line_process_contracts import CloseProcessesResponse
-from .machine_scope import deny_unless
+from .machine_scope import deny_unless, is_human
 from .resource_leases import release_attachment_leases
 from .attachment_tmp import reap_tmp_dir
 from .attachment_stop_audit import actor, direct_stop
@@ -286,6 +287,8 @@ def register_line_process_routes(app: FastAPI, runtime) -> None:
         # A captain clearing its tree stays attached itself (``self_detach``).
         live = [attachment for attachment in live_attachments(runtime.db, conv_id, include_children)
                 if not own(principal, attachment["id"])]
+        if not is_human(principal):
+            live = stoppable_by_captain(runtime.db, live)
         for attachment in live:
             await detach_attachment(runtime, attachment["id"], hint=True,
                                     source="api.close_line_processes",

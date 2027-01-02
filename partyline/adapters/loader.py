@@ -16,6 +16,7 @@ from pathlib import Path
 from ..adapter_update import normalize_update_command
 from .base import Adapter
 from .registry import register_adapter, unregister_adapter
+from partyline.secret_env import server_child_env
 
 PACKAGE_ROOT = Path(__file__).parent
 BUNDLED_ROOT = PACKAGE_ROOT / "bundled"
@@ -167,7 +168,7 @@ def adapter_packages(root: Path):
 
 
 def _run_git(command: list[str]):
-    subprocess.run(command, check=True, capture_output=True, text=True)
+    subprocess.run(command, check=True, capture_output=True, text=True, env=server_child_env())
 
 
 def _reload_path(adapter_id: str, path: Path) -> Path | None:

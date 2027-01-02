@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from .git_fence import mirror_branch_ref, mirror_store
 from .line_worktree import rev
 from .worktree_paths import branch_name
+from .secret_env import server_child_env
 
 
 def file_kind(mode):
@@ -84,7 +85,7 @@ def nested_evidence(cwd, path, conv_id=None, recorded_branch=None):
     if not head and not mirror_tip:
         refuse("no branch preserving HEAD in owning repository")
     store = mirror_store(os.path.dirname(owner), conv_id) if mirror_tip else None
-    env = os.environ.copy()
+    env = server_child_env()
     if mirror_tip:
         if not store:
             refuse("cannot inspect mirror tip")

@@ -102,7 +102,6 @@ from .process_overview import register_process_overview_route
 from .presence import Presence
 from .media import MediaStore, media_root
 from .conversation_routes import register_conversation_routes
-from . import heartbeat_scheduler
 from .heartbeat_routes import heartbeat_router
 from .hierarchy_routes import hierarchy_router
 from .write_set_routes import write_set_router
@@ -134,6 +133,7 @@ from .reattach import (
 )
 from .runtime import ChatRuntime
 from .terminal_stream import register_terminal_route
+from .feature_wiring import register_features, start_feature_tasks
 
 STATIC_DIR = Path(__file__).parent / "static"
 ASSETS_DIR = STATIC_DIR / "assets"
@@ -193,8 +193,7 @@ async def lifespan(app):
              asyncio.create_task(maintenance(runtime)), asyncio.create_task(run_memory_events(runtime)),
              asyncio.create_task(run_task_maintenance(runtime)),
              asyncio.create_task(run_resource_leases(runtime))]
-    if features.enabled("heartbeat"):
-        tasks.append(asyncio.create_task(heartbeat_scheduler.run(runtime)))
+    start_feature_tasks(runtime, tasks)
     try:
         yield
     finally:
@@ -258,6 +257,7 @@ app.include_router(orchestrator_router(runtime))
 app.include_router(restart_report_router(runtime, lambda r: require_loopback(r)))
 app.include_router(signal_router(runtime))
 app.include_router(forward_router(runtime))
+register_features(app, runtime)
 # -- REST ------------------------------------------------------------------
 @app.get("/")
 async def index():

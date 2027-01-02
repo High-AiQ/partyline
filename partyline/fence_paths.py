@@ -127,7 +127,10 @@ def write_set(att: dict, *, create: bool = True) -> list[tuple[str, str, bool]]:
     """Ordered writable Git, cwd, review, and scratch carve-outs for bubblewrap.
 
     `create=False` is for read-only checks, which must not make directories.
+    A cron run writes its reports folder only: its checkout and Git stay read-only.
     """
+    if reports := att.get("cron_reports_dir"):
+        return [(reports, reports, False)]
     covered: set[str] = set()
     binds: list[tuple[str, str, bool]] = []
 
@@ -173,6 +176,8 @@ def write_set(att: dict, *, create: bool = True) -> list[tuple[str, str, bool]]:
 
 def darwin_write_set(att: dict) -> list[str]:
     """Writable cwd and Git carve-outs; Darwin's weaker Git scope is documented."""
+    if reports := att.get("cron_reports_dir"):
+        return [reports]
     paths: list[str] = []
     covered: set[str] = set()
 

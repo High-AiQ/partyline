@@ -23,15 +23,15 @@ was said, addressed to exactly that process (``audience_attachment_id``), so
 it rides the target's ordinary cursor and digest, is shown to the humans
 there, and costs no other process on that line any context. The copy is
 foreign-sourced — its ``source_conv_id`` differs from its line — and a
-foreign-sourced message is never relayed again, so a mention crosses the
-tree at most once and two lines cannot start a ping-pong. ``@all`` stays a
-one-line ring.
+foreign-sourced message is never relayed again, so a mention crosses the tree
+at most once and two lines cannot ping-pong. ``@all`` stays a one-line ring.
 """
 
 from __future__ import annotations
 
 from .contracts import MessageEvent, MessageResponse
-from .hierarchy import ancestors, descendants, lead_attachment, tree_live_name_conflict
+from .cron_scope import mentionable_above, mentionable_below
+from .hierarchy import lead_attachment, tree_live_name_conflict
 from .line_depth import live_workers
 from .mentions import domain_shaped, known_mention_names
 from .message_visibility import is_reaction_notice
@@ -105,7 +105,7 @@ def may_cross(message: dict, speaker: dict | None) -> bool:
 def resolve_elsewhere(db, conv_id: str, names: set[str], *, crossing: bool):
     """Live rows on other lines a mention from ``conv_id`` may address, and the
     handles it names that live on lines it may not — for the notice."""
-    below, above = set(descendants(db, conv_id)), set(ancestors(db, conv_id))
+    below, above = mentionable_below(db, conv_id), mentionable_above(db, conv_id)
     root = task_root_captain(db, conv_id)
     reached: list[dict] = []
     withheld: list[dict] = []

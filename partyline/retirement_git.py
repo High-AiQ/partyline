@@ -16,6 +16,7 @@ from .retirement_errors import git_reason, operation_reason, safe_text
 from .retirement_worktree import check_line
 from .worktree_lifecycle import _base_ref, _default_branch, _in_history
 from .worktree_paths import branch_name, managed_root
+from .secret_env import server_child_env
 
 MAX_FILES = 2000
 MAX_BYTES = 256 * 1024 * 1024
@@ -207,7 +208,7 @@ def snapshot(state, audit_id):
     prefix = f"refs/partyline/discarded/{audit_id}"
     refs = {}
     with tempfile.TemporaryDirectory(prefix="partyline-discard-") as directory:
-        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(directory, "index"),
+        env = {**server_child_env(), "GIT_INDEX_FILE": os.path.join(directory, "index"),
                "GIT_AUTHOR_NAME": "Partyline", "GIT_AUTHOR_EMAIL": "partyline@local",
                "GIT_COMMITTER_NAME": "Partyline", "GIT_COMMITTER_EMAIL": "partyline@local"}
 

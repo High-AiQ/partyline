@@ -14,6 +14,7 @@ import tempfile
 import time
 
 from .line_worktree import _git
+from .secret_env import server_child_env
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +105,7 @@ def _patch(path: str, target: Path, args: list[str], remaining: int) -> int:
     """Stream binary patches with a hard disk/memory bound."""
     with target.open("wb") as output, subprocess.Popen(
         ["git", "diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", *args],
-        cwd=path, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        cwd=path, env=server_child_env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     ) as process:
         try:
             size = 0

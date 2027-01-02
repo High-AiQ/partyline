@@ -10,7 +10,9 @@ worktree may be thrown away, and only a merged one.
 
 from __future__ import annotations
 
-from .hierarchy import child_ids, descendants
+from .cron_retirement import active_run_blocker
+from .cron_scope import work_child_ids
+from .hierarchy import descendants
 from .worktree_lifecycle import worktree_state
 from .retirement_worktree import check_line
 
@@ -21,6 +23,7 @@ FLAG_FOR = {
     "live_processes": "stop_processes",
     "goal_not_cleared": "clear_goal",
     "child_lines": "include_children",
+    "cron_run_active": "stop_processes",
     "unmerged_commits": "force_discard",
     "uncommitted_changes": "discard",
     "nested_repositories": "force_discard",
@@ -69,7 +72,10 @@ def archive_blockers(
             "goal not cleared: this line's goal is not cleared; clear it before retiring the "
             "line, or pass clear_goal=true to clear it as part of this retirement",
         ))
-    if not include_children and child_ids(db, conv_id, include_archived=False):
+    if not ignore_live_processes and (blocker := active_run_blocker(db, conv_id)):
+        blockers.append(blocker)
+    # Cron sublines are not work to finish: they are archived with their line.
+    if not include_children and work_child_ids(db, conv_id, include_archived=False):
         blockers.append(_blocker(
             "child_lines",
             "child lines: unlink or archive child lines first, or pass include_children=true",

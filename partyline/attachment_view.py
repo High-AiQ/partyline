@@ -2,11 +2,11 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-import os
 import subprocess
 from collections.abc import Mapping
 
 from .attachment_contracts import AttachmentResponse, CwdGitState
+from .secret_env import server_child_env
 
 GIT_TIMEOUT_SECONDS = 3
 GIT_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="partyline-git")
@@ -15,7 +15,7 @@ GIT_LOOKUPS = {}
 
 
 def _git(cwd: str, *args: str) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    env = server_child_env(GIT_OPTIONAL_LOCKS="0")
     return subprocess.run(
         ["git", "-C", cwd, *args],
         capture_output=True,

@@ -19,6 +19,7 @@ def parent_captain(db, finisher):
 def available_parent(runtime, presence, finisher):
     """Return the parent only when the child captain has no work in flight."""
     from .captain_idle import _busy
+    from .cron_scope import without_cron
     from .hierarchy import descendants
     from .orchestrator_store import task
 
@@ -27,7 +28,8 @@ def available_parent(runtime, presence, finisher):
     parent = parent_captain(runtime.db, finisher)
     if not parent or presence is None:
         return parent
-    lines = [finisher['conv_id'], *descendants(runtime.db, finisher['conv_id'], include_archived=False)]
+    lines = [finisher['conv_id'], *without_cron(runtime.db, descendants(
+        runtime.db, finisher['conv_id'], include_archived=False))]
     return None if _busy(runtime, presence, finisher, lines) else parent
 
 

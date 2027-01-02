@@ -10,6 +10,7 @@ import sys
 from .fence_darwin import quote
 from .git_fence import _worktree_gitdir
 from .review_scope import ReviewError
+from .secret_env import scrub_server_secrets
 
 
 class DependencyError(ReviewError):
@@ -109,7 +110,7 @@ def _kill_session(session: int) -> bool:
 
 def run_installer(argv: list[str], *, cwd: str, env: dict, timeout: int) -> subprocess.CompletedProcess:
     """Isolate the terminal and terminate the installer's entire process group on timeout."""
-    process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+    process = subprocess.Popen(argv, cwd=cwd, env=scrub_server_secrets(env), stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                start_new_session=True)
     try:

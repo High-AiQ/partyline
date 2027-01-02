@@ -9,6 +9,8 @@ from .line_worktree import _git
 
 
 def write_paths(att):
+    if reports := att.get('cron_reports_dir'):
+        return [reports]  # a cron run never writes its checkout or its Git directory
     cwd = att.get('cwd') or ''
     result = [Path(cwd).resolve()]
     gitdir = git_fence._worktree_gitdir(cwd)

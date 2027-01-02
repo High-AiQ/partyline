@@ -23,6 +23,7 @@ from .hierarchy import lead_attachment, parent_id_of
 from .preset_traits import is_emitter
 from .worktree_paths import branch_name, managed_root
 from .worktree_recovery import add_worktree
+from .secret_env import server_child_env
 
 WORKTREES_DIR = ".partyline-worktrees"
 REVIEW_DIR = ".review"
@@ -30,9 +31,8 @@ _GIT_TIMEOUT = 30
 
 
 def _git(*args: str, cwd: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=_GIT_TIMEOUT
-    )
+    return subprocess.run(["git", *args], cwd=cwd, env=server_child_env(), capture_output=True, text=True,
+                          timeout=_GIT_TIMEOUT)
 
 
 def rev(cwd: str, *args: str) -> str | None:
@@ -103,7 +103,7 @@ def ensure_placed(db, conv_id: str, *, ignore_attachment_id: str | None = None) 
     parent = parent_id_of(conv)
     attachments = [att for att in db.list_attachments(conv_id)
                    if att["id"] != ignore_attachment_id and not is_emitter(att)]
-    if conv.get("cwd") or not parent or attachments:
+    if conv.get("cwd") or not parent or attachments or conv.get("cron_job_id"):
         return None
     return place_child(db, parent, conv_id)
 

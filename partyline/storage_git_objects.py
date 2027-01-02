@@ -5,12 +5,13 @@ import subprocess
 import tempfile
 
 from .storage_raw_blobs import quoted_path
+from .secret_env import server_child_env
 
 
 def reachable(common):
     objects = set()
     with subprocess.Popen(['git', '--git-dir', common, 'rev-list', '--objects', '--all',
-                           '--no-object-names'], stdout=subprocess.PIPE,
+                           '--no-object-names'], env=server_child_env(), stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as process:
         try:
             for line in process.stdout:
@@ -36,7 +37,7 @@ def normalized(common, path, names):
         for name in names:
             paths.write(quoted_path(os.path.join(path, name)))
         paths.seek(0)
-        env = {**os.environ, 'GIT_DIR': common, 'GIT_WORK_TREE': path}
+        env = {**server_child_env(), 'GIT_DIR': common, 'GIT_WORK_TREE': path}
         done = subprocess.run(['git', 'hash-object', '--stdin-paths'], cwd=path,
                               env=env, stdin=paths, stdout=output, stderr=subprocess.PIPE, timeout=30)
         if done.returncode:

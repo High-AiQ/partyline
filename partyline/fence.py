@@ -159,8 +159,9 @@ def _grant_paths(att: dict) -> list[str]:
 
 def _protected_roots(att: dict) -> list[str]:
     """This attachment's protected repository roots, minus its own — a root
-    captain's checkout is exempt from its own repository's protection."""
-    own = fence_protect.own_repo_root(att.get("cwd") or "")
+    captain's checkout is exempt from its own repository's protection. A cron run
+    gets no exemption: it reads the checkout it works in."""
+    own = None if att.get("cron_reports_dir") else fence_protect.own_repo_root(att.get("cwd") or "")
     return [root for root in existing(att.get("protected_roots") or []) if root != own]
 
 
@@ -211,7 +212,8 @@ def _darwin_scope(att: dict) -> tuple[list[str], list[str], list[str], list[str]
     deny_git = git_fence.darwin_protected_git_paths(cwd)
     deny_git += [p for path in nested for p in git_fence.darwin_protected_git_paths(path)]
     allow = darwin_write_set(att) + _grant_paths(att)
-    allow_git = existing([git_fence._worktree_gitdir(path) or "" for path in [cwd, *nested]])
+    allow_git = [] if att.get("cron_reports_dir") else existing(
+        [git_fence._worktree_gitdir(path) or "" for path in [cwd, *nested]])
     return deny, allow, deny_git, allow_git
 
 

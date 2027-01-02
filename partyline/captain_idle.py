@@ -7,6 +7,7 @@ import logging
 from . import features
 from .approval_bubble import pending_approval_rows
 from .captain_cleanup import MAX_LISTED, cleanup_items, listing as cleanup_listing
+from .cron_scope import without_cron
 from .hierarchy import ancestors, descendants, lead_attachment
 from .lease_lifecycle import holds_any_lease
 from .mention_relay import LIVE, post_private
@@ -122,7 +123,8 @@ async def check(runtime, presence, captain):
     if not lead or lead['id'] != captain['id']:
         return
     # Retired lines hold no open work and no live process; a long-lived root has hundreds.
-    lines = [captain['conv_id'], *descendants(db, captain['conv_id'], include_archived=False)]
+    lines = [captain['conv_id'], *without_cron(db, descendants(
+        db, captain['conv_id'], include_archived=False))]
     items = _items(runtime, captain, lines)
     row = db._exec('SELECT items FROM captain_idle_verdicts WHERE attachment_id=?',
                    (captain['id'],)).fetchone()

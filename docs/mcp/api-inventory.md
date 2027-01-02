@@ -419,3 +419,38 @@ uses `POST /api/conversations/{root}/review-environment` for list, set, or delet
 Permanent delete: person-only `DELETE /api/conversations/{id}/erase` (optional
 `include_children`) purges a live line and its subtree. It is not reachable through MCP, like
 rows 26 and 28.
+
+## Push notifications (addendum)
+
+See [Push notifications](../push-notifications.md) for the fields and answers.
+
+| Method | Path | Caller | MCP disposition |
+| --- | --- | --- | --- |
+| GET, POST | `/api/settings/notification-providers` | Person | **excluded**: instance settings are human-only |
+| PUT, DELETE | `/api/settings/notification-providers/{provider_id}` | Person | **excluded**: instance settings are human-only |
+| POST | `/api/settings/notification-providers/{provider_id}/test` | Person | **excluded**: instance settings are human-only |
+| GET | `/api/conversations/{conv_id}/notifications` | Person, or captain with `read` | **excluded**: `notify` answers say why nothing was sent |
+| PUT | `/api/conversations/{conv_id}/notifications` | Person | **excluded**: a person decides whether a line may push |
+| POST | `/api/conversations/{conv_id}/notifications/push` | Person, or captain with `push_notify` on its own non-task line | tool `notify(title, message, ...)` |
+
+## Cron jobs (addendum)
+
+See [Cron jobs](../cron-jobs.md). `C` is a captain with `cron_manage` on its own line; `R` is a
+captain that can read the line. Paths are below `/api/conversations/{conv_id}`.
+
+| Method | Path | Caller | MCP disposition |
+| --- | --- | --- | --- |
+| GET | `/crons` | Person, R | captain op `cron_list` |
+| POST | `/crons` | Person, C (files an approval, 202) | captain op `cron_create` |
+| POST | `/crons/import` | Person | **excluded**: people import files |
+| POST | `/crons/preview` | Person, R | **excluded**: `cron_create` refuses a bad schedule with the reason |
+| PUT | `/crons/{job_id}` | Person, C (files an approval, 202) | captain op `cron_update` |
+| DELETE | `/crons/{job_id}` | Person | **excluded**: deleting is human-only |
+| POST | `/crons/{job_id}/toggle` | Person, C | captain op `cron_toggle` |
+| GET | `/crons/{job_id}/export` | Person, R | **excluded**: `cron_list` returns the same fields |
+| POST | `/crons/{job_id}/run` | Person, C | captain op `cron_run_now` |
+| GET | `/crons/{job_id}/runs` | Person, R | captain op `cron_runs` |
+| GET | `/crons/{job_id}/runs/{run_id}` | Person, R | captain op `cron_get_report` |
+| POST | `/crons/{job_id}/runs/{run_id}/stop` | Person | **excluded**: stopping a run is human-only |
+| POST, DELETE | `/crons/approvals/{approval_id}/approve`, `/crons/approvals/{approval_id}` | Person | **excluded**: a person decides |
+| POST | `/cron-report` | The process of the line's active run | tool `cron_report` |

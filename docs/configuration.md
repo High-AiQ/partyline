@@ -123,8 +123,10 @@ earlier probe no longer exist.
 | `PARTYLINE_SERVER_MEMORY_LIMIT` | `2G`, or 5/8 of RAM if smaller | Cap for the automatically created Linux foreground server scope; must be positive and below host RAM. Installed services retain their unit's `MemoryMax` |
 | `PARTYLINE_SYSTEMD_UNIT` | auto-detected | Optional user service unit override for `partyline doctor` when discovery is ambiguous or the service uses a custom name |
 | `PARTYLINE_MEDIA_DIR` | `<PARTYLINE_DB stem>/media` | uploaded files, one subdirectory per line |
+| `PARTYLINE_CRON_REPORTS_DIR` | `<PARTYLINE_DB stem>/cron-reports` | reports of [cron jobs](cron-jobs.md), one subdirectory per job |
 | `PARTYLINE_ADAPTERS_DIR` | `~/.partyline/adapters` | where imported adapter repos are checked out |
 | `PARTYLINE_TRANSCRIBE_*` | see doc | optional voice input (model, device, model dir, idle unload, size cap); see [Voice input](voice-input.md) |
+| `PARTYLINE_SECRET_<NAME>` | unset | a secret only the server reads, never passed to attached processes; see [Credentials](credentials.md#secrets-only-the-server-may-use) |
 | `PARTYLINE_FEATURE_<NAME>` | registry default | switch one feature flag on or off (`1/true/on` or `0/false/off`); see [Feature flags](#feature-flags) |
 | `PARTYLINE_FORWARDED_ALLOW_IPS` | `127.0.0.1` | upstream addresses whose `X-Forwarded-*` headers are trusted; set this to your reverse proxy's address or the absolute URLs partyline hands to processes will carry the wrong scheme. See [Behind a reverse proxy](#behind-a-reverse-proxy) |
 

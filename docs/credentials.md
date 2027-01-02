@@ -42,6 +42,18 @@ For Codex, authenticate with `codex login` before attaching it. The bundled adap
 Don't put credentials in adapter manifests, in a stored preset's command, in a shell profile,
 or in a commit.
 
+## Secrets only the server may use
+
+Name a variable `PARTYLINE_SECRET_<NAME>` when Partyline itself needs the value and no attached
+process should have it, such as the broker password or webhook token of a
+[push notification](push-notifications.md) provider. Partyline removes every such variable from
+the environment of attached processes, adapter updates, line gates, review setup commands and its
+own Git calls, whose hooks and filters belong to the repository.
+Settings store the variable's name and report only whether it is set.
+
+This keeps the value out of inherited environments. It is not a boundary against a process that
+runs as the same operating-system user and can read the server's `.env` file.
+
 ## Partyline API access from agent tools
 
 Partyline mints a separate machine credential for each attachment. It injects

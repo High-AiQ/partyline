@@ -4,6 +4,7 @@ A read-only view of the captain's unarchived subtree. The wake rider and the cap
 nudge both read it, so a captain is reminded of cleanup without any extra wake or timer.
 """
 
+from .cron_scope import without_cron
 from .hierarchy import descendants
 from .lease_lifecycle import holds_any_lease
 from .preset_traits import is_emitter
@@ -60,7 +61,7 @@ def cleanup_items(db, conv_id, *, runtime=None, presence=None):
         return []  # a stand-in database has no lines to clean
     detach, retire, names = [], set(), {}
     # Children come after their parents, so walking back sees every child line first.
-    lines = [*reversed(descendants(db, conv_id, include_archived=False)), conv_id]
+    lines = [*reversed(without_cron(db, descendants(db, conv_id, include_archived=False))), conv_id]
     for line in lines:
         conv = db.get_conversation(line)
         if conv is None or conv.get('archived_at'):
@@ -78,8 +79,8 @@ def cleanup_items(db, conv_id, *, runtime=None, presence=None):
                 idle.append((f'detach:{att["id"]}', f'{att["name"]} {_label(name)}'))
             else:
                 busy = True
-        kids = db._exec('SELECT id FROM conversations WHERE parent_id=? AND archived_at IS NULL',
-                        (line,)).fetchall()
+        kids = db._exec('SELECT id FROM conversations WHERE parent_id=? AND archived_at IS NULL '
+                        'AND cron_job_id IS NULL', (line,)).fetchall()
         settled = not busy and all(child['id'] in retire for child in kids)
         # An accepted plain line may still be run by a process or children: only a task's
         # status says its workers are done.

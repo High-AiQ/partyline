@@ -61,9 +61,14 @@ def drop_superseded_global_prose(db, messages: list[dict]) -> list[dict]:
 
 
 def active_non_emitters(db) -> list[dict]:
-    """Every starting or running non-emitter attachment on non-archived lines."""
+    """Every starting or running non-emitter attachment on non-archived lines.
+
+    A cron run is short and was briefed when it started, so an edit does not interrupt it.
+    """
     targets: list[dict] = []
     for conv in db.list_conversations():
+        if conv.get("cron_job_id"):
+            continue
         for att in db.list_attachments(conv["id"]):
             if att.get("status") in LIVE and not is_emitter(att):
                 targets.append(att)

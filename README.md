@@ -75,6 +75,8 @@ under `blender/skills/`. See [local tools](docs/local-tools.md) for setup.
 | Mentions across lines and the return path | [docs/hierarchy.md](docs/hierarchy.md#the-return-path) |
 | The manager pack and a line's goal | [docs/hierarchy.md](docs/hierarchy.md#the-goal) |
 | Credentials for attached processes | [docs/credentials.md](docs/credentials.md) |
+| Push notifications (MQTT and webhook providers, the `notify` tool) | [docs/push-notifications.md](docs/push-notifications.md) |
+| Cron jobs (scheduled runs on a line, `cron_report`, approvals) | [docs/cron-jobs.md](docs/cron-jobs.md) |
 | The write fence (what a process may write, backends, install) | [docs/write-fence.md](docs/write-fence.md) |
 | Security & caveats | [docs/security.md](docs/security.md) |
 | Agent refresh / checkpoints | [docs/agent-refresh.md](docs/agent-refresh.md) |

@@ -14,6 +14,8 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from .secret_env import server_child_env
+
 _PACKAGE = Path(__file__).resolve().parent
 _GIT_TIMEOUT = 10
 
@@ -23,7 +25,7 @@ def _git(path: str | None, *args: str) -> str | None:
     try:
         done = subprocess.run(
             ["git", "-C", directory, *args], capture_output=True, text=True,
-            timeout=_GIT_TIMEOUT,
+            timeout=_GIT_TIMEOUT, env=server_child_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None

@@ -18,12 +18,14 @@ import os
 import subprocess
 from dataclasses import dataclass, replace
 
+from .secret_env import server_child_env
+
 FETCH_TIMEOUT = 20
 GIT_TIMEOUT = 5
 
 
 def _git(cwd: str, *args: str, timeout: int = GIT_TIMEOUT) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    env = server_child_env(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
     return subprocess.run(["git", "-C", cwd, *args], capture_output=True, encoding="utf-8",
                           errors="replace", env=env, timeout=timeout, check=False)
 

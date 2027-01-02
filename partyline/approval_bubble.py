@@ -84,6 +84,22 @@ async def bubble_approval(runtime, conv_id: str, *, kind: str, requester: str,
         await runtime.route_mentions(decider_conv_id, notice, force=True)
 
 
+def _cron_rows(db) -> list[dict]:
+    """A captain's proposed cron jobs and changes, each with the diff a person decides on."""
+    from .cron_service import describe
+    from .cron_store import get_approval
+    found = []
+    for (ident,) in db._exec("SELECT id FROM cron_approvals").fetchall():
+        row = get_approval(db, ident)
+        base = f"/api/conversations/{row['parent_conv_id']}/crons/approvals/{ident}"
+        found.append({
+            "kind": "cron", "conv_id": row["parent_conv_id"], "request_id": ident,
+            "requester": row["requester"], "detail": describe(db, row),
+            "diff": row["diff_text"] or None, "created_at": row["created_at"], "human_only": True,
+            "approve": f"{base}/approve", "decline": base})
+    return found
+
+
 def pending_approval_rows(db, conv_id: str, runtime=None) -> list[dict]:
     """Rich rows for every approval still pending in conv_id's subtree.
 
@@ -124,6 +140,7 @@ def pending_approval_rows(db, conv_id: str, runtime=None) -> list[dict]:
             "approve": f"/api/memory-requests/{row['id']}/approve",
             "decline": f"/api/memory-requests/{row['id']}",
         })
+    items += _cron_rows(db)
     request = getattr(runtime, "restart_request", None) if runtime is not None else None
     if request is not None:
         items.append({
@@ -180,6 +197,8 @@ def pending_approvals(db, conv_id: str, *, runtime=None) -> list[tuple[str, str]
                 "SELECT conv_id, created_at FROM memory_limit_requests "
                 "WHERE expired_at IS NULL").fetchall():
             rows.append((row["created_at"], row["conv_id"], "memory"))
+        for row in db._exec("SELECT parent_conv_id, created_at FROM cron_approvals").fetchall():
+            rows.append((row["created_at"], row["parent_conv_id"], "cron"))
         request = getattr(runtime, "restart_request", None) if runtime is not None else None
         if request is not None:
             rows.append((request.created_at, request.conversation_id, "restart"))

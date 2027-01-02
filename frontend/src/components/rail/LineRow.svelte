@@ -11,6 +11,7 @@
    */
   import TaskStatusChip from "./TaskStatusChip.svelte";
   import TaskModeIcon from "./TaskModeIcon.svelte";
+  import CronLineIcon from "./CronLineIcon.svelte";
   import ChapterMark from "./ChapterMark.svelte";
   import type { TreeRow } from "../../lib/line-tree";
   import { tooltip } from "../../lib/tooltip";
@@ -77,7 +78,7 @@
     {#if starrable}<span class="star-slot w-3 flex-none" aria-hidden="true"></span>{/if}
     <span class="min-w-0 flex flex-col items-start gap-1">
       <span class="conv-name flex w-full min-w-0 items-center gap-1"
-        ><TaskModeIcon line={conversation} /><span
+        ><TaskModeIcon line={conversation} /><CronLineIcon line={conversation} /><span
           class="min-w-0 flex-1 truncate"
           use:tooltip={{ label: conversation.name }}>{conversation.name}</span
         >{#if chain.label ?? chain.continuedIn}<ChapterMark {chain} />{/if}</span

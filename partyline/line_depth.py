@@ -18,7 +18,8 @@ and staffed a second copy of the same preset there, leaving the first idle.
 
 from __future__ import annotations
 
-from .hierarchy import ancestors, child_ids
+from .cron_scope import work_child_ids
+from .hierarchy import ancestors
 from .preset_traits import is_emitter
 
 MAX_CAPTAIN_DEPTH = 1
@@ -69,7 +70,7 @@ def may_split(db, conv_id: str) -> bool:
 
 def sideways_attach_reason(db, conv_id: str) -> str | None:
     """Why a machine may not attach a process to this line, or None."""
-    if child_ids(db, conv_id, include_archived=False):
+    if work_child_ids(db, conv_id, include_archived=False):
         return ("this line already has child lines; work goes down, not sideways — "
                 "attach the process to the child line that owns the slice")
     return None

@@ -32,7 +32,7 @@ class CapabilityVersions:
         self._closed = False
         self._db = db
         self._tables = {"attachments", "conversations", "conversation_write_grants",
-                        "task_reviews", "line_bridges"}
+                        "task_reviews", "line_bridges", "cron_jobs"}
         if db is not None:
             db.events.callbacks.add(self.changed_by_sql)
 
@@ -153,6 +153,7 @@ class CapabilityVersions:
                        "conversation_write_grants": ("path",),
                        "conversations": ("parent_id", "archived_at"),
                        "task_reviews": ("status", "reviewer_id"),
+                       "cron_jobs": ("desktop_enabled",),
                        "line_bridges": ("closed_at",)}.get(table, ())
             clause = assignments[1].split(" where ", 1)[0]
             if not any(re.search(rf"\b{column}\s*=", clause) for column in columns):

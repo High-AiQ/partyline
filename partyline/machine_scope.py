@@ -7,6 +7,7 @@ from typing import Literal, get_args
 from fastapi import HTTPException
 
 from .auth_guard import Principal
+from .cron_scope import desktop_blocked, is_cron_subline, machine_decision
 from .db import Db
 from .hierarchy import child_ids, descendants, lead_attachment, parent_id_of
 from .line_depth import (
@@ -24,13 +25,14 @@ Capability = Literal[
     "create_child",
     "chapter",
     "report",
-    "notify",
+    "notify", "push_notify",
     "read_reports",
     "appoint_lead",
     "archive", "link_parent",
     "create_task", "tasks", "restart_reviewer", "restart_implementer", "reopen_task",
     "message_task", "set_task_goal", "nudge_reviewer",
     "resume_work", "request_review", "review_verdict", "env_gap", "blocked", "waiting", "deliver",
+    "cron_manage", "cron_report",
 ]
 
 ALL_CAPABILITIES: tuple[Capability, ...] = get_args(Capability)
@@ -72,7 +74,7 @@ def _live_lead(db: Db, conv_id: str) -> dict | None:
 
 def allows(db: Db, principal: Principal, conv_id: str, capability: Capability) -> bool:
     if is_human(principal):
-        return capability != "nudge_reviewer"
+        return capability not in ("nudge_reviewer", "cron_report")
     if principal.kind != "machine" or not principal.conv_id:
         return False
     if capability == "upload":
@@ -82,6 +84,8 @@ def allows(db: Db, principal: Principal, conv_id: str, capability: Capability) -
     conv = db.get_conversation(conv_id)
     if conv is None:
         return False
+    if (decided := machine_decision(db, principal, conv, capability)) is not None:
+        return decided
     from .orchestrator_store import task, task_actions
     task_row = task(db, conv_id)
     if capability in ("request_review", "review_verdict", "env_gap", "blocked", "waiting", "deliver",
@@ -95,7 +99,7 @@ def allows(db: Db, principal: Principal, conv_id: str, capability: Capability) -
     if capability in ("create_child", "create_task"):
         return conv_id == home and principal.is_lead and not task_row and may_split(db, home)
     if capability in ("tasks", "restart_reviewer", "restart_implementer", "reopen_task",
-                      "message_task", "set_task_goal", "resume_work"):
+                      "message_task", "set_task_goal", "resume_work", "push_notify"):
         return conv_id == home and principal.is_lead and not task_row
     if task_row and capability == "archive" and not (
             principal.is_lead and home == task_row["root_id"] and conv_id != home):
@@ -153,8 +157,8 @@ def sibling_messaging(db: Db, principal: Principal, conv_id: str) -> bool:
     if principal.kind != "machine" or not principal.is_lead or not principal.conv_id:
         return False
     home = principal.conv_id
-    if home == conv_id:
-        return False  # own line: already allowed by "write"
+    if home == conv_id or is_cron_subline(db, conv_id) or is_cron_subline(db, home):
+        return False  # own line: already allowed by "write"; a cron subline takes no captain's post
     target = db.get_conversation(conv_id)
     parent = parent_id_of(target) if target else None
     if parent is None:
@@ -183,9 +187,10 @@ def allows_restart_plan(
     if scope != "all" or db is None or not principal.is_lead:
         return False
     # Never narrow "all": authorize every selected line or refuse the request.
+    # A plan never covers a cron run, so its subline asks for no authority here.
     active_lines = [
         row["id"] for row in db.list_conversations()
-        if any(att["status"] in ("starting", "running")
+        if not row.get("cron_job_id") and any(att["status"] in ("starting", "running")
                for att in db.list_attachments(row["id"]))
     ]
     return all(allows(db, principal, conv_id, "close") for conv_id in active_lines)
@@ -289,4 +294,5 @@ def capability_state(db: Db, principal: Principal, conv_id: str | None = None) -
         "actions": actions,
         "depth": depth(db, target) if target and db.get_conversation(target) else 0,
         "max_depth": MAX_CAPTAIN_DEPTH,
+        "desktop_blocked": desktop_blocked(db, principal.conv_id),
     }

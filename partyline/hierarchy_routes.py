@@ -10,11 +10,7 @@ from .attachment_broadcast import broadcast_captain
 from .preset_roles import require_captain_assignment
 from .auth_guard import request_principal
 from .captain_handover import HandoverIdIn, OfferIn
-from .contracts import (
-    ConversationEvent,
-    ConversationResponse,
-    ConversationsChangedEvent,
-)
+from .contracts import ConversationEvent, ConversationResponse, ConversationsChangedEvent
 from .mention_relay import live_manager, post_private, ring_workers
 from .message_routing import post_identified
 from .hierarchy import (
@@ -39,6 +35,7 @@ from .hierarchy_contracts import (
 )
 from .accept_sha import accepted_note
 from . import checkout_health
+from .cron_scope import deny_relink
 from .line_worktree import line_cwd
 from .machine_scope import deny_unless
 from .orchestrator_handles import capabilities_for
@@ -183,6 +180,7 @@ def hierarchy_router(runtime) -> APIRouter:
         from .orchestrator_store import task
         if task(db, conv_id):
             raise HTTPException(409, 'task parents cannot change')
+        deny_relink(db, conv_id, body.parent_id)
         try:
             conv = set_parent(db, conv_id, body.parent_id)
         except HierarchyError as exc:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import subprocess
 import time
 
@@ -27,6 +28,7 @@ from .machine_scope import deny_unless, is_human
 from .process_memory import backstop_limit, process_memory_limit, scope_argv
 from .resource_budget import host_resources, settings
 from .scratch_worktrees import create_scratch_worktree, remove_scratch_path
+from .secret_env import scrub_server_secrets
 
 MAX_COMMANDS = 10
 MAX_COMMAND_CHARS = 500
@@ -130,7 +132,7 @@ async def run_line_gates(runtime, conv_id: str, sha: str, spec: dict) -> list[di
                 raise HTTPException(501, str(exc)) from exc
             try:
                 done = await asyncio.to_thread(
-                    subprocess.run, scoped, cwd=scratch_path,
+                    subprocess.run, scoped, cwd=scratch_path, env=scrub_server_secrets(os.environ),
                     capture_output=True, text=True, timeout=spec["timeout_s"])
                 exit_code: int | str = done.returncode
                 tail = _tail(done.stdout + "\n" + done.stderr)

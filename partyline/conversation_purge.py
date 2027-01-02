@@ -14,9 +14,13 @@ import threading
 from fastapi import HTTPException
 
 from . import docker_relay
+from .approval_bubble import broadcast_approval_change
 from .attachment_tmp import reap_line_tmp
 from .bridge_service import close_for_line
 from .contracts import ConversationDeletedEvent, ConversationsChangedEvent
+from .cron_retirement import switch_off
+from .cron_scope import cron_job_id
+from .cron_subline import remove_reports
 from .deleting import being_deleted
 from .global_sweeps import request_sweep
 from .hierarchy import ancestors, child_ids, descendants
@@ -33,6 +37,7 @@ from .storage_survey import planned_ids
 
 async def _end_live_line(runtime, conv_id: str) -> None:
     """What archiving does to a running line, so the purge starts from a stopped one."""
+    await switch_off(runtime, conv_id)
     await close_for_line(runtime, conv_id, "line deleted")
     await runtime.broadcast(conv_id, ConversationDeletedEvent(conversation_id=conv_id))
     await docker_relay.stop(conv_id)
@@ -73,6 +78,7 @@ def _erase_owned(db, media, conv_id: str, shared) -> None:
         media.delete_conversation(conv_id, shared)
         purge_reports(db, conv_id)
         reap_line_tmp(db, conv_id)
+        remove_reports(db, cron_job_id(db, conv_id))
         erase_line_rows(db, conv_id)
 
 
@@ -109,6 +115,8 @@ async def _purge_one(runtime, media, db, conv: dict, *, sweep: bool = True,
     with purge_step("erase_owned", conv_id):
         await asyncio.to_thread(_erase_owned, db, media, conv_id, shared)
     runtime.sockets.pop(conv_id, None)
+    if conv.get("cron_job_id") and conv.get("parent_id"):
+        await broadcast_approval_change(runtime, conv["parent_id"])  # its pending changes went too
     if sweep:
         request_sweep(db)
     return {"worktree_kept_reason": kept}

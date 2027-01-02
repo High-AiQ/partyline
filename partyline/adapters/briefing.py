@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from partyline.bind import DEFAULT_HOST, DEFAULT_PORT
 from partyline.attachment_view import cwd_git_digest
 from partyline.digest_suffix import begin_gate  # noqa: F401  (re-exported for the adapters)
+from partyline.secret_env import scrub_server_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,7 @@ BRIEFING = (
     "\n"
     "Say hello in one short line to confirm you are connected."
 )
+HELLO = "Say hello in one short line to confirm you are connected."
 
 TOPIC_BRIEFING = (
     " The operators set this line's topic — treat it as standing context for everything "
@@ -154,9 +156,10 @@ def child_env(env: Mapping[str, str], att: dict) -> dict[str, str]:
     briefing's curl examples work without any further setup. The API base comes
     from the attachment's hook URL when one was issued; the PARTYLINE_HOST/
     PARTYLINE_PORT the server itself resolved (with the defaults as the floor)
-    are the fallback, never a guessed address.
+    are the fallback, never a guessed address. Server-only secrets
+    (``PARTYLINE_SECRET_*``) never reach the process.
     """
-    result = dict(env)
+    result = scrub_server_secrets(env)
     # The attachment's own temp directory (5.12), provisioned per id.
     from partyline.attachment_tmp import env_for
 
@@ -190,6 +193,9 @@ def fresh_checkpoint_briefing(text: str, att: dict) -> str:
     hand-off note instead of waiting for a first @mention.
     """
     checkpoint, resume_now = att.get("fresh_checkpoint"), att.get("fresh_resume_now")
+    if checkpoint and att.get("cron_reports_dir"):
+        # A hello would be this run's first turn, and a turn without a report is a failed run.
+        return text.replace(HELLO, "Do not say hello; your one task follows.") + "\n\n" + checkpoint
     if checkpoint and resume_now:
         text += ("\n\nYou started with fresh context, replacing an instance of you that "
                  "reached its compaction limit. Read this briefing, verify the state it "

@@ -10,8 +10,8 @@ through the one `extras(op, args)` tool; `guide()` lists them with a line each a
 from __future__ import annotations
 
 from . import (
-    tools_blender, tools_bridge, tools_captain, tools_check, tools_core, tools_handover,
-    tools_resources, tools_tasks, tools_turn_usage, tools_usage,
+    tools_blender, tools_bridge, tools_captain, tools_check, tools_core, tools_cron, tools_handover,
+    tools_notifications, tools_resources, tools_tasks, tools_turn_usage, tools_usage,
 )
 from .captain_schemas import ACK_HINT
 from .client import ApiError
@@ -20,10 +20,11 @@ from .descriptions import one_line, slim_schema
 
 # The order a name is looked up in; the first module serving it handles the call.
 DISPATCH = (tools_usage, tools_turn_usage, tools_blender, tools_bridge, tools_check,
-            tools_handover, tools_resources, tools_tasks, tools_core, tools_captain)
+            tools_handover, tools_notifications, tools_cron, tools_resources, tools_tasks, tools_core,
+            tools_captain)
 # The order tools are shown in.
-LISTING = (tools_usage, tools_turn_usage, tools_core, tools_captain, tools_tasks, tools_resources,
-           tools_handover, tools_blender, tools_check, tools_bridge)
+LISTING = (tools_cron, tools_usage, tools_turn_usage, tools_core, tools_captain, tools_tasks,
+           tools_notifications, tools_resources, tools_handover, tools_blender, tools_check, tools_bridge)
 
 # Reached through extras(op, args): rare errands, or tools a client cannot be given later.
 EXTRAS_OPS = frozenset({
@@ -54,7 +55,8 @@ def door(name: str, state: dict) -> str | None:
     if name in EXTRAS_OPS or (name == tools_bridge.NAME
                               and not state.get("dynamic_tools")):
         return EXTRAS
-    if name in (*tools_captain.OPERATIONS, *tools_tasks.OPERATIONS) and name not in EVERYDAY:
+    if name in (*tools_captain.OPERATIONS, *tools_tasks.OPERATIONS, *tools_cron.OPERATIONS) \
+            and name not in EVERYDAY:
         return CAPTAIN
     if name == CAPTAIN and state.get("dynamic_tools") and not tools_captain.is_lead(state):
         return "-"  # a client that re-lists gains it when appointed; nothing to run now

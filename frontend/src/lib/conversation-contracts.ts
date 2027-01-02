@@ -73,6 +73,9 @@ export const ConversationSchema = z.object({
   archived_at: z.number().nullable().default(null),
   live_count: z.number().int().nonnegative().default(0),
   starred: z.boolean().optional(),
+  cron_job_id: z.string().nullable().optional(),
+  cron_enabled: z.boolean().nullable().optional(),
+  cron_last_status: z.string().nullable().optional(),
 });
 export type Conversation = z.infer<typeof ConversationSchema>;
 

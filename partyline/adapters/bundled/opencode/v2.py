@@ -21,6 +21,7 @@ from partyline.adapters.bundled.opencode.wakes import WakeSettlement
 from partyline.adapters.compaction import is_compaction_record
 from partyline.adapters.receipts import BEGAN, ENDED, receipt
 from partyline.adapters.turn_usage import TurnUsage
+from partyline.secret_env import scrub_server_secrets
 from partyline.turn_usage_parse import OpenCodeTurns
 logger = logging.getLogger(__name__)
 RESUME_READY_TIMEOUT_SECONDS = 30.0
@@ -65,7 +66,7 @@ class PartylineAdapter(AssistantRows, TurnUsage, Command, SessionStore, WakeSett
         result = subprocess.run(
             [executable, "debug", "paths", kind], check=True, capture_output=True,
             text=True, timeout=15, cwd=self.att["cwd"],
-            env=dict(os.environ, **self.spawn_env()),
+            env=scrub_server_secrets(os.environ) | self.spawn_env(),
         )
         path = Path(result.stdout.strip())
         if not path.is_absolute():

@@ -9,6 +9,7 @@ export const ApprovalItemSchema = z.object({
   request_id: z.string(),
   requester: z.string(),
   detail: z.string(),
+  diff: z.string().nullable().optional(),
   created_at: z.number(),
   approve: z.string(),
   decline: z.string(),

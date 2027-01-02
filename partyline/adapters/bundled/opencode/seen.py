@@ -21,6 +21,7 @@ import subprocess
 from pathlib import Path
 
 from partyline.adapters.briefing import _label, _speaker
+from partyline.secret_env import scrub_server_secrets
 
 
 def store_path(att: dict) -> Path | None:
@@ -28,7 +29,8 @@ def store_path(att: dict) -> Path | None:
     executable = (att.get("command") or ["opencode2"])[0]
     try:
         out = subprocess.run([executable, "debug", "paths", "db"], check=True, capture_output=True,
-                             text=True, timeout=15, cwd=att.get("cwd") or None, env=dict(os.environ))
+                             text=True, timeout=15, cwd=att.get("cwd") or None,
+                             env=scrub_server_secrets(os.environ))
     except (OSError, subprocess.SubprocessError):
         return None
     path = Path(out.stdout.strip())

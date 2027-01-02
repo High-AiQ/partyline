@@ -12,12 +12,15 @@ import asyncio
 
 from . import docker_relay
 from .bridge_service import close_for_line
+from .cron_retirement import switch_off
+from .cron_scope import cron_lines
 from .contracts import ConversationArchivedEvent, ConversationDeletedEvent
 from .hierarchy import descendants
 
 
 async def _archive_line(runtime, conv_id: str) -> list[str]:
     """Archive one line: announce it, stop its processes, mark it. Returns handles stopped."""
+    await switch_off(runtime, conv_id)
     await close_for_line(runtime, conv_id, "line archived")
     await runtime.broadcast(conv_id, ConversationArchivedEvent(conversation_id=conv_id))
     await runtime.broadcast(conv_id, ConversationDeletedEvent(conversation_id=conv_id))
@@ -37,16 +40,20 @@ async def archive_line(runtime, conv_id: str, *, recover: bool = True) -> list[s
     return stopped
 
 
-async def archive_subtree(runtime, conv_id: str) -> tuple[list[str], list[str]]:
+async def archive_subtree(runtime, conv_id: str, *, crons_only: bool = False) -> tuple[list[str], list[str]]:
     """Archive every live descendant, deepest first, then the line itself.
+
+    ``crons_only`` takes just the cron sublines along, for a line with no other child.
 
     Returns ``(handles stopped, line ids archived)`` in the order taken.
     """
     stopped: list[str] = []
     archived: list[str] = []
+    wanted = cron_lines(runtime.db) if crons_only else None
     below = [
         line_id for line_id in reversed(descendants(runtime.db, conv_id))
         if not (runtime.db.get_conversation(line_id) or {}).get("archived_at")
+        and (wanted is None or line_id in wanted)
     ]
     for line_id in [*below, conv_id]:
         stopped.extend(await _archive_line(runtime, line_id))

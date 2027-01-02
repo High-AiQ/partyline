@@ -28,6 +28,7 @@ from .orchestrator_resume_refusal import captain_refusal, implementer_refusal
 from .orchestrator_wait import live as live_wait
 from . import orchestrator_reviewer as reviewer_progress
 from .task_workspaces import anchor, moved, workspaces
+from .secret_env import server_child_env
 
 
 def candidate(db, att):
@@ -83,7 +84,8 @@ def _dirty(path):
     """True when the workspace has changes, False when it is clean, None when unreadable."""
     try:
         done = subprocess.run(['git', '--no-optional-locks', 'status', '--porcelain'],
-                              cwd=path, capture_output=True, text=True, timeout=STATUS_TIMEOUT)
+                              cwd=path, env=server_child_env(), capture_output=True, text=True,
+                              timeout=STATUS_TIMEOUT)
     except (OSError, subprocess.SubprocessError):
         return None
     if done.stdout[:STATUS_BOUND].strip():

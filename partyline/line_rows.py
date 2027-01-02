@@ -22,6 +22,10 @@ BY_LINE = (
     ("review_worktrees", "conv_id"), ("scratch_worktrees", "conv_id"),
     ("line_bridges", "a_conv_id"), ("line_bridges", "b_conv_id"),
     ("line_reports", "parent_conv_id"), ("line_reports", "child_conv_id"),
+    ("line_notifications", "conv_id"), ("notification_deliveries", "conv_id"),
+    ("cron_jobs", "parent_conv_id"), ("cron_jobs", "subline_conv_id"),
+    ("cron_runs", "parent_conv_id"), ("cron_runs", "subline_conv_id"),
+    ("cron_approvals", "parent_conv_id"),
 )
 # Keyed by the line's attachment ids.
 BY_ATTACHMENT = (
@@ -40,6 +44,9 @@ def erase_line_rows(db, conv_id: str) -> None:
         for table in BY_ATTACHMENT:
             if table in existing:
                 db.conn.execute(f"DELETE FROM {table} WHERE attachment_id IN {owned}", (conv_id,))
+        if "cron_approvals" in existing:  # a change waiting for the job that goes with its subline
+            db.conn.execute("DELETE FROM cron_approvals WHERE job_id IN "
+                            "(SELECT id FROM cron_jobs WHERE subline_conv_id=?)", (conv_id,))
         for table, column in BY_LINE:
             if table in existing:
                 db.conn.execute(f"DELETE FROM {table} WHERE {column}=?", (conv_id,))
