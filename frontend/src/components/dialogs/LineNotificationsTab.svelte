@@ -24,7 +24,7 @@
   let providerId = $state("");
   let topic = $state("");
   let defaultTopic = $state("");
-  let rateLimit = $state("10");
+  let rateLimit = $state<number | null>(10);
   let providers = $state<LineNotificationProvider[]>([]);
   let deliveries = $state<NotificationDelivery[]>([]);
 
@@ -41,7 +41,7 @@
     enabled = res.config.enabled;
     defaultTopic = res.default_topic;
     topic = res.config.topic ?? "";
-    rateLimit = String(res.config.rate_limit_per_hour);
+    rateLimit = res.config.rate_limit_per_hour;
     deliveries = res.deliveries;
     const firstEnabled = res.providers.find((row) => row.enabled);
     providerId = res.config.provider_id ?? firstEnabled?.id ?? res.providers[0]?.id ?? "";
@@ -66,8 +66,7 @@
 
   async function save(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    const parsedRate = Number(rateLimit.trim());
-    if (!Number.isInteger(parsedRate) || parsedRate < 0 || parsedRate > 1000) {
+    if (rateLimit == null || !Number.isInteger(rateLimit) || rateLimit < 0 || rateLimit > 1000) {
       error = "Rate limit per hour must be an integer between 0 and 1000.";
       return;
     }
@@ -79,7 +78,7 @@
         enabled,
         provider_id: providerId || null,
         topic: topic.trim() || null,
-        rate_limit_per_hour: parsedRate,
+        rate_limit_per_hour: rateLimit,
       });
       applyResponse(updated);
       saved = "notification settings saved";
