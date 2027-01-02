@@ -10,8 +10,6 @@
 
   let { approvals, busyId, ondecide }: Props = $props();
   let expandedDiffs = $state<Record<string, boolean>>({});
-
-  const approvalKey = (item: CronApproval): string => item.id ?? item.request_id ?? "";
 </script>
 
 {#if approvals.length > 0}
@@ -22,20 +20,20 @@
     <h3 class="text-[11px] font-semibold uppercase tracking-[0.08em] text-copper-hot">
       Pending approvals ({approvals.length})
     </h3>
-    {#each approvals as item (approvalKey(item))}
-      {@const key = approvalKey(item)}
+    {#each approvals as item (item.id)}
+      {@const key = item.id}
+      {@const diffText = item.diff_text.trim()}
+      {@const targetName = typeof item.payload.name === "string" ? item.payload.name : ""}
       <div
         class="flex flex-col gap-1.5 rounded border border-copper/30 bg-ink-2/80 p-2.5"
         data-cron-approval={key}
       >
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="text-[12px] text-cream">
-            {item.action ?? "change"}{item.requester ? ` from @${item.requester}` : ""} — {item.detail ??
-              item.summary ??
-              "proposed cron edit"}
+            {item.action} from @{item.requester}{targetName ? ` — ${targetName}` : ""}
           </span>
           <div class="flex flex-wrap gap-1.5">
-            {#if item.diff}
+            {#if diffText}
               <button
                 type="button"
                 aria-expanded={Boolean(expandedDiffs[key])}
@@ -67,9 +65,9 @@
             </button>
           </div>
         </div>
-        {#if item.diff && expandedDiffs[key]}
+        {#if diffText && expandedDiffs[key]}
           <pre
-            class="max-h-48 overflow-auto rounded border border-line bg-ink p-2 font-mono text-[10.5px] text-cream-dim">{item.diff}</pre>
+            class="max-h-48 overflow-auto rounded border border-line bg-ink p-2 font-mono text-[10.5px] text-cream-dim">{item.diff_text}</pre>
         {/if}
       </div>
     {/each}

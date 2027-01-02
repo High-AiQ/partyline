@@ -1,15 +1,15 @@
 /** Form state, presets, and formatting helpers for cron jobs and run history. */
-import type { CronJob, CronNotifyOn, CronWakeCaptain } from "./cron-api";
+import type { CronJob, CronNotifyOn, CronRun, CronWakeCaptain } from "./cron-api";
 
 export interface CronJobDraft {
   name: string;
   schedule: string;
   timezone: string;
-  preset_id: string;
+  preset: string;
   command: string;
   cwd: string;
   instructions: string;
-  timeout_s: string;
+  timeout_seconds: string;
   max_retries: string;
   wake_captain: CronWakeCaptain;
   notify_on: CronNotifyOn;
@@ -45,14 +45,14 @@ export function emptyCronDraft(defaultTimezone = "UTC"): CronJobDraft {
     name: "",
     schedule: "0 8 * * *",
     timezone: defaultTimezone || "UTC",
-    preset_id: "",
+    preset: "",
     command: "",
     cwd: "",
     instructions: "",
-    timeout_s: "600",
-    max_retries: "0",
-    wake_captain: "on_warning_or_fail",
-    notify_on: "warnings_and_errors",
+    timeout_seconds: "600",
+    max_retries: "1",
+    wake_captain: "always",
+    notify_on: "all",
     enabled: true,
     include_global_prose: true,
     include_parent_notes: true,
@@ -65,11 +65,11 @@ export function draftFromCronJob(job: CronJob): CronJobDraft {
     name: job.name,
     schedule: job.schedule,
     timezone: job.timezone || "UTC",
-    preset_id: job.preset_id ?? "",
+    preset: job.preset,
     command: job.command ?? "",
     cwd: job.cwd ?? "",
     instructions: job.instructions,
-    timeout_s: String(job.timeout_s),
+    timeout_seconds: String(job.timeout_seconds),
     max_retries: String(job.max_retries),
     wake_captain: job.wake_captain,
     notify_on: job.notify_on,
@@ -105,11 +105,11 @@ export function applyImportedToDraft(base: CronJobDraft, data: Record<string, un
     name: str("name", base.name),
     schedule: str("schedule", base.schedule),
     timezone: str("timezone", base.timezone),
-    preset_id: str("preset_id", base.preset_id),
+    preset: str("preset", base.preset),
     command: str("command", base.command),
     cwd: str("cwd", base.cwd),
     instructions: str("instructions", base.instructions),
-    timeout_s: str("timeout_s", base.timeout_s),
+    timeout_seconds: str("timeout_seconds", base.timeout_seconds),
     max_retries: str("max_retries", base.max_retries),
     wake_captain: wake,
     notify_on: notify,
@@ -121,30 +121,37 @@ export function applyImportedToDraft(base: CronJobDraft, data: Record<string, un
 }
 
 export function draftToCronPayload(draft: CronJobDraft): Record<string, unknown> {
-  const timeout = Number(draft.timeout_s);
+  const timeout = Number(draft.timeout_seconds);
   const retries = Number(draft.max_retries);
   return {
     name: draft.name.trim(),
     schedule: draft.schedule.trim(),
     timezone: draft.timezone.trim() || "UTC",
-    preset_id: draft.preset_id.trim() || null,
+    preset: draft.preset.trim(),
     command: draft.command.trim() || null,
     cwd: draft.cwd.trim() || null,
     instructions: draft.instructions,
-    timeout_s: Number.isFinite(timeout) && timeout > 0 ? timeout : 600,
-    max_retries: Number.isInteger(retries) && retries >= 0 ? retries : 0,
+    timeout_seconds: Number.isInteger(timeout) && timeout >= 60 && timeout <= 3600 ? timeout : 600,
+    max_retries: Number.isInteger(retries) && retries >= 0 && retries <= 3 ? retries : 1,
     wake_captain: draft.wake_captain,
     notify_on: draft.notify_on,
     enabled: draft.enabled,
     include_global_prose: draft.include_global_prose,
     include_parent_notes: draft.include_parent_notes,
     desktop_enabled: draft.desktop_enabled,
+    overlap_policy: "skip",
   };
 }
 
 export function formatCronTime(epochSeconds: number | null | undefined): string {
   if (epochSeconds == null || !Number.isFinite(epochSeconds)) return "—";
   return new Date(epochSeconds * 1000).toLocaleString();
+}
+
+export function runDurationSeconds(run: Pick<CronRun, "started_at" | "finished_at">): number | null {
+  if (run.started_at == null || run.finished_at == null) return null;
+  if (!Number.isFinite(run.started_at) || !Number.isFinite(run.finished_at)) return null;
+  return Math.max(0, run.finished_at - run.started_at);
 }
 
 export function formatDuration(seconds: number | null | undefined): string {

@@ -2,8 +2,9 @@
   /** Per-line push notification configuration and recent delivery log. */
   import {
     notificationsApi,
+    type LineNotificationProvider,
+    type LineNotificationSettings,
     type NotificationDelivery,
-    type NotificationProviderView,
   } from "../../lib/notifications-api";
   import { ApiError } from "../../lib/http";
   import type { Conversation } from "../../lib/contracts";
@@ -23,8 +24,8 @@
   let providerId = $state("");
   let topic = $state("");
   let defaultTopic = $state("");
-  let rateLimit = $state("12");
-  let providers = $state<NotificationProviderView[]>([]);
+  let rateLimit = $state("10");
+  let providers = $state<LineNotificationProvider[]>([]);
   let deliveries = $state<NotificationDelivery[]>([]);
 
   function errText(failure: unknown, fallback: string): string {
@@ -35,23 +36,22 @@
         : fallback;
   }
 
+  function applyResponse(res: LineNotificationSettings): void {
+    providers = res.providers;
+    enabled = res.config.enabled;
+    defaultTopic = res.default_topic;
+    topic = res.config.topic ?? "";
+    rateLimit = String(res.config.rate_limit_per_hour);
+    deliveries = res.deliveries;
+    const firstEnabled = res.providers.find((row) => row.enabled);
+    providerId = res.config.provider_id ?? firstEnabled?.id ?? res.providers[0]?.id ?? "";
+  }
+
   async function load(): Promise<void> {
     loading = true;
     error = "";
     try {
-      const [lineRes, provRes] = await Promise.all([
-        notificationsApi.getLineSettings(conversation.id),
-        notificationsApi.listProviders().catch(() => ({ providers: [], available_secret_envs: [] })),
-      ]);
-      const list = lineRes.providers ?? provRes.providers;
-      providers = list;
-      enabled = lineRes.enabled;
-      defaultTopic = lineRes.default_topic ?? "";
-      topic = lineRes.topic ?? "";
-      rateLimit = lineRes.rate_limit_per_hour != null ? String(lineRes.rate_limit_per_hour) : "12";
-      deliveries = lineRes.recent_deliveries;
-      const firstEnabled = list.find((row) => row.enabled);
-      providerId = lineRes.provider_id ?? firstEnabled?.id ?? list[0]?.id ?? "";
+      applyResponse(await notificationsApi.getLineSettings(conversation.id));
     } catch (failure: unknown) {
       error = errText(failure, "could not load notification settings");
     } finally {
@@ -66,23 +66,22 @@
 
   async function save(event: SubmitEvent): Promise<void> {
     event.preventDefault();
+    const parsedRate = Number(rateLimit.trim());
+    if (!Number.isInteger(parsedRate) || parsedRate < 0 || parsedRate > 1000) {
+      error = "Rate limit per hour must be an integer between 0 and 1000.";
+      return;
+    }
     saving = true;
     error = "";
     saved = "";
-    const parsedRate = Number(rateLimit);
     try {
       const updated = await notificationsApi.updateLineSettings(conversation.id, {
         enabled,
         provider_id: providerId || null,
         topic: topic.trim() || null,
-        rate_limit_per_hour: Number.isFinite(parsedRate) && parsedRate > 0 ? Math.floor(parsedRate) : null,
+        rate_limit_per_hour: parsedRate,
       });
-      enabled = updated.enabled;
-      providerId = updated.provider_id ?? providerId;
-      topic = updated.topic ?? "";
-      defaultTopic = updated.default_topic ?? defaultTopic;
-      rateLimit = updated.rate_limit_per_hour != null ? String(updated.rate_limit_per_hour) : rateLimit;
-      deliveries = updated.recent_deliveries;
+      applyResponse(updated);
       saved = "notification settings saved";
     } catch (failure: unknown) {
       error = errText(failure, "could not save notification settings");
@@ -92,7 +91,6 @@
   }
 
   function deliveryOk(row: NotificationDelivery): boolean {
-    if (typeof row.ok === "boolean") return row.ok;
     const status = (row.status ?? "").toLowerCase();
     return status === "ok" || status === "sent" || status === "delivered" || status === "success";
   }
@@ -126,7 +124,7 @@
             disabled={saving}
             class="rounded border border-line bg-ink-3 px-2.5 py-1.5 text-[12.5px] text-cream"
           >
-            <option value="">Select a provider</option>
+            <option value="">Default enabled provider</option>
             {#each providers as provider (provider.id)}
               <option value={provider.id}>
                 {provider.name} ({provider.kind.toUpperCase()}){provider.enabled ? "" : " · disabled"}
@@ -149,11 +147,12 @@
           />
         </div>
         <div class="flex flex-col gap-1">
-          <label for="lineNotifRate" class="text-[11px] text-cream-faint">Rate limit / hour</label>
+          <label for="lineNotifRate" class="text-[11px] text-cream-faint">Rate limit / hour (0 = off)</label>
           <input
             id="lineNotifRate"
             type="number"
-            min="1"
+            min="0"
+            max="1000"
             bind:value={rateLimit}
             disabled={saving}
             class="rounded border border-line bg-ink-3 px-2.5 py-1.5 text-[12.5px] text-cream"
@@ -183,7 +182,7 @@
               <tr class="border-b border-line text-cream-faint">
                 <th class="py-1 pr-3 font-normal">Time</th>
                 <th class="py-1 pr-3 font-normal">Status</th>
-                <th class="py-1 pr-3 font-normal">Target</th>
+                <th class="py-1 pr-3 font-normal">Title</th>
                 <th class="py-1 font-normal">Detail</th>
               </tr>
             </thead>
@@ -191,13 +190,13 @@
               {#each deliveries as row, index (String(row.id ?? index))}
                 <tr class="border-b border-line/60 text-cream-dim">
                   <td class="py-1.5 pr-3 font-mono whitespace-nowrap">
-                    {formatCronTime(row.created_at ?? row.timestamp)}
+                    {formatCronTime(row.created_at)}
                   </td>
                   <td class="py-1.5 pr-3 whitespace-nowrap {deliveryOk(row) ? 'text-green' : 'text-red'}">
-                    {row.status ?? (deliveryOk(row) ? "sent" : "failed")}
+                    {row.status ?? (deliveryOk(row) ? "delivered" : "failed")}
                   </td>
-                  <td class="py-1.5 pr-3 font-mono">{row.topic ?? row.target ?? "—"}</td>
-                  <td class="py-1.5">{row.error ?? row.detail ?? row.event ?? "—"}</td>
+                  <td class="py-1.5 pr-3">{row.title ?? "—"}</td>
+                  <td class="py-1.5">{row.detail ?? row.severity ?? "—"}</td>
                 </tr>
               {/each}
             </tbody>

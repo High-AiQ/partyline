@@ -131,13 +131,13 @@
     <label for="cronPreset" class="text-[11px] text-cream-faint">Preset</label>
     <select
       id="cronPreset"
-      bind:value={draft.preset_id}
+      bind:value={draft.preset}
       disabled={busy}
       class="rounded border border-line bg-ink-3 px-2.5 py-1.5 text-[12.5px] text-cream"
     >
-      <option value="">Default preset</option>
+      <option value="">Select a preset</option>
       {#each presets as preset (preset.id)}
-        <option value={preset.id}>{preset.title} ({preset.name})</option>
+        <option value={preset.name}>{preset.title} ({preset.name})</option>
       {/each}
     </select>
   </div>
@@ -146,8 +146,9 @@
     <input
       id="cronTimeout"
       type="number"
-      min="1"
-      bind:value={draft.timeout_s}
+      min="60"
+      max="3600"
+      bind:value={draft.timeout_seconds}
       disabled={busy}
       class="rounded border border-line bg-ink-3 px-2.5 py-1.5 text-[12.5px] text-cream"
     />
@@ -158,7 +159,7 @@
       id="cronRetries"
       type="number"
       min="0"
-      max="10"
+      max="3"
       bind:value={draft.max_retries}
       disabled={busy}
       class="rounded border border-line bg-ink-3 px-2.5 py-1.5 text-[12.5px] text-cream"

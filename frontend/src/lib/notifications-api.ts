@@ -18,6 +18,15 @@ export const NotificationProviderViewSchema = z.object({
 });
 export type NotificationProviderView = z.infer<typeof NotificationProviderViewSchema>;
 
+/** Lightweight provider summary returned on line notification endpoints (never exposes config/targets). */
+export const LineNotificationProviderSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: NotificationProviderKindSchema,
+  enabled: z.boolean(),
+});
+export type LineNotificationProvider = z.infer<typeof LineNotificationProviderSchema>;
+
 export const NotificationProvidersResponseSchema = z.object({
   providers: z.array(NotificationProviderViewSchema),
   available_secret_envs: z.array(z.string()).default([]),
@@ -37,30 +46,32 @@ export type NotificationTestResult = z.infer<typeof NotificationTestResultSchema
 export const NotificationDeliverySchema = z
   .object({
     id: z.union([z.string(), z.number()]).optional(),
-    created_at: z.number().nullish(),
-    timestamp: z.number().nullish(),
-    event: z.string().nullish(),
-    kind: z.string().nullish(),
-    status: z.string().nullish(),
-    ok: z.boolean().nullish(),
-    provider_name: z.string().nullish(),
+    conv_id: z.string().nullish(),
     provider_id: z.string().nullish(),
-    target: z.string().nullish(),
-    topic: z.string().nullish(),
+    dedupe_key: z.string().nullish(),
+    severity: z.string().nullish(),
+    title: z.string().nullish(),
+    status: z.string().nullish(),
     detail: z.string().nullish(),
-    error: z.string().nullish(),
+    created_at: z.number().nullish(),
   })
   .loose();
 export type NotificationDelivery = z.infer<typeof NotificationDeliverySchema>;
 
-export const LineNotificationSettingsSchema = z.object({
+export const LineNotificationConfigSchema = z.object({
   enabled: z.boolean().default(false),
   provider_id: z.string().nullish(),
   topic: z.string().nullish(),
-  default_topic: z.string().nullish(),
-  rate_limit_per_hour: z.number().nullish(),
-  recent_deliveries: z.array(NotificationDeliverySchema).default([]),
-  providers: z.array(NotificationProviderViewSchema).optional(),
+  rate_limit_per_hour: z.number().int().min(0).max(1000).default(10),
+  updated_at: z.number().nullish(),
+});
+export type LineNotificationConfig = z.infer<typeof LineNotificationConfigSchema>;
+
+export const LineNotificationSettingsSchema = z.object({
+  config: LineNotificationConfigSchema,
+  default_topic: z.string().default(""),
+  providers: z.array(LineNotificationProviderSchema).default([]),
+  deliveries: z.array(NotificationDeliverySchema).default([]),
 });
 export type LineNotificationSettings = z.infer<typeof LineNotificationSettingsSchema>;
 
@@ -75,7 +86,7 @@ export interface LineNotificationUpdatePayload {
   enabled: boolean;
   provider_id: string | null;
   topic: string | null;
-  rate_limit_per_hour: number | null;
+  rate_limit_per_hour: number;
 }
 
 export const notificationsApi = {

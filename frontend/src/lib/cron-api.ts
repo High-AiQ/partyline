@@ -25,57 +25,67 @@ export type CronRunStatus = z.infer<typeof CronRunStatusSchema>;
 export const CronJobSchema = z
   .object({
     id: z.string(),
-    conv_id: z.string().optional(),
+    parent_conv_id: z.string().optional(),
+    subline_conv_id: z.string().nullish(),
     name: z.string(),
     schedule: z.string(),
     timezone: z.string().default("UTC"),
-    enabled: z.boolean().default(true),
-    preset_id: z.string().nullish(),
-    preset_name: z.string().nullish(),
+    preset: z.string().default(""),
     command: z.string().nullish(),
     cwd: z.string().nullish(),
     instructions: z.string().default(""),
-    timeout_s: z.number().default(600),
-    max_retries: z.number().int().default(0),
-    wake_captain: CronWakeCaptainSchema.default("on_warning_or_fail"),
-    notify_on: CronNotifyOnSchema.default("warnings_and_errors"),
+    enabled: z.boolean().default(true),
+    approved: z.boolean().default(true),
     include_global_prose: z.boolean().default(true),
     include_parent_notes: z.boolean().default(true),
     desktop_enabled: z.boolean().default(false),
+    wake_captain: CronWakeCaptainSchema.default("always"),
+    notify_on: CronNotifyOnSchema.default("all"),
+    timeout_seconds: z.number().int().default(600),
+    max_retries: z.number().int().default(1),
+    overlap_policy: z.string().default("skip"),
+    last_run_id: z.string().nullish(),
+    last_run_status: z.string().nullish(),
+    last_success_at: z.number().nullish(),
+    last_report_path: z.string().nullish(),
+    consecutive_failures: z.number().int().default(0),
     next_run_at: z.number().nullish(),
-    last_run_at: z.number().nullish(),
-    last_status: z.string().nullish(),
-    subline_conv_id: z.string().nullish(),
   })
   .loose();
 export type CronJob = z.infer<typeof CronJobSchema>;
+
+export const CronToggleResponseSchema = z.object({ enabled: z.boolean() }).loose();
+export type CronToggleResponse = z.infer<typeof CronToggleResponseSchema>;
 
 export const CronRunSchema = z
   .object({
     id: z.string(),
     job_id: z.string().optional(),
-    status: z.string(),
     trigger: z.string().default("schedule"),
     dry_run: z.boolean().default(false),
+    attempt: z.number().int().default(1),
+    status: z.string(),
+    previous_status: z.string().nullish(),
+    summary: z.string().nullish(),
+    report_path: z.string().nullish(),
+    notified: z.boolean().default(false),
+    scheduled_at: z.number().nullish(),
     started_at: z.number().nullish(),
     finished_at: z.number().nullish(),
-    duration_s: z.number().nullish(),
-    notified: z.boolean().default(false),
-    summary: z.string().nullish(),
+    error_reason: z.string().nullish(),
   })
   .loose();
 export type CronRun = z.infer<typeof CronRunSchema>;
 
 export const CronApprovalSchema = z
   .object({
-    id: z.string().optional(),
-    request_id: z.string().optional(),
+    id: z.string(),
+    parent_conv_id: z.string().optional(),
     job_id: z.string().nullish(),
-    action: z.string().nullish(),
-    requester: z.string().nullish(),
-    detail: z.string().nullish(),
-    summary: z.string().nullish(),
-    diff: z.string().nullish(),
+    action: z.string(),
+    requester: z.string(),
+    payload: z.record(z.string(), z.unknown()).default({}),
+    diff_text: z.string().default(""),
     created_at: z.number().nullish(),
   })
   .loose();
@@ -142,11 +152,11 @@ export const cronApi = {
       fallback: "could not update cron job",
     }),
 
-  toggle: (convId: string, jobId: string, enabled: boolean): Promise<CronJob> =>
+  toggle: (convId: string, jobId: string, enabled: boolean): Promise<CronToggleResponse> =>
     request(`${base(convId)}/${encodeURIComponent(jobId)}/toggle`, {
       method: "POST",
       body: { enabled },
-      schema: CronJobSchema,
+      schema: CronToggleResponseSchema,
       fallback: "could not toggle cron job",
     }),
 

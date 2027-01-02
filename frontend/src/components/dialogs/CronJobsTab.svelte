@@ -38,7 +38,7 @@
         : fallback;
   }
 
-  const approvalKey = (item: CronApproval): string => item.id ?? item.request_id ?? "";
+  const approvalKey = (item: CronApproval): string => item.id;
 
   async function load(): Promise<void> {
     loading = true;
@@ -66,8 +66,8 @@
     error = "";
     notice = "";
     try {
-      const updated = await cronApi.toggle(conversation.id, job.id, !job.enabled);
-      jobs = jobs.map((row) => (row.id === updated.id ? updated : row));
+      const res = await cronApi.toggle(conversation.id, job.id, !job.enabled);
+      jobs = jobs.map((row) => (row.id === job.id ? { ...row, enabled: res.enabled } : row));
     } catch (failure: unknown) {
       error = errText(failure, "could not toggle cron job");
     } finally {
@@ -198,13 +198,13 @@
                 <span class="rounded border border-line px-1.5 py-0.5 font-mono text-[10.5px] text-cream-dim">
                   {job.schedule} · {job.timezone}
                 </span>
-                {#if job.last_status}
+                {#if job.last_run_status}
                   <span
                     class="rounded border px-1.5 py-0.5 text-[10px] uppercase {cronStatusTone(
-                      job.last_status,
+                      job.last_run_status,
                     )}"
                   >
-                    {job.last_status}
+                    {job.last_run_status}
                   </span>
                 {/if}
               </div>

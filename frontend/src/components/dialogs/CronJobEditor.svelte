@@ -45,6 +45,7 @@
       .presets()
       .then((list) => {
         presets = list;
+        if (!draft.preset && list[0]) draft.preset = list[0].name;
       })
       .catch(() => {
         presets = [];
@@ -67,6 +68,14 @@
     }
     if (!draft.schedule.trim()) {
       error = "Cron schedule is required.";
+      return;
+    }
+    if (!draft.preset.trim()) {
+      error = "Preset is required.";
+      return;
+    }
+    if (!draft.instructions.trim()) {
+      error = "Instructions are required.";
       return;
     }
     saving = true;

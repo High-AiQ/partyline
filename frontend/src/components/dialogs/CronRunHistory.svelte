@@ -1,7 +1,7 @@
 <script lang="ts">
   /** Run history list for a single cron job with expandable reports and Stop control for live runs. */
   import { cronApi, type CronJob, type CronRun } from "../../lib/cron-api";
-  import { cronStatusTone, formatCronTime, formatDuration } from "../../lib/cron-form";
+  import { cronStatusTone, formatCronTime, formatDuration, runDurationSeconds } from "../../lib/cron-form";
   import { ApiError } from "../../lib/http";
 
   interface Props {
@@ -123,7 +123,7 @@
               {/if}
             </div>
             <span class="font-mono text-[10.5px] text-cream-faint">
-              {formatCronTime(run.started_at)} · {formatDuration(run.duration_s)}
+              {formatCronTime(run.started_at ?? run.scheduled_at)} · {formatDuration(runDurationSeconds(run))}
             </span>
           </div>
 
