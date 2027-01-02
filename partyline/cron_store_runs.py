@@ -13,6 +13,12 @@ from .cron_expr import next_run_after
 _ACTIVE_STATUSES = ("queued", "running")
 _DEFAULT_RETRY_DELAY = 60.0
 _ERROR_STATUSES = frozenset({"fail", "timed_out", "interrupted"})
+_ELIGIBLE_RETRY_FROM = (
+    "FROM cron_runs r JOIN cron_jobs j ON j.id = r.job_id "
+    "WHERE r.status IN ('timed_out','interrupted') AND r.dry_run=0 "
+    "AND r.retry_after IS NOT NULL AND j.enabled=1 AND j.approved=1 "
+    "AND r.attempt <= j.max_retries"
+)
 
 
 def _loads(raw: str | None, default: Any) -> Any:
@@ -85,17 +91,12 @@ def claim_due_jobs(db: Any, now: float) -> list[dict[str, Any]]:
     with db.lock, db.conn:
         db.conn.execute("BEGIN IMMEDIATE")
         retries = db.conn.execute(
-            """SELECT * FROM cron_runs
-               WHERE status IN ('timed_out','interrupted') AND dry_run=0
-                 AND retry_after IS NOT NULL AND retry_after <= ?
-               ORDER BY retry_after, id""",
+            f"SELECT r.* {_ELIGIBLE_RETRY_FROM} AND r.retry_after <= ? ORDER BY r.retry_after, r.id",
             (now,),
         ).fetchall()
         for run in retries:
             db.conn.execute("UPDATE cron_runs SET retry_after=NULL WHERE id=?", (run["id"],))
             job = db.conn.execute("SELECT * FROM cron_jobs WHERE id=?", (run["job_id"],)).fetchone()
-            if job is None or not (job["enabled"] and job["approved"]) or run["attempt"] > job["max_retries"]:
-                continue
             if _has_active_run(db.conn, job["id"]):
                 _insert_run(
                     db.conn, job, trigger="retry", status="skipped_overlap",
@@ -284,12 +285,6 @@ def next_wakeup_at(db: Any) -> float | None:
             "SELECT MIN(next_run_at) FROM cron_jobs "
             "WHERE enabled=1 AND approved=1 AND next_run_at IS NOT NULL"
         ).fetchone()
-        retry_row = db.conn.execute(
-            "SELECT MIN(r.retry_after) FROM cron_runs r "
-            "JOIN cron_jobs j ON j.id = r.job_id "
-            "WHERE r.status IN ('timed_out','interrupted') AND r.dry_run=0 "
-            "AND r.retry_after IS NOT NULL AND j.enabled=1 AND j.approved=1 "
-            "AND r.attempt <= j.max_retries"
-        ).fetchone()
+        retry_row = db.conn.execute(f"SELECT MIN(r.retry_after) {_ELIGIBLE_RETRY_FROM}").fetchone()
     candidates = [v for v in (job_row[0], retry_row[0]) if v is not None]
     return min(candidates) if candidates else None

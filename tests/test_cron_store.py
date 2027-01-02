@@ -220,16 +220,19 @@ class CronStoreTest(unittest.TestCase):
         retry_at = j1["next_run_at"] + 35
         self.assertEqual(next_wakeup_at(self.db), retry_at)
 
-        # Pausing hides the retry deadline from next_wakeup_at.
+        # Pausing hides the retry deadline; another due job claiming must NOT cancel it.
+        j2 = create_job(self.db, parent_conv_id="p1", subline_conv_id="s2",
+                        created_by="human", data=_job_input(name="j2", schedule="*/5 * * * *"), now=t0)
         toggle_job(self.db, j1["id"], False, now=j1["next_run_at"] + 10)
-        self.assertIsNone(next_wakeup_at(self.db))
-        toggle_job(self.db, j1["id"], True, now=j1["next_run_at"] + 11)
+        self.assertEqual(next_wakeup_at(self.db), j2["next_run_at"])
+        self.assertEqual([r["job_id"] for r in claim_due_jobs(self.db, retry_at)], [j2["id"]])
+        toggle_job(self.db, j1["id"], True, now=retry_at + 1)
         self.assertEqual(next_wakeup_at(self.db), retry_at)
 
         # Lowering max_retries to 0 hides deadline and prevents claiming attempt 2.
-        update_job(self.db, j1["id"], {"max_retries": 0}, now=j1["next_run_at"] + 12)
+        update_job(self.db, j1["id"], {"max_retries": 0}, now=retry_at + 2)
         self.assertNotEqual(next_wakeup_at(self.db), retry_at)
-        self.assertEqual(claim_due_jobs(self.db, retry_at), [])
+        self.assertEqual(claim_due_jobs(self.db, retry_at + 3), [])
 
     def test_reconcile_interrupted_and_prune_and_wakeup(self):
         self.assertIsNone(next_wakeup_at(self.db))
