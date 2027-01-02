@@ -24,7 +24,7 @@ Capability = Literal[
     "create_child",
     "chapter",
     "report",
-    "notify",
+    "notify", "push_notify",
     "read_reports",
     "appoint_lead",
     "archive", "link_parent",
@@ -95,7 +95,7 @@ def allows(db: Db, principal: Principal, conv_id: str, capability: Capability) -
     if capability in ("create_child", "create_task"):
         return conv_id == home and principal.is_lead and not task_row and may_split(db, home)
     if capability in ("tasks", "restart_reviewer", "restart_implementer", "reopen_task",
-                      "message_task", "set_task_goal", "resume_work"):
+                      "message_task", "set_task_goal", "resume_work", "push_notify"):
         return conv_id == home and principal.is_lead and not task_row
     if task_row and capability == "archive" and not (
             principal.is_lead and home == task_row["root_id"] and conv_id != home):

@@ -419,3 +419,16 @@ uses `POST /api/conversations/{root}/review-environment` for list, set, or delet
 Permanent delete: person-only `DELETE /api/conversations/{id}/erase` (optional
 `include_children`) purges a live line and its subtree. It is not reachable through MCP, like
 rows 26 and 28.
+
+## Push notifications (addendum)
+
+See [Push notifications](../push-notifications.md) for the fields and answers.
+
+| Method | Path | Caller | MCP disposition |
+| --- | --- | --- | --- |
+| GET, POST | `/api/settings/notification-providers` | Person | **excluded**: instance settings are human-only |
+| PUT, DELETE | `/api/settings/notification-providers/{provider_id}` | Person | **excluded**: instance settings are human-only |
+| POST | `/api/settings/notification-providers/{provider_id}/test` | Person | **excluded**: instance settings are human-only |
+| GET | `/api/conversations/{conv_id}/notifications` | Person, or captain with `read` | **excluded**: `notify` answers say why nothing was sent |
+| PUT | `/api/conversations/{conv_id}/notifications` | Person | **excluded**: a person decides whether a line may push |
+| POST | `/api/conversations/{conv_id}/notifications/push` | Person, or captain with `push_notify` on its own non-task line | tool `notify(title, message, ...)` |

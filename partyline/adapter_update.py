@@ -7,10 +7,13 @@ the suite never invokes a vendor executable.
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import tempfile
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+
+from .secret_env import scrub_server_secrets
 
 TIMEOUT_SECONDS = 120
 OUTPUT_CAP = 8000
@@ -67,7 +70,7 @@ def default_runner(argv: Sequence[str], timeout: float = TIMEOUT_SECONDS) -> Upd
         with tempfile.TemporaryDirectory() as cwd:
             completed = subprocess.run(
                 list(argv), capture_output=True, text=True, timeout=timeout,
-                cwd=cwd, check=False,
+                cwd=cwd, check=False, env=scrub_server_secrets(os.environ),
             )
     except subprocess.TimeoutExpired as exc:
         out = f"{exc.stdout or ''}{exc.stderr or ''}".strip()

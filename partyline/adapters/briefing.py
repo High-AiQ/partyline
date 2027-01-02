@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from partyline.bind import DEFAULT_HOST, DEFAULT_PORT
 from partyline.attachment_view import cwd_git_digest
 from partyline.digest_suffix import begin_gate  # noqa: F401  (re-exported for the adapters)
+from partyline.secret_env import scrub_server_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -154,9 +155,10 @@ def child_env(env: Mapping[str, str], att: dict) -> dict[str, str]:
     briefing's curl examples work without any further setup. The API base comes
     from the attachment's hook URL when one was issued; the PARTYLINE_HOST/
     PARTYLINE_PORT the server itself resolved (with the defaults as the floor)
-    are the fallback, never a guessed address.
+    are the fallback, never a guessed address. Server-only secrets
+    (``PARTYLINE_SECRET_*``) never reach the process.
     """
-    result = dict(env)
+    result = scrub_server_secrets(env)
     # The attachment's own temp directory (5.12), provisioned per id.
     from partyline.attachment_tmp import env_for
 

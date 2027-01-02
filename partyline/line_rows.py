@@ -22,6 +22,7 @@ BY_LINE = (
     ("review_worktrees", "conv_id"), ("scratch_worktrees", "conv_id"),
     ("line_bridges", "a_conv_id"), ("line_bridges", "b_conv_id"),
     ("line_reports", "parent_conv_id"), ("line_reports", "child_conv_id"),
+    ("line_notifications", "conv_id"), ("notification_deliveries", "conv_id"),
 )
 # Keyed by the line's attachment ids.
 BY_ATTACHMENT = (

@@ -125,6 +125,7 @@ earlier probe no longer exist.
 | `PARTYLINE_MEDIA_DIR` | `<PARTYLINE_DB stem>/media` | uploaded files, one subdirectory per line |
 | `PARTYLINE_ADAPTERS_DIR` | `~/.partyline/adapters` | where imported adapter repos are checked out |
 | `PARTYLINE_TRANSCRIBE_*` | see doc | optional voice input (model, device, model dir, idle unload, size cap); see [Voice input](voice-input.md) |
+| `PARTYLINE_SECRET_<NAME>` | unset | a secret only the server reads, never passed to attached processes; see [Credentials](credentials.md#secrets-only-the-server-may-use) |
 | `PARTYLINE_FEATURE_<NAME>` | registry default | switch one feature flag on or off (`1/true/on` or `0/false/off`); see [Feature flags](#feature-flags) |
 | `PARTYLINE_FORWARDED_ALLOW_IPS` | `127.0.0.1` | upstream addresses whose `X-Forwarded-*` headers are trusted; set this to your reverse proxy's address or the absolute URLs partyline hands to processes will carry the wrong scheme. See [Behind a reverse proxy](#behind-a-reverse-proxy) |
 

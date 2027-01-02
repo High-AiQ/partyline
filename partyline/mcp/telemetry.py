@@ -33,7 +33,7 @@ def estimate_image(width: int, height: int, adapter: str) -> dict:
 @lru_cache(maxsize=1)
 def operation_names():
     """Fixed vocabulary only: never turn an invalid operation into stored content."""
-    state = {"actions": ["read", "write", "assign", "report", "notify", "read_reports"],
+    state = {"actions": ["read", "write", "assign", "report", "notify", "read_reports", "push_notify"],
              "is_lead": True, "role": "lead", "kind": "machine"}
     return {t["name"] for role in ("lead", "implementer", "reviewer")
             for t in catalog.every_tool({**state, "role": role})} | {

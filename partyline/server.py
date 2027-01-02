@@ -134,6 +134,7 @@ from .reattach import (
 )
 from .runtime import ChatRuntime
 from .terminal_stream import register_terminal_route
+from .feature_wiring import register_features
 
 STATIC_DIR = Path(__file__).parent / "static"
 ASSETS_DIR = STATIC_DIR / "assets"
@@ -258,6 +259,7 @@ app.include_router(orchestrator_router(runtime))
 app.include_router(restart_report_router(runtime, lambda r: require_loopback(r)))
 app.include_router(signal_router(runtime))
 app.include_router(forward_router(runtime))
+register_features(app, runtime)
 # -- REST ------------------------------------------------------------------
 @app.get("/")
 async def index():

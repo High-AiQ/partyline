@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from . import (
     tools_blender, tools_bridge, tools_captain, tools_check, tools_core, tools_handover,
-    tools_resources, tools_tasks, tools_turn_usage, tools_usage,
+    tools_notifications, tools_resources, tools_tasks, tools_turn_usage, tools_usage,
 )
 from .captain_schemas import ACK_HINT
 from .client import ApiError
@@ -20,10 +20,10 @@ from .descriptions import one_line, slim_schema
 
 # The order a name is looked up in; the first module serving it handles the call.
 DISPATCH = (tools_usage, tools_turn_usage, tools_blender, tools_bridge, tools_check,
-            tools_handover, tools_resources, tools_tasks, tools_core, tools_captain)
+            tools_handover, tools_notifications, tools_resources, tools_tasks, tools_core, tools_captain)
 # The order tools are shown in.
-LISTING = (tools_usage, tools_turn_usage, tools_core, tools_captain, tools_tasks, tools_resources,
-           tools_handover, tools_blender, tools_check, tools_bridge)
+LISTING = (tools_usage, tools_turn_usage, tools_core, tools_captain, tools_tasks, tools_notifications,
+           tools_resources, tools_handover, tools_blender, tools_check, tools_bridge)
 
 # Reached through extras(op, args): rare errands, or tools a client cannot be given later.
 EXTRAS_OPS = frozenset({
