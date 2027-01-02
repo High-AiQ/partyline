@@ -45,6 +45,13 @@ def _run_dict(row: Any) -> dict[str, Any] | None:
     return record
 
 
+def _last_heard(conn: Any, job: Any) -> str | None:
+    """The status people last heard: a failure still waiting for its retry was never announced."""
+    held = conn.execute("SELECT previous_status FROM cron_runs WHERE id=? AND retry_after IS NOT NULL",
+                        (job["last_run_id"],)).fetchone()
+    return held["previous_status"] if held else job["last_run_status"]
+
+
 def _insert_run(
     conn: Any,
     job: Any,
@@ -56,7 +63,6 @@ def _insert_run(
     finished_at: float | None = None,
     summary: str | None = None,
     dry_run: bool = False,
-    previous_status: str | None = None,
 ) -> dict[str, Any]:
     rid = uuid.uuid4().hex
     conn.execute(
@@ -66,7 +72,7 @@ def _insert_run(
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             rid, job["id"], job["parent_conv_id"], job["subline_conv_id"], trigger, int(dry_run),
-            attempt, status, previous_status or job["last_run_status"], summary, scheduled_at, finished_at,
+            attempt, status, _last_heard(conn, job), summary, scheduled_at, finished_at,
         ),
     )
     return _run_dict(conn.execute("SELECT * FROM cron_runs WHERE id=?", (rid,)).fetchone())  # type: ignore[return-value]
@@ -97,7 +103,12 @@ def claim_due_jobs(db: Any, now: float) -> list[dict[str, Any]]:
             (now,),
         ).fetchall()
         for run in retries:
-            db.conn.execute("UPDATE cron_runs SET retry_after=NULL WHERE id=?", (run["id"],))
+            # A dry run tells nobody, so it only postpones a retry that still has news to bring.
+            if db.conn.execute(
+                    "UPDATE cron_runs SET retry_after=? WHERE id=? AND EXISTS(SELECT 1 FROM cron_runs a "
+                    "WHERE a.job_id=? AND a.dry_run=1 AND a.status IN (?,?))",
+                    (now + _DEFAULT_RETRY_DELAY, run["id"], run["job_id"], *_ACTIVE_STATUSES)).rowcount:
+                continue
             job = db.conn.execute("SELECT * FROM cron_jobs WHERE id=?", (run["job_id"],)).fetchone()
             if _has_active_run(db.conn, job["id"]):
                 _insert_run(
@@ -105,13 +116,12 @@ def claim_due_jobs(db: Any, now: float) -> list[dict[str, Any]]:
                     scheduled_at=run["retry_after"], attempt=run["attempt"] + 1,
                     finished_at=now, summary="Skipped retry: previous run still active",
                 )
-                continue
-            claimed.append(_insert_run(
-                db.conn, job, trigger="retry", status="queued",
-                scheduled_at=run["retry_after"], attempt=run["attempt"] + 1,
-                # Judged against what people last heard, not the failure this retry hides.
-                previous_status=run["previous_status"],
-            ))
+            else:
+                claimed.append(_insert_run(
+                    db.conn, job, trigger="retry", status="queued",
+                    scheduled_at=run["retry_after"], attempt=run["attempt"] + 1))
+            # Cleared last: while it is set, the run above is judged against what people heard.
+            db.conn.execute("UPDATE cron_runs SET retry_after=NULL WHERE id=?", (run["id"],))
 
         due_jobs = db.conn.execute(
             """SELECT * FROM cron_jobs
@@ -186,9 +196,7 @@ def complete_run(
         if run is None or run["status"] not in _ACTIVE_STATUSES:
             return None
         job = db.conn.execute("SELECT * FROM cron_jobs WHERE id=?", (run["job_id"],)).fetchone()
-        prev = run["previous_status"] if run["previous_status"] is not None else (
-            job["last_run_status"] if job is not None else None
-        )
+        prev = run["previous_status"]  # recorded at insert; None means nobody heard of any run yet
         retry_after = _retry_deadline(job, run, status, ts, retry_delay_seconds)
         notified_val = run["notified"] if notified is None else int(bool(notified))
         cur = db.conn.execute(
@@ -236,9 +244,7 @@ def reconcile_interrupted_runs(
         ).fetchall()
         for run in active:
             job = db.conn.execute("SELECT * FROM cron_jobs WHERE id=?", (run["job_id"],)).fetchone()
-            prev = run["previous_status"] if run["previous_status"] is not None else (
-                job["last_run_status"] if job is not None else None
-            )
+            prev = run["previous_status"]
             retry_after = _retry_deadline(job, run, "interrupted", now, retry_delay_seconds)
             reason = run["error_reason"] or "server restarted while run was active"
             db.conn.execute(

@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 from partyline import cron_subline
 from partyline.approval_bubble import pending_approval_rows, pending_approvals
@@ -38,6 +39,18 @@ class CronJobRoutesTest(CronFixture):
         self.db._exec("UPDATE attachments SET is_lead=0")
         self.assertEqual(self.post(body=JOB | {"name": "Other"}).status_code, 409)
         self.assertEqual((len(cron_lines(self.db)), len(list_jobs(self.db, "root"))), (1, 1))
+
+    async def test_a_reports_folder_that_cannot_be_made_leaves_no_line(self):
+        self.actor = self.captain
+        ident = self.post(body=JOB).json()["pending_approval"]["id"]
+        self.actor = self.human
+        with patch("partyline.cron_subline.Path.mkdir", side_effect=OSError(28, "No space left on device")):
+            refused = [self.post(body=JOB | {"name": "Other"}), self.post(f"/approvals/{ident}/approve")]
+        self.assertEqual([item.status_code for item in refused], [503, 503])
+        self.assertIn("No space left", refused[0].text)
+        self.assertEqual((cron_lines(self.db), list_jobs(self.db, "root")), (set(), []))
+        self.assertEqual([row["id"] for row in list_approvals(self.db, "root")], [ident])
+        self.assertEqual(self.post(f"/approvals/{ident}/approve").status_code, 200)
 
     async def test_a_captains_job_waits_for_a_person(self):
         self.actor = self.captain

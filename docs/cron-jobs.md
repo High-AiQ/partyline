@@ -63,7 +63,8 @@ reports folder; the API returns at most 32 KB of it.
 | The process could not start, or Partyline restarted | `interrupted` | after 60 s |
 | Stopped by a person | `cancelled` | no; nobody is notified |
 
-Nobody is notified of a failure that is about to be retried. A process whose adapter does not prove
+Nobody is notified of a failure that is about to be retried. The next run is compared with the last
+status people were told, and a dry run postpones a due retry. A process whose adapter does not prove
 its turns ends by report, exit or time limit.
 
 A **dry run** (`dry_run: true`) works like any other, and its result still wakes the captain as

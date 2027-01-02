@@ -89,13 +89,17 @@ def _checked(db, conv_id: str, values: dict, *, person: bool, job: dict | None =
 def _insert(db, conv_id: str, data: CronJobIn, created_by: str) -> dict:
     """The job and its line, or neither."""
     job_id = uuid.uuid4().hex
-    line = create_subline(db, conv_id, job_id, data.name)
+    line = None
     try:
+        line = create_subline(db, conv_id, job_id, data.name)
         return store.create_job(db, parent_conv_id=conv_id, subline_conv_id=line["id"],
                                 created_by=created_by, data=data, job_id=job_id)
     except BaseException as exc:
-        db.delete_conversation(line["id"])
+        if line:
+            db.delete_conversation(line["id"])
         remove_reports(db, job_id)
+        if isinstance(exc, OSError):
+            raise HTTPException(503, f"cannot create the reports folder: {exc.strerror or exc}") from exc
         if isinstance(exc, sqlite3.IntegrityError):
             raise HTTPException(409, f"this line already has a cron job named {data.name!r}") from exc
         raise

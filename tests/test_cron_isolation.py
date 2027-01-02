@@ -1,14 +1,17 @@
 """A cron subline belongs to its job: captains only read it, and its process only reports."""
 
+import os
 import subprocess
 import unittest
 from types import SimpleNamespace
 from typing import get_args
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
 
-from partyline import cron_subline, fence, fence_paths, retirement
+from partyline import conversation_purge, cron_subline, fence, fence_paths, retirement
+from partyline.approval_bubble import pending_approvals
+from partyline.contracts import ApprovalsChangedEvent
 from partyline.cron_scope import deny_desktop, deny_relink
 from partyline.cron_service import toggle
 from partyline.hierarchy import create_child_conversation
@@ -17,6 +20,7 @@ from partyline.machine_scope import Capability, allows, capability_state
 from partyline.mention_relay import resolve_elsewhere
 from partyline.restart_scope import skip_reason
 from tests.cron_fixture import CronFixture
+from tests.orchestrator_fixture import git
 from tests.test_fence import BWRAP_SKIP_REASON, FakeAdapter
 
 
@@ -111,21 +115,36 @@ class CronIsolationTest(CronFixture):
         self.assertNotIn("cron_reports_dir", ordinary)
         self.assertEqual(ordinary["write_grants"], [self.repo])
 
+    def bind_modes(self, att):
+        """A lookup of the bind that decides each path: the last one over it."""
+        with patch.object(fence, "bwrap_available", return_value=True):
+            argv = fence._bwrap_argv(att, ["cli"])
+        binds = [(argv[i], argv[i + 2]) for i, word in enumerate(argv)
+                 if word in ("--bind", "--bind-try", "--ro-bind", "--ro-bind-try")]
+        return lambda path: [kind for kind, target in binds
+                             if target == "/" or path == target or path.startswith(target + "/")][-1]
+
+    async def test_a_folder_inside_an_outside_worktree_protects_that_whole_worktree(self):
+        checkout = os.path.join(os.path.realpath(self.directory.name), "elsewhere")
+        git(self.repo, "worktree", "add", "-q", "-b", "side", checkout)
+        nested = os.path.join(checkout, "jobs", "nightly")
+        os.makedirs(nested)
+        job, _run, worker = await self.running(cwd=nested)
+        att = dict(self.db.get_attachment(worker.attachment_id))
+        self.assertEqual(att["cwd"], nested)
+        cron_subline.wire(self.db, att)
+        mode = self.bind_modes(att)
+        for blocked in (nested, checkout, f"{checkout}/.git", f"{checkout}/other", f"{self.repo}/.git"):
+            self.assertTrue(mode(blocked).startswith("--ro-bind"), blocked)
+        self.assertTrue(mode(str(cron_subline.reports_dir(self.db, job["id"]))).startswith("--bind"))
+
     async def test_the_last_bind_over_each_path_decides_what_a_run_writes(self):
         """The same claim as the real run below, for hosts where bubblewrap cannot start."""
         job, _run, worker = await self.running()
         att = dict(self.db.get_attachment(worker.attachment_id), write_grants=[self.repo])
         cron_subline.wire(self.db, att)
         other = str(cron_subline.reports_dir(self.db, "other-job", create=True))
-        with patch.object(fence, "bwrap_available", return_value=True):
-            argv = fence._bwrap_argv(att, ["cli"])
-
-        def mode(path):
-            binds = [(argv[i], argv[i + 2]) for i, word in enumerate(argv)
-                     if word in ("--bind", "--bind-try", "--ro-bind", "--ro-bind-try")]
-            return [kind for kind, target in binds
-                    if target == "/" or path == target or path.startswith(target + "/")][-1]
-
+        mode = self.bind_modes(att)
         self.assertTrue(mode(str(cron_subline.reports_dir(self.db, job["id"]))).startswith("--bind"))
         for blocked in (self.repo, f"{self.repo}/.git", f"{self.repo}/.git/refs", other):
             self.assertTrue(mode(blocked).startswith("--ro-bind"), blocked)
@@ -189,6 +208,24 @@ class CronRetirementTest(CronFixture):
 
     async def test_erasing_a_line_takes_its_cron_rows(self):
         job, _run, _worker = await self.running()
+        kept = await self.job(name="Kept")
+        self.actor = self.captain
+        filed = {item["id"]: self.client.put(f"{self.url}/{item['id']}", json={"schedule": "0 4 * * *"})
+                 for item in (job, kept)}
+        self.assertEqual({item.status_code for item in filed.values()}, {202})
         erase_line_rows(self.db, job["subline_conv_id"])
-        for table in ("cron_jobs", "cron_runs"):
-            self.assertEqual(self.db._exec(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
+        for table, column in (("cron_jobs", "id"), ("cron_runs", "job_id"), ("cron_approvals", "job_id")):
+            left = {row[0] for row in self.db._exec(f"SELECT {column} FROM {table}").fetchall()}
+            self.assertEqual(left, set() if table == "cron_runs" else {kept["id"]}, table)
+
+    async def test_purging_a_cron_line_clears_its_approval_from_the_parents_banner(self):
+        job = await self.job()
+        self.actor = self.captain
+        self.client.put(f"{self.url}/{job['id']}", json={"schedule": "0 4 * * *"})
+        line = self.db.get_conversation(job["subline_conv_id"])
+        with (patch.object(self.runtime, "broadcast", AsyncMock()) as told,
+              patch.object(conversation_purge, "request_sweep"),
+              patch.object(conversation_purge, "automatic", AsyncMock(return_value={"skipped": []}))):
+            await conversation_purge.execute_purge(self.runtime, MagicMock(), self.db, line)
+        self.assertIn(("root", ApprovalsChangedEvent()), [call.args for call in told.await_args_list])
+        self.assertFalse(pending_approvals(self.db, "root"))

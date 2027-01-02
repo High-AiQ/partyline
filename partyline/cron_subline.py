@@ -17,7 +17,7 @@ import uuid
 from .cron_scope import cron_job_id
 from .cron_store import get_job
 from .hierarchy import create_child_conversation
-from .line_worktree import repo_root
+from .line_worktree import repo_root, rev
 
 REPORTS_DIR_ENV = "PARTYLINE_CRON_REPORTS_DIR"
 MAX_REPORT_BYTES = 32 * 1024
@@ -61,11 +61,14 @@ def _line_name(db, parent_conv_id: str, name: str) -> str:
 
 
 def create_subline(db, parent_conv_id: str, job_id: str, name: str) -> dict:
-    """The job's own child line, marked so every rule about cron sublines applies from birth."""
+    """The job's own child line, marked so every rule about cron sublines applies from birth.
+
+    The folder comes first: it is the step a full or read-only disk refuses, before any row exists.
+    """
+    reports_dir(db, job_id, create=True)
     line = create_child_conversation(
         db, parent_conv_id, str(uuid.uuid4()), _line_name(db, parent_conv_id, name))
     db._exec("UPDATE conversations SET cron_job_id=? WHERE id=?", (job_id, line["id"]))
-    reports_dir(db, job_id, create=True)
     return db.get_conversation(line["id"])
 
 
@@ -92,15 +95,17 @@ def wire(db, att: dict) -> None:
 
 
 def _read_only_roots(att: dict) -> set[str]:
-    """The run's own folder and its repository, even one no line has worked in yet.
+    """The run's own folder, the checkout around it and its repository, even one no line has used.
 
+    A linked worktree may lie outside the main checkout, so both roots are named.
     The folder is skipped when it holds the home directory: a command-line agent keeps its own
     sessions and credentials there and could not start.
     """
     cwd = os.path.realpath(att.get("cwd") or "") if att.get("cwd") else ""
     home = os.path.realpath(os.path.expanduser("~"))
     roots = {os.path.dirname(att["cron_reports_dir"])}  # the other jobs' reports
-    for path in (cwd, os.path.realpath(root) if (root := repo_root(cwd)) else ""):
+    checkout = rev(cwd, "rev-parse", "--path-format=absolute", "--show-toplevel") if cwd else None
+    for path in (cwd, *(os.path.realpath(root) for root in (checkout, repo_root(cwd)) if root)):
         if path and os.path.isdir(path) and not (home + os.sep).startswith(path.rstrip(os.sep) + os.sep):
             roots.add(path)
     return roots

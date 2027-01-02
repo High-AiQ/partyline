@@ -14,6 +14,7 @@ import threading
 from fastapi import HTTPException
 
 from . import docker_relay
+from .approval_bubble import broadcast_approval_change
 from .attachment_tmp import reap_line_tmp
 from .bridge_service import close_for_line
 from .contracts import ConversationDeletedEvent, ConversationsChangedEvent
@@ -114,6 +115,8 @@ async def _purge_one(runtime, media, db, conv: dict, *, sweep: bool = True,
     with purge_step("erase_owned", conv_id):
         await asyncio.to_thread(_erase_owned, db, media, conv_id, shared)
     runtime.sockets.pop(conv_id, None)
+    if conv.get("cron_job_id") and conv.get("parent_id"):
+        await broadcast_approval_change(runtime, conv["parent_id"])  # its pending changes went too
     if sweep:
         request_sweep(db)
     return {"worktree_kept_reason": kept}

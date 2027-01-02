@@ -182,7 +182,7 @@ class CronStoreTest(unittest.TestCase):
         # Exhausted retry budget schedules no further retry.
         timed_out2 = complete_run(self.db, run2["id"], "timed_out", now=due_at + 50)
         self.assertIsNone(timed_out2["retry_after"])
-        self.assertFalse(timed_out2["status_changed"])
+        self.assertTrue(timed_out2["status_changed"])  # the held first failure was never announced
 
         # Explicit "fail" never auto-retries.
         next_due = get_job(self.db, job["id"])["next_run_at"]
