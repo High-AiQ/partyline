@@ -21,7 +21,8 @@ from .contracts import ArchiveResponse, ConversationEvent, ConversationsChangedE
 from .goal import set_goal
 from .hierarchy import descendants
 from .line_process_routes import detach_attachment, live_attachments, mid_turn_blocker
-from .line_subtree import archive_line, archive_subtree
+from .line_process_selection import stoppable_by_captain
+from .line_subtree import archive_subtree
 from .machine_scope import deny_unless, is_human
 from .retirement import archive_blockers, required_flags
 from .review_worktrees import prune_review_worktrees
@@ -100,7 +101,8 @@ def register_archive_route(app: FastAPI, presence):
         pre_stopped: list[str] = []
         live: list[dict] = []
         if stop_processes:
-            live = live_attachments(db, conv_id, include_children)
+            # Archiving ends a cron run itself, mid-turn or not, so it does not wait for one.
+            live = stoppable_by_captain(db, live_attachments(db, conv_id, include_children))
             working_presence = getattr(runtime, "presence", None) or presence
         # Every blocker in one answer, so a captain fixes them in one pass
         # instead of learning the next one on each round trip.
@@ -138,10 +140,7 @@ def register_archive_route(app: FastAPI, presence):
         for attachment in live:
             await detach_attachment(runtime, attachment["id"])
             pre_stopped.append(attachment["name"])
-        if include_children:
-            stopped, archived = await archive_subtree(runtime, conv_id)
-        else:
-            stopped, archived = await archive_line(runtime, conv_id), [conv_id]
+        stopped, archived = await archive_subtree(runtime, conv_id, crons_only=not include_children)
         stopped = [*pre_stopped, *stopped]
         removed, kept_reason, snapshot = False, None, None
         for line_id in archived:

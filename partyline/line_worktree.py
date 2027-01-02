@@ -103,7 +103,7 @@ def ensure_placed(db, conv_id: str, *, ignore_attachment_id: str | None = None) 
     parent = parent_id_of(conv)
     attachments = [att for att in db.list_attachments(conv_id)
                    if att["id"] != ignore_attachment_id and not is_emitter(att)]
-    if conv.get("cwd") or not parent or attachments:
+    if conv.get("cwd") or not parent or attachments or conv.get("cron_job_id"):
         return None
     return place_child(db, parent, conv_id)
 

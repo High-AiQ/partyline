@@ -258,6 +258,7 @@ class CapabilityState(BaseModel):
     max_depth: int = 0
     dynamic_tools: bool = False
     bridge_open: bool = False
+    desktop_blocked: bool = False  # a cron run whose job was not given the desktop
     capability_version: str | None = None
 
 

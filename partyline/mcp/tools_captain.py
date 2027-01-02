@@ -1,7 +1,7 @@
 """Capability-filtered captain tools and the fixed-operation dispatcher."""
 
 from .captain_schemas import OPERATIONS, schema, validate
-from . import captain_ops, tools_tasks
+from . import captain_ops, tools_cron, tools_tasks
 
 _ACTION = {
     "review_env": "assign", "resources": "assign", "staffing": "assign",
@@ -86,7 +86,8 @@ def guide(state):
                             for name in operations],
             "fallback": {"name": "captain", "inputSchema": {
                 "type": "object", "properties": {
-                    "op": {"type": "string", "enum": [*OPERATIONS, *tools_tasks.OPERATIONS]},
+                    "op": {"type": "string", "enum": [
+                        *OPERATIONS, *tools_tasks.OPERATIONS, *tools_cron.OPERATIONS]},
                     "args": {"type": "object"}}, "required": ["op", "args"],
                 "additionalProperties": False}}}
 
@@ -132,7 +133,8 @@ def call(client, name: str, args: dict, state: dict):
         if set(args) != {"op", "args"}:
             raise ValueError("captain requires exactly op and args")
         op, operation_args = args.get("op"), args.get("args")
-        if not isinstance(op, str) or op not in (*OPERATIONS, *tools_tasks.OPERATIONS):
+        if not isinstance(op, str) or op not in (
+                *OPERATIONS, *tools_tasks.OPERATIONS, *tools_cron.OPERATIONS):
             raise ValueError("unknown captain operation: the valid ops are listed in the captain tool's "
                              "description and in guide(topic=\"captain\")")
         if not isinstance(operation_args, dict):
@@ -142,6 +144,8 @@ def call(client, name: str, args: dict, state: dict):
             # root appointed after its first tools/list never re-lists, and
             # read source to find create_task (2026-10-23).
             return tools_tasks.call(client, op, operation_args, state)
+        if op in tools_cron.OPERATIONS:
+            return tools_cron.call(client, op, operation_args, state)
     else:
         op, operation_args = name, args
         if op not in OPERATIONS:

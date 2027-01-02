@@ -49,6 +49,7 @@ BRIEFING = (
     "\n"
     "Say hello in one short line to confirm you are connected."
 )
+HELLO = "Say hello in one short line to confirm you are connected."
 
 TOPIC_BRIEFING = (
     " The operators set this line's topic — treat it as standing context for everything "
@@ -192,6 +193,9 @@ def fresh_checkpoint_briefing(text: str, att: dict) -> str:
     hand-off note instead of waiting for a first @mention.
     """
     checkpoint, resume_now = att.get("fresh_checkpoint"), att.get("fresh_resume_now")
+    if checkpoint and att.get("cron_reports_dir"):
+        # A hello would be this run's first turn, and a turn without a report is a failed run.
+        return text.replace(HELLO, "Do not say hello; your one task follows.") + "\n\n" + checkpoint
     if checkpoint and resume_now:
         text += ("\n\nYou started with fresh context, replacing an instance of you that "
                  "reached its compaction limit. Read this briefing, verify the state it "

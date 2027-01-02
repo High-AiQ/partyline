@@ -10,7 +10,8 @@ interrupt, and only when a human wrote it.
 import re
 import unicodedata
 
-from .hierarchy import ancestors, descendants, tree_live_name_conflict
+from .cron_scope import mentionable_above, mentionable_below
+from .hierarchy import tree_live_name_conflict
 
 MENTION_RE = re.compile(r"(?<![A-Za-z0-9_])@(!?)([A-Za-z0-9][A-Za-z0-9_.-]*)")
 # A dot then a letters-only label at the end: ``example.com``, ``docs.dev``.
@@ -95,8 +96,8 @@ def known_mention_names(db, conv_id: str, names: set[str]) -> set[str]:
     )
     known.add("all")
 
-    below = set(descendants(db, conv_id))
-    above = set(ancestors(db, conv_id))
+    below = mentionable_below(db, conv_id)
+    above = mentionable_above(db, conv_id)
     for name in wanted - known:
         target = tree_live_name_conflict(db, conv_id, name)
         if target is None:

@@ -68,6 +68,9 @@ class ConversationResponse(BaseModel):
     task_implementer_name: str | None = None
     task_reviewer_name: str | None = None
     task_repositories: list[str] = Field(default_factory=list)
+    cron_job_id: str | None = None
+    cron_enabled: bool | None = None
+    cron_last_status: str | None = None
 
     @field_validator('min_review_policy', mode='before')
     @classmethod

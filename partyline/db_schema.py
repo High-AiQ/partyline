@@ -14,6 +14,7 @@ from .db_schema_helper_updates import HELPER_UPDATES
 from .review_hold_schema import MIGRATIONS as REVIEW_HOLD
 from .db_schema_audit import READ_LOG_MIGRATIONS
 from .db_schema_workflow import WORKFLOW_LEARNING_MIGRATIONS, WORKFLOW_MIGRATIONS, WORKFLOW_RESUME_MIGRATIONS
+from .cron_schema import CRON_MIGRATIONS as CRON
 from .notification_schema import MIGRATIONS as NOTIFICATIONS
 SCHEMA = BASE_SCHEMA + MEDIA_SCHEMA
 MIGRATIONS = [
@@ -285,8 +286,7 @@ MIGRATIONS.append("""CREATE TABLE IF NOT EXISTS conversation_stars(
     PRIMARY KEY(user_id, conv_id)
 )""")
 MIGRATIONS.append("""CREATE TABLE IF NOT EXISTS storage_cleanup_decisions(
-    path TEXT PRIMARY KEY,
-    evidence TEXT NOT NULL
+    path TEXT PRIMARY KEY, evidence TEXT NOT NULL
 )""")
 MIGRATIONS.extend(RETIRE_MANAGER_TREE + REVIEW_ENVIRONMENTS + TOOL_TELEMETRY + TURN_USAGE
                   + REVIEWER_PROGRESS + HELPER_UPDATES + REVIEW_HOLD)  # after EXTENSIONS: drops old triggers
@@ -296,5 +296,5 @@ MIGRATIONS += ["UPDATE task_reviews SET mode='full' WHERE mode='light'",
     "ALTER TABLE task_reviews ADD COLUMN suite_repositories TEXT NOT NULL DEFAULT '[]'",
 ] + PRESET_OVERRIDES + WORKFLOW_MIGRATIONS + WORKFLOW_RESUME_MIGRATIONS + WORKFLOW_LEARNING_MIGRATIONS
 MIGRATIONS += PROCESS_TRAIT_MIGRATIONS + READ_LOG_MIGRATIONS + LIVE_ATTACHMENTS + NOTIFICATIONS
-MIGRATIONS.append("ALTER TABLE task_reviews ADD COLUMN workspace_plan TEXT NOT NULL DEFAULT '{}'")
+MIGRATIONS += ["ALTER TABLE task_reviews ADD COLUMN workspace_plan TEXT NOT NULL DEFAULT '{}'"] + CRON
 MIGRATIONS += MEDIA_MIGRATIONS + ["ALTER TABLE messages ADD COLUMN reply_to_message_id INTEGER"] + DRIVE_USAGE

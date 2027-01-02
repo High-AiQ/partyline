@@ -32,6 +32,7 @@ scripts, excluding tests, generated static files and other worktrees.
 | (a) | `partyline/captain_handover_completion.py:201` | Confirmation timeout, detach and retention recovery; mutation/deadline wakeups |
 | (a) | `partyline/orchestrator_cleanup.py:102` | Task integration and waiting deadlines; SQL mutations, Git metadata notifications and persisted deadlines |
 | (a) | `partyline/heartbeat_scheduler.py:247` | Reminder due dates/eligibility; configuration/delivery changes and next-due deadline |
+| (a) | `partyline/cron_scheduler.py` (`run`) | Scheduled starts, retries, run nudges and limits; job, run, attachment and line changes and the next deadline |
 | (a), resolved | Memory and Docker gauges | On-demand snapshots and native pressure/limit/Docker events; see below |
 | removed | `event_loop_lag.py`, `loop_watchdog.py` | Deleted by decision 2; delay is timed on real requests, pushes and dispatches in `op_timing.py`, with no timer |
 | (a) | `partyline/mcp/server.py:93` | Watcher initialization; blocking Event, set on shutdown too |

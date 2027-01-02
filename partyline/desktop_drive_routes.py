@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from .auth_guard import request_principal
+from .cron_scope import deny_desktop
 from .desktop_drive_agent_ops import ActIn, LookIn, act as agent_act, look as agent_look
 from .desktop_drive_semantic import FindIn, find_controls
 from .desktop_drive_loop import Result
@@ -72,6 +73,13 @@ def agent(request, conv_id):
     return principal
 
 
+def _desktop_agent(hub, request, conv_id):
+    """The calling process, unless it is a cron run whose job was not given the desktop."""
+    principal = agent(request, conv_id)
+    deny_desktop(hub.runtime.db, conv_id)
+    return principal
+
+
 def desktop_router(hub, store=None):
     router = APIRouter()
     router.include_router(usage_router(hub, human))
@@ -126,7 +134,7 @@ def desktop_router(hub, store=None):
 
     @router.post(line + "/request")
     async def ask(request: Request, conv_id: str, body: Ask):
-        return await hub.request(agent(request, conv_id), body.reason, body.device_id)
+        return await hub.request(_desktop_agent(hub, request, conv_id), body.reason, body.device_id)
 
     @router.post(base + "/requests/{req_id}/approve")
     async def approve(req_id: str, request: Request):
@@ -138,21 +146,21 @@ def desktop_router(hub, store=None):
 
     @router.post(line + "/drive", response_model=Result)
     async def drive(request: Request, conv_id: str, body: Drive):
-        session = hub.session(agent(request, conv_id))
+        session = hub.session(_desktop_agent(hub, request, conv_id))
         return await session.run(text=body.instruction, timeout=body.timeout_s, goal=body.to_subgoal())
 
     @router.post(line + "/look")
     async def look(request: Request, conv_id: str, body: LookIn | None = None):
-        session = hub.session(agent(request, conv_id))
+        session = hub.session(_desktop_agent(hub, request, conv_id))
         return await agent_look(session, store, body or LookIn())
 
     @router.post(line + "/find")
     async def find(request: Request, conv_id: str, body: FindIn):
-        return await find_controls(hub.session(agent(request, conv_id)), body)
+        return await find_controls(hub.session(_desktop_agent(hub, request, conv_id)), body)
 
     @router.post(line + "/act")
     async def act(request: Request, conv_id: str, body: ActIn):
-        session = hub.session(agent(request, conv_id))
+        session = hub.session(_desktop_agent(hub, request, conv_id))
         return await agent_act(session, store, body, request.receive)
 
     @router.post(line + "/release")

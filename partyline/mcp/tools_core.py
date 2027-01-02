@@ -91,7 +91,7 @@ def tool_list(state):
             }, ["path", "client_key"]),
         })
     if "write" in actions:
-        tools.extend(tools_desktop.tool_list())
+        tools.extend([] if state.get("desktop_blocked") else tools_desktop.tool_list())
         tools.extend([model_upload_tool(), multi_upload_tool()])
     if "read" in actions:
         tools.extend([

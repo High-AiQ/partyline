@@ -34,7 +34,7 @@ def resume_global_prose_hint(att: dict, db=None) -> str:
 
 def bind_resume_global_prose(att: dict, db=None) -> None:
     """Deliver saved global prose once on the first digest after a resume."""
-    if is_emitter(att) or att.get("resume") is False:
+    if is_emitter(att) or att.get("resume") is False or att.get("global_prose_excluded"):
         return
     original = att["digest_rider"]
     pending = True
@@ -120,7 +120,7 @@ def revalidate_resume_messages(
 
 def sync_published_global_prose(runtime, att: dict, adapter) -> None:
     """Align attachment and live adapter ``global_prose`` with the current DB setting."""
-    if not hasattr(runtime.db, "get_setting"):
+    if not hasattr(runtime.db, "get_setting") or att.get("global_prose_excluded"):
         return
     current = runtime.db.get_setting("global_prose")
     att["global_prose"] = current

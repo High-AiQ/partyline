@@ -189,7 +189,14 @@
    "upload_file",
    "upload_files",
    "whoami",
-   "write_set_requests"
+   "write_set_requests",
+   "cron_list",
+   "cron_create",
+   "cron_update",
+   "cron_toggle",
+   "cron_run_now",
+   "cron_runs",
+   "cron_get_report"
   ],
   "state": {
    "actions": [
@@ -213,7 +220,8 @@
     "set_task_goal",
     "resume_work",
     "review_verdict",
-    "push_notify"
+    "push_notify",
+    "cron_manage"
    ],
    "is_lead": true,
    "kind": "machine",
@@ -276,7 +284,14 @@
    "upload_file",
    "upload_files",
    "whoami",
-   "write_set_requests"
+   "write_set_requests",
+   "cron_list",
+   "cron_create",
+   "cron_update",
+   "cron_toggle",
+   "cron_run_now",
+   "cron_runs",
+   "cron_get_report"
   ],
   "state": {
    "actions": [
@@ -292,7 +307,8 @@
     "notify",
     "read_reports",
     "appoint_lead",
-    "push_notify"
+    "push_notify",
+    "cron_manage"
    ],
    "is_lead": true,
    "kind": "machine",
@@ -449,6 +465,101 @@
     "upload"
    ],
    "dynamic_tools": true,
+   "is_lead": false,
+   "kind": "machine",
+   "parent_id": "root",
+   "role": "implementer"
+  }
+ },
+ "cron_worker": {
+  "callable": [
+   "accept_handover",
+   "acquire_resource",
+   "blender_end",
+   "blender_exec",
+   "blender_render",
+   "blender_request",
+   "blender_scene_info",
+   "blender_screenshot",
+   "cancel_handover",
+   "captain",
+   "complete_handover",
+   "cron_report",
+   "get_media",
+   "goal",
+   "guide",
+   "notes",
+   "offer_handover",
+   "post_message",
+   "react",
+   "read_messages",
+   "release_resource",
+   "render_check",
+   "tool_usage",
+   "turn_usage",
+   "upload_3d_model",
+   "upload_file",
+   "upload_files",
+   "whoami"
+  ],
+  "state": {
+   "actions": [
+    "read",
+    "write",
+    "upload",
+    "cron_report"
+   ],
+   "is_lead": false,
+   "kind": "machine",
+   "parent_id": "root",
+   "role": "implementer",
+   "desktop_blocked": true
+  }
+ },
+ "cron_worker_with_desktop": {
+  "callable": [
+   "accept_handover",
+   "acquire_resource",
+   "blender_end",
+   "blender_exec",
+   "blender_render",
+   "blender_request",
+   "blender_scene_info",
+   "blender_screenshot",
+   "cancel_handover",
+   "captain",
+   "complete_handover",
+   "cron_report",
+   "desktop_act",
+   "desktop_drive",
+   "desktop_find",
+   "desktop_look",
+   "desktop_release",
+   "desktop_request",
+   "get_media",
+   "goal",
+   "guide",
+   "notes",
+   "offer_handover",
+   "post_message",
+   "react",
+   "read_messages",
+   "release_resource",
+   "render_check",
+   "tool_usage",
+   "turn_usage",
+   "upload_3d_model",
+   "upload_file",
+   "upload_files",
+   "whoami"
+  ],
+  "state": {
+   "actions": [
+    "read",
+    "write",
+    "upload",
+    "cron_report"
+   ],
    "is_lead": false,
    "kind": "machine",
    "parent_id": "root",

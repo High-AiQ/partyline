@@ -23,6 +23,9 @@ BY_LINE = (
     ("line_bridges", "a_conv_id"), ("line_bridges", "b_conv_id"),
     ("line_reports", "parent_conv_id"), ("line_reports", "child_conv_id"),
     ("line_notifications", "conv_id"), ("notification_deliveries", "conv_id"),
+    ("cron_jobs", "parent_conv_id"), ("cron_jobs", "subline_conv_id"),
+    ("cron_runs", "parent_conv_id"), ("cron_runs", "subline_conv_id"),
+    ("cron_approvals", "parent_conv_id"),
 )
 # Keyed by the line's attachment ids.
 BY_ATTACHMENT = (

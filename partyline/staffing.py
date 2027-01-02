@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .approval_bubble import pending_approvals
 from .compaction_events import compaction_counts
+from .cron_scope import without_cron
 from .hierarchy import descendants, subtree_conversation_ids
 from .reattach_queue import queue_label, queued_attachments, queued_ids
 from .preset_traits import attachment_traits, coerce_preset, coerce_traits, is_emitter, match_preset
@@ -32,7 +33,7 @@ def staffing_report(db, conv_id: str, *, runtime=None, lines_limit: int = LINES_
     lines = []
     matched_any = False
     queued = queued_ids(runtime) if runtime is not None else set()
-    scope = [conv_id, *descendants(db, conv_id)]
+    scope = [conv_id, *without_cron(db, descendants(db, conv_id))]
     for line_id in scope:
         conv = db.get_conversation(line_id)
         if conv is None:

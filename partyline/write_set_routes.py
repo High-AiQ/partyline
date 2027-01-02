@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import docker_relay, docker_workloads
 from .auth_guard import request_principal
+from .cron_scope import deny_cron_line
 from .machine_scope import deny_unless, is_human
 
 
@@ -136,6 +137,7 @@ def write_set_router(runtime, resume=None) -> APIRouter:
         principal = request_principal(request)
         if db.get_conversation(conv_id) is None:
             raise HTTPException(404)
+        deny_cron_line(db, conv_id, "widen its write set: it writes only to its reports folder")
         if not is_human(principal):
             from .write_set_requests import machine_may_file
             if not machine_may_file(db, principal, conv_id):

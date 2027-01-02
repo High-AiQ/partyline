@@ -14,7 +14,7 @@ from .compaction_events import transcript_compaction_callback
 from .fence_protect import database_paths
 from .global_prose_resume import bind_resume_global_prose
 from .hook_routes import surface_attention
-from . import fence_workspaces
+from . import cron_subline, fence_workspaces
 from .preset_traits import auto_compact_tokens_for
 from .process_incidents import exit_callback
 from .provider_errors import provider_error_callback
@@ -47,6 +47,7 @@ def wire_attachment(att, runtime, hook_url, *, checkpoint="", resume=False):
     att["review_worktrees"] = list_review_worktrees(runtime.db, att["conv_id"])
     att["scratch_worktrees"] = list_scratch_worktrees(runtime.db, att["conv_id"])
     fence_workspaces.load(runtime.db, att)
+    cron_subline.wire(runtime.db, att)  # after the grants and roots it narrows
     att["db_paths"] = database_paths(runtime.db)
     provision_connection(runtime.db.path, att)
     att["digest_rider"] = lambda: ""  # role delivery layers the goal and staffing on top

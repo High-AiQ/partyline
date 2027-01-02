@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from . import checkout_health
 from .contracts import ConversationsChangedEvent
 from .conversation_contracts import LineStatus
+from .cron_scope import deny_cron_line
 from .hierarchy import HierarchyError, create_child_conversation
 from .hierarchy_contracts import ChildCreatedResponse
 from .line_worktree import describe, line_cwd, place_child, placement_root, repo_root
@@ -23,6 +24,7 @@ async def create_child(runtime, principal, conv_id, body, workspace=False, reser
     from .orchestrator_store import task
     if task(db, conv_id):
         raise HTTPException(409, "task lines cannot create child lines")
+    deny_cron_line(db, conv_id, 'have child lines')
     deny_staffed_split(db, principal, conv_id)  # the loud reason first
     capability = "create_task" if workspace else "create_child"
     deny_unless(db, principal, conv_id, capability)

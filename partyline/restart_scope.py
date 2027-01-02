@@ -78,6 +78,8 @@ def skip_reason(db: ScopeDb, attachment: Mapping[str, object],
     line = db.get_conversation(attachment["conv_id"])
     if line is None or line["archived_at"]:
         return "retired line"
+    if line.get("cron_job_id"):
+        return "scheduled cron run"  # the scheduler settles and retries its own runs
     from .orchestrator_store import task
 
     row = task(db, attachment["conv_id"])

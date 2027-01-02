@@ -55,16 +55,18 @@ def _insert_run(
     attempt: int = 1,
     finished_at: float | None = None,
     summary: str | None = None,
+    dry_run: bool = False,
+    previous_status: str | None = None,
 ) -> dict[str, Any]:
     rid = uuid.uuid4().hex
     conn.execute(
         """INSERT INTO cron_runs(
             id, job_id, parent_conv_id, subline_conv_id, trigger, dry_run, attempt,
             status, previous_status, summary, scheduled_at, finished_at
-        ) VALUES (?,?,?,?,?,0,?,?,?,?,?,?)""",
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
-            rid, job["id"], job["parent_conv_id"], job["subline_conv_id"], trigger,
-            attempt, status, job["last_run_status"], summary, scheduled_at, finished_at,
+            rid, job["id"], job["parent_conv_id"], job["subline_conv_id"], trigger, int(dry_run),
+            attempt, status, previous_status or job["last_run_status"], summary, scheduled_at, finished_at,
         ),
     )
     return _run_dict(conn.execute("SELECT * FROM cron_runs WHERE id=?", (rid,)).fetchone())  # type: ignore[return-value]
@@ -107,6 +109,8 @@ def claim_due_jobs(db: Any, now: float) -> list[dict[str, Any]]:
             claimed.append(_insert_run(
                 db.conn, job, trigger="retry", status="queued",
                 scheduled_at=run["retry_after"], attempt=run["attempt"] + 1,
+                # Judged against what people last heard, not the failure this retry hides.
+                previous_status=run["previous_status"],
             ))
 
         due_jobs = db.conn.execute(

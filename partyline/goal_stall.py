@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from . import captain_idle
+from .cron_scope import without_cron
 from .hierarchy import ancestors, parent_id_of, subtree_conversation_ids
 from .lease_lifecycle import holds_any_lease
 from .mention_relay import LIVE, lead_attachment, live_manager, post_private
@@ -79,7 +80,7 @@ class GoalStallGuard:
             self.notified.update([line, *ancestors(self.runtime.db, line)])
 
     def _blocked(self, conv_id: str) -> bool:
-        lines = subtree_conversation_ids(self.runtime.db, conv_id)
+        lines = without_cron(self.runtime.db, subtree_conversation_ids(self.runtime.db, conv_id))
         return any(
             row["status"] == "starting" or row["status"] in LIVE and (
                 row["id"] in self.runtime.returns.pending
@@ -150,7 +151,8 @@ class GoalStallGuard:
                 now = returns.clock()
                 deadlines = [
                     quiet_deadline(self.runtime, row["id"], returns.ended_at.get(row["id"], anchor))
-                    for line in subtree_conversation_ids(self.runtime.db, conv_id)
+                    for line in without_cron(
+                        self.runtime.db, subtree_conversation_ids(self.runtime.db, conv_id))
                     for row in self.runtime.db.list_attachments(line)
                     if row["status"] in LIVE
                 ]

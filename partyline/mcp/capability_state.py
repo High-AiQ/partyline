@@ -74,7 +74,8 @@ class CapabilityState:
     def _signature(state):
         return (state.get("kind"), state.get("role"), state.get("conv_id"),
                 state.get("attachment_id"), bool(state.get("is_lead")),
-                tuple(sorted(state.get("actions", []))), bool(state.get("bridge_open")))
+                tuple(sorted(state.get("actions", []))), bool(state.get("bridge_open")),
+                bool(state.get("desktop_blocked")))
 
     def _refresh_signature(self):
         """Fetch capabilities after the server reports a version change."""
