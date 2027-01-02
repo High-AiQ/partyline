@@ -56,13 +56,9 @@ def _insert_run(
     conn: Any,
     job: Any,
     *,
-    trigger: str,
-    status: str,
-    scheduled_at: float,
-    attempt: int = 1,
-    finished_at: float | None = None,
-    summary: str | None = None,
-    dry_run: bool = False,
+    trigger: str, status: str, scheduled_at: float,
+    attempt: int = 1, finished_at: float | None = None,
+    summary: str | None = None, dry_run: bool = False,
 ) -> dict[str, Any]:
     rid = uuid.uuid4().hex
     conn.execute(
@@ -116,6 +112,10 @@ def claim_due_jobs(db: Any, now: float) -> list[dict[str, Any]]:
                     scheduled_at=run["retry_after"], attempt=run["attempt"] + 1,
                     finished_at=now, summary="Skipped retry: previous run still active",
                 )
+                # The active run stands in for the retry, or a frequent schedule would never use them up.
+                db.conn.execute("UPDATE cron_runs SET attempt=MAX(attempt,?) "
+                                "WHERE job_id=? AND status IN (?,?)",
+                                (run["attempt"] + 1, job["id"], *_ACTIVE_STATUSES))
             else:
                 claimed.append(_insert_run(
                     db.conn, job, trigger="retry", status="queued",

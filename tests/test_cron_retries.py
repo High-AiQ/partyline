@@ -51,3 +51,16 @@ class CronRetryNewsTest(CronFixture):
         retry = self.latest(job)
         self.assertEqual((retry["trigger"], retry["status"]), ("retry", "running"))
         self.assertIsNone(retry["previous_status"])
+
+    async def test_a_job_that_always_hangs_is_announced_even_when_its_schedule_overtakes_each_retry(self):
+        job, run, _worker = await self.running(max_retries=1)
+        for told in (0, 1):  # the newer run uses up the retry it displaced
+            await finish_run(self.runtime, run["id"], "timed_out", now=self.now)
+            self.assertEqual(len(self.pushes), told)
+            self.now += 30
+            run = queue_run(self.db, job["id"], now=self.now)
+            await self.settle()
+            self.now += 30
+            await self.settle()  # the retry comes due while the newer run is active
+        skipped = [item for item in list_runs(self.db, job["id"]) if item["status"] == "skipped_overlap"]
+        self.assertEqual(len(skipped), 1)
