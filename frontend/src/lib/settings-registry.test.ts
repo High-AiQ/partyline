@@ -54,4 +54,10 @@ describe("settings registry", () => {
     expect(searchSettings("nemotron").map((s) => s.id)).toEqual(["setting-desktop-drive-realtime-stt"]);
     expect(searchSettings("live speech").map((s) => s.id)).toEqual(["setting-desktop-drive-realtime-stt"]);
   });
+
+  it("indexes notifications providers and server-only secrets", () => {
+    expect(sectionInfo("notifications").label).toBe("Notifications");
+    expect(searchSettings("mqtt").map((s) => s.id)).toContain("setting-notification-providers");
+    expect(searchSettings("PARTYLINE_SECRET").map((s) => s.id)).toContain("setting-notification-secrets");
+  });
 });

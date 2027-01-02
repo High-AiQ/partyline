@@ -288,4 +288,38 @@ describe("management dialog parent control", () => {
       await unmount(component);
     }
   });
+
+  it("switches across General, Cron Jobs, Notifications, and Bridge tabs", async () => {
+    vi.spyOn(api, "conversation").mockResolvedValue(detailWith(null));
+    vi.spyOn(hierarchyApi, "lead").mockResolvedValue({ attachment_id: null });
+    const component = mount(ManagementDialog, {
+      target: document.body,
+      props: { conversation: detailWith(null).conversation, close: vi.fn() },
+    });
+    try {
+      const tabs = [...document.querySelectorAll<HTMLButtonElement>("[role='tab']")];
+      expect(tabs.map((tab) => tab.textContent.trim())).toEqual([
+        "General",
+        "Cron Jobs",
+        "Notifications",
+        "Bridge",
+      ]);
+      tabs[0]?.focus();
+      tabs[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      await vi.waitFor(() => {
+        expect(document.querySelector("#mgmt-tab-cron")?.getAttribute("aria-selected")).toBe("true");
+        expect(document.querySelector("#mgmt-panel-cron")).not.toBeNull();
+      });
+      document.querySelector<HTMLButtonElement>("#mgmt-tab-notifications")?.click();
+      await vi.waitFor(() => {
+        expect(document.querySelector("#mgmt-panel-notifications")).not.toBeNull();
+      });
+      document.querySelector<HTMLButtonElement>("#mgmt-tab-bridge")?.click();
+      await vi.waitFor(() => {
+        expect(document.querySelector("#mgmt-panel-bridge")).not.toBeNull();
+      });
+    } finally {
+      await unmount(component);
+    }
+  });
 });

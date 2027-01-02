@@ -5,6 +5,7 @@ describe("settings routes", () => {
   it("round trips every section through its deep link", () => {
     for (const id of SECTION_IDS) expect(parseSettingsRoute(settingsRoute(id))).toBe(id);
     expect(settingsRoute("voice")).toBe("#/settings/voice");
+    expect(settingsRoute("notifications")).toBe("#/settings/notifications");
   });
 
   it("opens the first tab for bare or unknown settings links, and ignores everything else", () => {

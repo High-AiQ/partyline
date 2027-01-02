@@ -126,4 +126,31 @@ describe("approvals banner", () => {
     expect(document.querySelector("#approvalsPending")).toBeNull();
     void unmount(component);
   });
+
+  it("toggles an inline diff preview when an approval item includes diff text", async () => {
+    vi.spyOn(approvalsApi, "list").mockResolvedValue({
+      approvals: [
+        {
+          ...row(0),
+          kind: "cron",
+          detail: "update nightly schedule",
+          diff: "- schedule: 0 2 * * *\n+ schedule: 0 3 * * *",
+        },
+      ],
+    });
+    const component = mount(ApprovalsBanner, { target: document.body });
+    await approvals.load("root");
+    await flush();
+    expect(document.querySelector("[data-approval-diff]")).toBeNull();
+    const diffBtn = button("Diff");
+    expect(diffBtn.getAttribute("aria-expanded")).toBe("false");
+    diffBtn.click();
+    await flush();
+    expect(diffBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector("[data-approval-diff]")?.textContent).toContain("+ schedule: 0 3 * * *");
+    diffBtn.click();
+    await flush();
+    expect(document.querySelector("[data-approval-diff]")).toBeNull();
+    void unmount(component);
+  });
 });

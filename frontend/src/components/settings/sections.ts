@@ -10,6 +10,7 @@ import GeneralSection from "./sections/GeneralSection.svelte";
 import AppearanceSection from "./sections/AppearanceSection.svelte";
 import VoiceSection from "./sections/VoiceSection.svelte";
 import ProcessesSection from "./sections/ProcessesSection.svelte";
+import NotificationsSection from "./sections/NotificationsSection.svelte";
 import ResourcesSection from "./sections/ResourcesSection.svelte";
 import StorageSettings from "./sections/StorageSettings.svelte";
 import DesktopDriveSettings from "./DesktopDriveSettings.svelte";
@@ -21,6 +22,7 @@ export const SECTION_COMPONENTS: Record<SectionId, Component> = {
   appearance: AppearanceSection,
   voice: VoiceSection,
   processes: ProcessesSection,
+  notifications: NotificationsSection,
   resources: ResourcesSection,
   storage: StorageSettings,
   "desktop-drive": DesktopDriveSettings,

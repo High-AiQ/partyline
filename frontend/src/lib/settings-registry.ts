@@ -31,6 +31,11 @@ export const SECTIONS: readonly SectionInfo[] = [
   { id: "appearance", label: "Appearance", blurb: "How Partyline looks in this browser" },
   { id: "voice", label: "Voice", blurb: "Microphone and speech recognizers for the composer" },
   { id: "processes", label: "Processes", blurb: "Attach presets, adapters and task history" },
+  {
+    id: "notifications",
+    label: "Notifications",
+    blurb: "Push notification providers (MQTT and webhook) and secret references",
+  },
   { id: "resources", label: "Resources", blurb: "How many processes run and how much memory they get" },
   { id: "storage", label: "Storage", blurb: "What Partyline keeps on disk" },
   {
@@ -151,6 +156,20 @@ export const SETTINGS: readonly SettingInfo[] = [
     description:
       "After this many compactions a process is replaced by a fresh instance briefed from its hand-off note; 0 turns it off",
     keywords: "compact rotate fresh restart context handoff",
+  },
+  {
+    id: "setting-notification-providers",
+    section: "notifications",
+    label: "Notification providers",
+    description: "Configure MQTT brokers and webhook endpoints for push notifications",
+    keywords: "mqtt webhook push alert notify notifications provider test",
+  },
+  {
+    id: "setting-notification-secrets",
+    section: "notifications",
+    label: "Notification secrets",
+    description: "Server-only PARTYLINE_SECRET_* environment variables kept out of agent processes",
+    keywords: "secret env .env PARTYLINE_SECRET password token notifications",
   },
   ...(
     [

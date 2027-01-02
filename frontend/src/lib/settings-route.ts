@@ -11,6 +11,7 @@ export const SECTION_IDS = [
   "appearance",
   "voice",
   "processes",
+  "notifications",
   "resources",
   "storage",
   "desktop-drive",
