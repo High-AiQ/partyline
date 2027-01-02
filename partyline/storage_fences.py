@@ -14,6 +14,7 @@ from .storage_lfs_rescue import rescue
 from .storage_fence_owners import owners, recorded_owner
 from .storage_unavailable_mirrors import (
     NOT_A_MIRROR, PRIVATE_OBJECTS, UNAVAILABLE, has_private_objects, recognized)
+from .secret_env import server_child_env
 
 
 def preserve(mirror, root, common):
@@ -29,7 +30,7 @@ def preserve(mirror, root, common):
 def mirror_refs(view):
     done = subprocess.run(['git', '--git-dir', str(view), 'for-each-ref',
                            '--format=%(objectname) %(refname)'],
-                          capture_output=True, text=True, timeout=30)
+                          env=server_child_env(), capture_output=True, text=True, timeout=30)
     if done.returncode or done.stderr.strip():
         raise MirrorUnreadable('cannot inspect mirror refs: ' + done.stderr.strip())
     return done.stdout.splitlines()
@@ -38,7 +39,7 @@ def mirror_refs(view):
 def recoverable(view, tip):
     """Whether the mirror's own object store (the view also reaches the repository's) has ``tip``."""
     done = subprocess.run(['git', '--git-dir', str(view), 'cat-file', '-e', tip],
-                          capture_output=True, text=True, timeout=30)
+                          env=server_child_env(), capture_output=True, text=True, timeout=30)
     if done.returncode > 1 or done.stderr.strip():  # a damaged pack may hold the only copy
         raise ValueError('cannot inspect mirror objects: ' + done.stderr.strip())
     return done.returncode == 0
@@ -62,7 +63,7 @@ def preserve_view(mirror, view, root, common):
             require_space(common, mirror / 'objects', registered=False)
             done = subprocess.run(['git', 'fetch', '--no-write-fetch-head', str(view),
                                    f'{ref}:{recovery}'], cwd=root,
-                                  capture_output=True, text=True, timeout=30)
+                                  env=server_child_env(), capture_output=True, text=True, timeout=30)
             if done.returncode:
                 raise ValueError('cannot recover mirror-only objects: ' + done.stderr.strip())
         elif _git('update-ref', recovery, tip, cwd=root).returncode:

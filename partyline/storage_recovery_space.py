@@ -7,6 +7,7 @@ import subprocess
 
 from .storage_git_state import add_paths
 from .storage_survey import Budget
+from .secret_env import server_child_env
 
 RESERVE = 16 * 1024 * 1024
 
@@ -41,7 +42,7 @@ def require_space(common, path, *, registered=True, excluded=(), required_bytes=
     # A zero-content estimate also needs no reserve or disk-space check.
     required = 0
     with subprocess.Popen(['git', 'ls-files', '--modified', '--others', '--exclude-standard',
-                           '-z', '--', *add_paths(excluded)], cwd=path,
+                           '-z', '--', *add_paths(excluded)], cwd=path, env=server_child_env(),
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         try:
             pending = b''

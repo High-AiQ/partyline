@@ -15,6 +15,7 @@ from .notification_providers import secret_env_of
 DEFAULT_RATE_LIMIT = 10
 SHOWN_DELIVERIES = 25
 PROVIDERS = "SELECT * FROM notification_providers"
+LINE_CONFIG = "SELECT * FROM line_notifications WHERE conv_id=?"
 
 
 def provider_rows(db) -> list[dict]:
@@ -66,24 +67,36 @@ def delete_provider(db, provider_id: str) -> None:
         db.conn.execute("DELETE FROM notification_providers WHERE id=?", (provider_id,))
 
 
-def line_config(db, conv_id: str) -> dict:
-    """The line's settings; a line nobody configured sends nothing."""
-    row = db._exec("SELECT * FROM line_notifications WHERE conv_id=?", (conv_id,)).fetchone()
-    if row is None:
+def _config(row) -> dict:
+    if row is None:  # a line nobody configured sends nothing
         return {"enabled": False, "provider_id": None, "topic": None,
                 "rate_limit_per_hour": DEFAULT_RATE_LIMIT, "updated_at": None}
     return {"enabled": bool(row["enabled"]), "provider_id": row["provider_id"], "topic": row["topic"],
             "rate_limit_per_hour": row["rate_limit_per_hour"], "updated_at": row["updated_at"]}
 
 
-def save_line_config(db, conv_id: str, config: dict) -> dict:
-    db._exec(
-        "INSERT INTO line_notifications(conv_id,enabled,provider_id,topic,rate_limit_per_hour,updated_at) "
-        "VALUES(?,?,?,?,?,?) ON CONFLICT(conv_id) DO UPDATE SET enabled=excluded.enabled, "
-        "provider_id=excluded.provider_id, topic=excluded.topic, "
-        "rate_limit_per_hour=excluded.rate_limit_per_hour, updated_at=excluded.updated_at",
-        (conv_id, int(config["enabled"]), config["provider_id"], config["topic"],
-         config["rate_limit_per_hour"], time.time()))
+def line_config(db, conv_id: str) -> dict:
+    return _config(db._exec(LINE_CONFIG, (conv_id,)).fetchone())
+
+
+def save_line_config(db, conv_id: str, changes: dict) -> dict:
+    """Merge ``changes`` into the line's settings.
+
+    One transaction checks and writes, so a provider or line deleted meanwhile is never
+    written back, and two people changing different fields both keep their change.
+    """
+    with db.lock, db.conn:
+        config = _config(db.conn.execute(LINE_CONFIG, (conv_id,)).fetchone()) | changes
+        if not db.conn.execute("SELECT 1 FROM conversations WHERE id=?", (conv_id,)).fetchone():
+            raise HTTPException(404)
+        if config["provider_id"] is not None and not db.conn.execute(
+                "SELECT 1 FROM notification_providers WHERE id=?", (config["provider_id"],)).fetchone():
+            raise HTTPException(422, "no such notification provider")
+        db.conn.execute(
+            "INSERT OR REPLACE INTO line_notifications"
+            "(conv_id,enabled,provider_id,topic,rate_limit_per_hour,updated_at) VALUES(?,?,?,?,?,?)",
+            (conv_id, int(config["enabled"]), config["provider_id"], config["topic"],
+             config["rate_limit_per_hour"], time.time()))
     return line_config(db, conv_id)
 
 
@@ -96,10 +109,12 @@ def line_provider(db, config: dict) -> dict | None:
 
 def log_delivery(db, conv_id: str, event, status: str, *, provider_id: str | None, detail: str,
                  now: float) -> None:
+    """Record an attempt, unless the line was erased while it was being sent."""
     db._exec(
         "INSERT INTO notification_deliveries"
-        "(conv_id,provider_id,dedupe_key,severity,title,status,detail,created_at) VALUES(?,?,?,?,?,?,?,?)",
-        (conv_id, provider_id, event.dedupe_key, event.severity, event.title, status, detail, now))
+        "(conv_id,provider_id,dedupe_key,severity,title,status,detail,created_at) "
+        "SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM conversations WHERE id=?)",
+        (conv_id, provider_id, event.dedupe_key, event.severity, event.title, status, detail, now, conv_id))
 
 
 def delivered_severities(db, conv_id: str, dedupe_key: str, since: float) -> list[str]:

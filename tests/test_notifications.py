@@ -2,19 +2,17 @@
 
 import asyncio
 import json
-import tempfile
 import unittest
 from unittest.mock import patch
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from partyline import notification_providers, notification_store as store
+from partyline import notification_store as store
 from partyline.auth_guard import install_auth_guard
 from partyline.auth_store import create_user, ensure_api_token
 from partyline.auth_tokens import create_access_token, hash_password, signing_secret
-from partyline.db import Db
 from partyline.feature_wiring import register_features
 from partyline.hierarchy import set_lead
 from partyline.line_rows import erase_line_rows
@@ -22,44 +20,10 @@ from partyline.notification_providers import NotificationEvent
 from partyline.notification_types import PAYLOAD_FIELDS
 from partyline.notifications import dispatch_notification
 from partyline.runtime import ChatRuntime
+from tests.notification_fixture import HOOK, SECRET, NotificationFixture
 
-SECRET = "PARTYLINE_SECRET_HOOK"
 SETTINGS = "/api/settings/notification-providers"
 LINE = "/api/conversations/line/notifications"
-HOOK = {"url": "https://hooks.example.com:8443/path-token?key=query-token"}
-
-
-class NotificationFixture(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.db = Db(f"{directory.name}/partyline.db")
-        self.addCleanup(self.db.close)
-        self.db.create_conversation("line", "My Line")
-        environment = patch.dict("os.environ", {SECRET: "hunter2"})
-        environment.start()
-        self.addCleanup(environment.stop)
-        self.requests, self.reply = [], lambda request: httpx.Response(204)
-
-        def answer(request):
-            self.requests.append(request)
-            return self.reply(request)
-
-        real = httpx.AsyncClient
-        client = patch.object(notification_providers.httpx, "AsyncClient",
-                              lambda **kwargs: real(transport=httpx.MockTransport(answer), **kwargs))
-        client.start()
-        self.addCleanup(client.stop)
-
-    def add(self, name="hook", enabled=True, **config):
-        return store.save_provider(self.db, name=name, kind="webhook", enabled=enabled,
-                                   config=HOOK | config)["id"]
-
-    def configure(self, **values):
-        store.save_line_config(self.db, "line", store.line_config(self.db, "line") | values)
-
-    def statuses(self):
-        return [row["status"] for row in reversed(store.recent_deliveries(self.db, "line"))]
 
 
 class DispatchTest(NotificationFixture):
@@ -95,8 +59,7 @@ class DispatchTest(NotificationFixture):
         self.assertEqual(outcomes, [True, False, False, True, False, False, True])
         self.assertEqual(self.statuses()[1], "deduped")
         self.assertTrue(self.send(6, dedupe_key="other")["notified"])
-        self.assertEqual(self.send(305, dedupe_key="other")["skipped"], "deduped")
-        self.assertTrue(self.send(307, dedupe_key="other")["notified"])
+        self.assertTrue(self.send(7, dedupe_key="other")["notified"])  # no cooldown: nothing is a repeat
 
     def test_the_hourly_limit_counts_deliveries_only(self):
         self.add()
@@ -114,7 +77,7 @@ class DispatchTest(NotificationFixture):
     def test_simultaneous_pushes_share_one_dedupe_decision(self):
         self.add()
         self.configure(enabled=True)
-        event = NotificationEvent(title="t", message="m", dedupe_key="same")
+        event = NotificationEvent(title="t", message="m", dedupe_key="same", cooldown_minutes=1)
 
         async def both():
             return await asyncio.gather(*(dispatch_notification(self.db, "line", event) for _ in range(3)))
@@ -127,12 +90,12 @@ class DispatchTest(NotificationFixture):
         self.add()
         self.configure(enabled=True)
         self.reply = broken
-        failed = self.send(dedupe_key="k")
+        failed = self.send(dedupe_key="k", cooldown_minutes=5)
         self.assertEqual((failed["delivered"], failed["notified"]), (0, False))
         self.assertEqual(failed["error"], "the request failed (ConnectError)")
         self.assertNotIn("token", json.dumps(store.recent_deliveries(self.db, "line")) + json.dumps(failed))
         self.reply = lambda request: httpx.Response(200)
-        self.assertTrue(self.send(dedupe_key="k")["notified"])
+        self.assertTrue(self.send(dedupe_key="k", cooldown_minutes=5)["notified"])
 
     def test_a_provider_that_breaks_never_raises(self):
         provider = self.add()
@@ -172,6 +135,34 @@ class DispatchTest(NotificationFixture):
         erase_line_rows(self.db, "line")
         self.assertFalse(store.line_config(self.db, "line")["enabled"])
         self.assertEqual(self.statuses(), [])
+
+    def test_a_purge_during_a_send_leaves_nothing_behind(self):
+        self.add()
+        self.configure(enabled=True)
+
+        def purge(request):
+            erase_line_rows(self.db, "line")
+            return httpx.Response(200)
+        self.reply = purge
+        self.assertTrue(self.send()["notified"])
+        self.assertEqual(self.statuses(), [])
+        # A row written between the purge's two steps goes with the conversation.
+        self.db.create_conversation("line", "My Line")
+        self.reply = lambda request: httpx.Response(200)
+        self.configure(enabled=True)
+        self.send()
+        self.db.delete_conversation("line")
+        self.assertEqual((self.statuses(), store.line_config(self.db, "line")["enabled"]), ([], False))
+
+    def test_settings_never_name_a_provider_or_line_deleted_meanwhile(self):
+        provider = self.add()
+        store.delete_provider(self.db, provider)
+        for conv_id, values, status in (("line", {"provider_id": provider}, 422),
+                                        ("gone", {"enabled": True}, 404)):
+            with self.subTest(conv_id=conv_id), self.assertRaises(HTTPException) as caught:
+                store.save_line_config(self.db, conv_id, values)
+            self.assertEqual(caught.exception.status_code, status)
+            self.assertIsNone(store.line_config(self.db, conv_id)["updated_at"])
 
 
 class RoutesTest(NotificationFixture):
@@ -268,8 +259,10 @@ class RoutesTest(NotificationFixture):
         push = {"title": "Ready", "message": "Review it", "idempotency_key": "r1"}
         self.assertTrue(self.call("POST", LINE + "/push", self.captain, **push)["notified"])
         self.assertEqual(self.call("POST", LINE + "/push", **push)["skipped"], "deduped")
-        self.assertTrue(self.call("POST", LINE + "/push", title="t", message="m")["notified"])
-        first, second = (json.loads(request.content) for request in self.requests)
+        for _ in range(2):  # an explicit dedupe_key has only the cooldown it asks for
+            sent = self.call("POST", LINE + "/push", title="t", message="m", dedupe_key="d")
+            self.assertTrue(sent["notified"])
+        first, second, _ = (json.loads(request.content) for request in self.requests)
         self.assertEqual((first["line"], first["conv_id"], first["deep_link"], first["source"]),
                          ("My Line", "line", "/#/c/line", "captain"))
         self.assertEqual(second["source"], "human")

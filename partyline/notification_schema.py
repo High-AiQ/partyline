@@ -33,4 +33,8 @@ MIGRATIONS = [
     "ON notification_deliveries(conv_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_notification_deliveries_dedupe "
     "ON notification_deliveries(conv_id, dedupe_key, created_at)",
+    # Settings or an attempt written while a purge runs go with the line itself.
+    """CREATE TRIGGER IF NOT EXISTS delete_line_notifications AFTER DELETE ON conversations
+        BEGIN DELETE FROM line_notifications WHERE conv_id=OLD.id;
+              DELETE FROM notification_deliveries WHERE conv_id=OLD.id; END""",
 ]

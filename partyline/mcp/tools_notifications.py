@@ -28,10 +28,11 @@ SCHEMA = {
         "topic": _text(512, "Override the line's topic (MQTT providers)."),
         "group": _text(200, "Group related notifications on the device."),
         "data": {"type": "object", "description": "Extra JSON for the receiver."},
-        "dedupe_key": _text(200, "Same key = same subject; repeats are dropped during the cooldown."),
-        "idempotency_key": _text(200, "Retry key, used when dedupe_key is omitted."),
+        "dedupe_key": _text(200, "Same subject, same key. Needs cooldown_minutes to drop repeats."),
+        "idempotency_key": _text(
+            200, "Retry key: repeats within 5 minutes are dropped. Unused with dedupe_key."),
         "cooldown_minutes": {"type": "integer", "minimum": 0, "maximum": 10080,
-                             "description": "How long a dedupe_key stays quiet; 0 means 5 minutes."}}}
+                             "description": "How long repeats of the key are dropped."}}}
 
 
 def tool_list(state):

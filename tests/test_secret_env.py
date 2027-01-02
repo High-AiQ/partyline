@@ -1,16 +1,19 @@
 """No environment given to code a process controls carries a server-only secret."""
 
+import ast
 import asyncio
 import contextlib
 import subprocess
 import tempfile
 import unittest
+from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 
-from partyline import adapter_update, line_gates, review_install_sandbox
+from partyline import adapter_update, line_gates, line_worktree, review_install_sandbox
 from partyline.adapters.briefing import child_env
 from partyline.adapters.bundled.opencode import seen, v2
 from partyline.db import Db
@@ -95,6 +98,34 @@ class SecretEnvTest(unittest.TestCase):
                 {"commands": ["echo secret=$PARTYLINE_SECRET_BROKER key=$PROVIDER_API_KEY"],
                  "timeout_s": 30}))
         self.assertEqual(results[0]["tail"], "secret= key=kept")
+
+    def test_a_checkout_hook_cannot_read_it(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        git = partial(line_worktree._git, cwd=directory.name)
+        git("init", "-q", "-b", "main")
+        git("-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x")
+        hook = root / ".git/hooks/post-checkout"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text(f'#!/bin/sh\necho "secret=$PARTYLINE_SECRET_BROKER" > "{root}/seen"\n')
+        hook.chmod(0o755)
+        self.assertEqual(git("checkout", "-q", "-b", "other").returncode, 0)
+        self.assertEqual((root / "seen").read_text().strip(), "secret=")
+
+    def test_every_git_call_of_the_server_names_its_environment(self):
+        package = Path(line_worktree.__file__).parent
+        bare = []
+        for path in package.rglob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text())):
+                if (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.List)
+                        and node.args[0].elts and isinstance(node.args[0].elts[0], ast.Constant)
+                        and node.args[0].elts[0].value == "git"
+                        and getattr(node.func, "attr", "") in ("run", "Popen", "check_output")
+                        and not any(keyword.arg == "env" for keyword in node.keywords)):
+                    bare.append(f"{path.relative_to(package)}:{node.lineno}")
+        # task_gates is a command a developer runs; the server never does.
+        self.assertEqual([item for item in bare if not item.startswith("task_gates.py")], [])
 
 
 if __name__ == "__main__":

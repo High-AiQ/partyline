@@ -18,6 +18,7 @@ from .secret_env import available_secret_envs
 
 MAX_DATA_BYTES = 16_384
 WEEK_MINUTES = 7 * 24 * 60
+RETRY_MINUTES = 5  # how long an idempotency_key protects a retry when no cooldown is given
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -89,6 +90,13 @@ def _require_human(request: Request) -> None:
         raise HTTPException(403, "only people can change notification settings")
 
 
+def _line_name(db, conv_id: str) -> str:
+    conv = db.get_conversation(conv_id)
+    if conv is None:  # erased after the permission check
+        raise HTTPException(404)
+    return conv["name"]
+
+
 def notification_router(runtime) -> APIRouter:
     router = APIRouter()
     db = runtime.db
@@ -133,7 +141,7 @@ def notification_router(runtime) -> APIRouter:
         config = store.line_config(db, conv_id)
         serving = store.line_provider(db, config)
         stored = json.loads(serving["config_json"]) if serving else {}
-        name = db.get_conversation(conv_id)["name"]
+        name = _line_name(db, conv_id)
         # Captains read this: providers by name only, never where they point.
         return {"config": config,
                 "default_topic": default_topic(name, stored.get("topic_prefix") or DEFAULT_TOPIC_PREFIX),
@@ -153,22 +161,19 @@ def notification_router(runtime) -> APIRouter:
     def put_line(request: Request, conv_id: str, body: LineNotificationsIn):
         _require_human(request)
         deny_unless(db, request_principal(request), conv_id, "write")
-        changes = body.model_dump(exclude_unset=True)
-        if changes.get("provider_id") is not None and all(
-                row["id"] != changes["provider_id"] for row in store.provider_rows(db)):
-            raise HTTPException(422, "no such notification provider")
-        store.save_line_config(db, conv_id, store.line_config(db, conv_id) | changes)
+        store.save_line_config(db, conv_id, body.model_dump(exclude_unset=True))
         return line_view(conv_id)
 
     @router.post(line + "/push")
     async def push(request: Request, conv_id: str, body: PushIn):
         principal = request_principal(request)
         deny_unless(db, principal, conv_id, "push_notify")
+        retry = body.dedupe_key is None and body.idempotency_key is not None
         event = NotificationEvent(
             title=body.title, message=body.message, severity=body.severity, topic=body.topic,
             group=body.group, data=body.data, dedupe_key=body.dedupe_key or body.idempotency_key,
-            cooldown_minutes=body.cooldown_minutes, conv_id=conv_id,
-            line=db.get_conversation(conv_id)["name"], deep_link=f"/#/c/{conv_id}",
+            cooldown_minutes=body.cooldown_minutes or (RETRY_MINUTES if retry else 0), conv_id=conv_id,
+            line=_line_name(db, conv_id), deep_link=f"/#/c/{conv_id}",
             source="human" if is_human(principal) else "captain")
         return await dispatch_notification(db, conv_id, event)
 

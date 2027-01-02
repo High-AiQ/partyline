@@ -11,6 +11,7 @@ from .line_worktree import rev
 from .storage_recovery_space import require_space
 from .storage_raw_blobs import write_blobs
 from .storage_git_objects import reachable, normalized
+from .secret_env import server_child_env
 
 
 def dangling_owner(path):
@@ -96,7 +97,7 @@ def recover_dangling(common, path, *, excluded=(), reachable_objects=None):
     filtered = normalized(common, path, [name for name, oid, mode in files
                                         if oid not in durable and mode != '120000'])
     with tempfile.TemporaryDirectory(prefix='partyline-dangling-') as folder:
-        env = {**os.environ, 'GIT_DIR': common, 'GIT_WORK_TREE': path,
+        env = {**server_child_env(), 'GIT_DIR': common, 'GIT_WORK_TREE': path,
                'GIT_INDEX_FILE': os.path.join(folder, 'index'),
                'GIT_AUTHOR_NAME': 'Partyline', 'GIT_AUTHOR_EMAIL': 'partyline@local',
                'GIT_COMMITTER_NAME': 'Partyline', 'GIT_COMMITTER_EMAIL': 'partyline@local'}
@@ -113,7 +114,7 @@ def recover_dangling(common, path, *, excluded=(), reachable_objects=None):
         unique_bytes = 0
         with open(listing, 'wb') as names, open(index_info, 'wb') as index, subprocess.Popen(
             ['git', '--git-dir', common, 'cat-file', '--batch-check=%(objecttype)'],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=server_child_env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         ) as process:
             try:
                 for name, oid, mode in files:

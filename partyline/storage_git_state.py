@@ -5,6 +5,8 @@ import os
 import subprocess
 import tempfile
 
+from .secret_env import server_child_env
+
 
 def add_paths(excluded):
     return ['.', *(':(top,literal,exclude)' + name.replace(os.sep, '/') for name in excluded)]
@@ -39,7 +41,7 @@ def stage_working(git, path, excluded=(), *, force=False):
 def working_tree(path, head, excluded=()):
     # A private index lets Git hash any number of changes without altering staging.
     with tempfile.TemporaryDirectory(prefix='partyline-storage-state-') as folder:
-        env = {**os.environ, 'GIT_INDEX_FILE': os.path.join(folder, 'index')}
+        env = {**server_child_env(), 'GIT_INDEX_FILE': os.path.join(folder, 'index')}
 
         def git(*args):
             done = subprocess.run(['git', *args], cwd=path, env=env, capture_output=True,

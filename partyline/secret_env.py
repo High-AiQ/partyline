@@ -22,6 +22,11 @@ def scrub_server_secrets(env: Mapping[str, str]) -> dict[str, str]:
     return {key: value for key, value in env.items() if not key.startswith(PREFIX)}
 
 
+def server_child_env(**extra: str) -> dict[str, str]:
+    """The environment of the server's own git calls, which can run a repository's hooks and filters."""
+    return scrub_server_secrets(os.environ) | extra
+
+
 def available_secret_envs() -> list[str]:
     """The names, never the values, of the secrets this server was started with."""
     return sorted(key for key in os.environ if key.startswith(PREFIX))

@@ -45,8 +45,12 @@ A push that is not sent is an ordinary answer, not an error:
 | --- | --- |
 | `disabled` | notifications are off for the line |
 | `no_provider` | no enabled provider serves the line |
-| `deduped` | the `dedupe_key` was delivered within its cooldown (5 minutes unless `cooldown_minutes` is set) at this severity or higher |
+| `deduped` | the key was delivered within its cooldown at this severity or higher |
 | `rate_limited` | the line reached its deliveries for the past hour |
+
+A `dedupe_key` drops repeats for `cooldown_minutes`; with the default of 0 it drops none. An
+`idempotency_key` protects a retry: it is used when there is no `dedupe_key`, and lasts 5 minutes
+unless `cooldown_minutes` is set.
 
 An unreachable provider answers `notified: false` with an `error`, and the key can be retried at
 once. Every attempt past the settings check is in the line's delivery log.

@@ -11,6 +11,7 @@ from .retirement_git import snapshot
 from .storage_git_state import index_identity, stage_working, working_tree
 from .retirement_worktree import refuse_orphan
 from .storage_recovery_space import require_space
+from .secret_env import server_child_env
 
 
 def state(root, path, conv_id=None, *, excluded=()):
@@ -90,7 +91,7 @@ def recover_plain(root, path, *, excluded=()):
         if not common:
             raise ValueError('no repository for orphan recovery')
         require_space(common, path, registered=False, excluded=excluded)
-        env = {**os.environ, 'GIT_DIR': common, 'GIT_WORK_TREE': path,
+        env = {**server_child_env(), 'GIT_DIR': common, 'GIT_WORK_TREE': path,
                'GIT_INDEX_FILE': os.path.join(directory, 'index'),
                'GIT_AUTHOR_NAME': 'Partyline', 'GIT_AUTHOR_EMAIL': 'partyline@local',
                'GIT_COMMITTER_NAME': 'Partyline', 'GIT_COMMITTER_EMAIL': 'partyline@local'}

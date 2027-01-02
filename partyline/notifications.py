@@ -27,7 +27,6 @@ from .notification_types import SEVERITY_RANK
 logger = logging.getLogger(__name__)
 
 RATE_WINDOW_S = 3600
-DEFAULT_COOLDOWN_S = 300
 # Checking, sending and logging are one step per line: two pushes at once must not both
 # find the key unused or the last free slot of the hour.
 _line_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
@@ -39,10 +38,9 @@ def _skipped(reason: str) -> dict:
 
 def _repeats(db, conv_id: str, event: NotificationEvent, now: float) -> bool:
     """Whether this key was already delivered in its cooldown at this severity or a higher one."""
-    if not event.dedupe_key:
+    if not event.dedupe_key or event.cooldown_minutes <= 0:
         return False
-    cooldown = event.cooldown_minutes * 60 if event.cooldown_minutes > 0 else DEFAULT_COOLDOWN_S
-    sent = delivered_severities(db, conv_id, event.dedupe_key, now - cooldown)
+    sent = delivered_severities(db, conv_id, event.dedupe_key, now - event.cooldown_minutes * 60)
     return bool(sent) and SEVERITY_RANK[event.severity] <= max(SEVERITY_RANK[item] for item in sent)
 
 
